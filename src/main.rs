@@ -1167,8 +1167,6 @@ impl eframe::App for OverlayApp {
             i.viewport().focused.unwrap_or(false)
         });
 
-        self.restore_window_if_minimized(&ctx);
-
         // Focus sur Libertide (barre des tâches, Alt+Tab, etc.) : on reste en mode survol et on bascule sur Libertide
         if self.switch_access_mode {
             if is_libertide_fg {
