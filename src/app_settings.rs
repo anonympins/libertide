@@ -742,10 +742,10 @@ impl OverlayApp {
                                 let label_color = if allow_remote_proactive { theme.accent } else { theme.text_secondary };
                                 let chk_remote = ui.checkbox(
                                     &mut allow_remote_proactive,
-                                    egui::RichText::new("Autoriser les réveils spontanés sur les LLMs distants (consomme des tokens)")
+                                    egui::RichText::new(t!("ui.allow_remote_proactive"))
                                         .size(11.0)
                                         .color(label_color),
-                                ).on_hover_text("Par défaut désactivé : les réveils en arrière-plan (compagnon proactif, vérification d'écran) sont réservés au modèle local gratuit pour ne pas consommer vos crédits d'API distants.");
+                                ).on_hover_text(t!("ui.allow_remote_proactive_tooltip"));
                                 let chk_remote_id = ui.make_persistent_id("dwell_proactive_allow_remote");
                                 if chk_remote.changed() || apply_dwell_to_response(ui, &mut self.dwell_state, chk_remote_id, &chk_remote) {
                                     if !chk_remote.changed() {
@@ -874,7 +874,7 @@ impl OverlayApp {
                                         .show(ui, |ui| {
                                             ui.horizontal(|ui| {
                                                 ui.label(
-                                                    egui::RichText::new("👁️ Supplément Visuel & GUI Grounding (Qwen2-VL)")
+                                                    egui::RichText::new(t!("ui.vlm_grounding_title"))
                                                         .size(11.5)
                                                         .color(theme.accent)
                                                         .strong(),
@@ -882,14 +882,14 @@ impl OverlayApp {
                                             });
                                             ui.add_space(2.0);
                                             ui.label(
-                                                egui::RichText::new("Détecte visuellement les icônes sans texte (☰, ⚙️, 🔍), les toiles Canvas HTML5 et les interfaces non exposées par l'accessibilité native.")
+                                                egui::RichText::new(t!("ui.vlm_grounding_desc"))
                                                     .size(10.5)
                                                     .color(theme.text_secondary),
                                             );
                                             ui.add_space(4.0);
 
                                             let mut vlm_on = local_llm::is_vlm_grounding_enabled();
-                                            let chk_vlm = ui.checkbox(&mut vlm_on, "Activer le Grounding Visuel Qwen2-VL");
+                                            let chk_vlm = ui.checkbox(&mut vlm_on, t!("ui.vlm_grounding_enable"));
                                             let chk_vlm_id = ui.make_persistent_id("dwell_vlm_grounding_enabled");
                                             if chk_vlm.changed() || apply_dwell_to_response(ui, &mut self.dwell_state, chk_vlm_id, &chk_vlm) {
                                                 if !chk_vlm.changed() {
@@ -926,8 +926,8 @@ impl OverlayApp {
                                                     }
 
                                                     if is_installed {
-                                                        ui.label(egui::RichText::new("✓ Installé").size(10.5).color(egui::Color32::from_rgb(100, 225, 130)).strong());
-                                                        let del_btn = ui.small_button("🗑").on_hover_text("Supprimer ce modèle local du disque");
+                                                        ui.label(egui::RichText::new(t!("ui.vlm_installed")).size(10.5).color(egui::Color32::from_rgb(100, 225, 130)).strong());
+                                                        let del_btn = ui.small_button("🗑").on_hover_text(t!("ui.vlm_del_tooltip"));
                                                         let del_id = ui.make_persistent_id(format!("dwell_del_vlm_model_{}", preset.id));
                                                         if make_widget_accessible_and_activated(ui, &del_btn, theme.accent)
                                                             || apply_dwell_to_response(ui, &mut self.dwell_state, del_id, &del_btn)
@@ -937,7 +937,7 @@ impl OverlayApp {
                                                     } else {
                                                         let event_tx_clone = self.event_sender.clone();
                                                         let p = *preset;
-                                                        let dl_btn = ui.small_button(format!("📥 Télécharger ({})", p.size_desc));
+                                                        let dl_btn = ui.small_button(t!("ui.vlm_dl_btn", size = p.size_desc).to_string());
                                                         let dl_id = ui.make_persistent_id(format!("dwell_dl_vlm_model_{}", p.id));
                                                         if make_widget_accessible_and_activated(ui, &dl_btn, theme.accent)
                                                             || apply_dwell_to_response(ui, &mut self.dwell_state, dl_id, &dl_btn)
@@ -956,11 +956,11 @@ impl OverlayApp {
                                                     match local_llm::delete_preset_model(p) {
                                                         Ok(()) => {
                                                             play_earcon(Earcon::Success);
-                                                            let _ = event_tx.send(AgentEvent::SilentNarration(format!("Modèle {} supprimé du disque.", p.name)));
+                                                            let _ = event_tx.send(AgentEvent::SilentNarration(t!("ui.vlm_deleted_msg", name = p.name).to_string()));
                                                         }
                                                         Err(e) => {
                                                             play_earcon(Earcon::Error);
-                                                            let _ = event_tx.send(AgentEvent::SilentNarration(format!("Erreur suppression {} : {}", p.name, e)));
+                                                            let _ = event_tx.send(AgentEvent::SilentNarration(t!("ui.vlm_delete_err", name = p.name, err = e).to_string()));
                                                         }
                                                     }
                                                 });
@@ -1295,10 +1295,10 @@ impl OverlayApp {
                                                     VoiceProfile::Paul => ("🎩", t!("voice.profile_paul").to_string()),
                                                     VoiceProfile::Sylvie => ("🍁", t!("voice.profile_sylvie").to_string()),
                                                     VoiceProfile::Jean => ("⚡", t!("voice.profile_jean").to_string()),
-                                                    VoiceProfile::Chinese => ("🇨🇳", "Chinois".to_string()),
-                                                    VoiceProfile::Russian => ("🇷🇺", "Russe".to_string()),
-                                                    VoiceProfile::Japanese => ("🇯🇵", "Japonais".to_string()),
-                                                    VoiceProfile::Clone => ("🧬", "Clonée".to_string()),
+                                                    VoiceProfile::Chinese => ("🇨🇳", t!("voice.profile_chinese").to_string()),
+                                                    VoiceProfile::Russian => ("🇷🇺", t!("voice.profile_russian").to_string()),
+                                                    VoiceProfile::Japanese => ("🇯🇵", t!("voice.profile_japanese").to_string()),
+                                                    VoiceProfile::Clone => ("🧬", t!("voice.profile_clone", gender = "").to_string()),
                                                 };
                                                 let btn_text = format!("{icon} {label}");
                                                 let resp = ui.selectable_label(is_selected, btn_text);
@@ -1340,10 +1340,10 @@ impl OverlayApp {
                                         let mut beacon_map = crate::audio_player::is_auditory_beacon_map_enabled();
                                         let resp_beacon = ui.checkbox(
                                             &mut beacon_map,
-                                            egui::RichText::new("Carte sonore 3D de l'écran (Auditory Beacon Map)")
+                                            egui::RichText::new(t!("ui.auditory_beacon_map_label"))
                                                 .size(11.5)
                                                 .color(theme.text_primary),
-                                        ).on_hover_text("Balayage binaural spatialisé des fenêtres et boutons pour se repérer instantanément sans la vue (gauche à gauche, haut plus aigu).");
+                                        ).on_hover_text(t!("ui.auditory_beacon_map_tooltip"));
                                         let id_beacon = ui.make_persistent_id("dwell_auditory_beacon_map_enabled");
                                         let is_beacon_key = make_toggle_accessible(ui, &resp_beacon, theme.accent);
                                         if resp_beacon.changed() || apply_dwell_to_response(ui, &mut self.dwell_state, id_beacon, &resp_beacon) || is_beacon_key {
@@ -1401,14 +1401,14 @@ impl OverlayApp {
 
                                 // 3b. Filtres Spasticité, Parkinson & Dystonie
                                 ui.label(
-                                    egui::RichText::new("🛡️ Filtres Spasticité, Parkinson & Dystonie")
+                                    egui::RichText::new(t!("ui.filters_title"))
                                         .size(12.0)
                                         .color(theme.accent)
                                         .strong(),
                                 );
                                 ui.add_space(2.0);
                                 ui.label(
-                                    egui::RichText::new("Stabilisation du pointeur physique, anti-dérapage au clic et suppression des doubles frappes involontaires.")
+                                    egui::RichText::new(t!("ui.filters_desc"))
                                         .size(10.5)
                                         .color(theme.text_secondary),
                                 );
@@ -1423,10 +1423,10 @@ impl OverlayApp {
                                         let mut steady_click = is_steady_click_enabled();
                                         let resp_steady = ui.checkbox(
                                             &mut steady_click,
-                                            egui::RichText::new("Steady-Click (Gel du curseur pendant la pression physique)")
+                                            egui::RichText::new(t!("ui.filter_steady_click"))
                                                 .size(11.5)
                                                 .color(theme.text_primary),
-                                        ).on_hover_text("Fige instantanément la position du pointeur dès que vous appuyez sur le bouton de la souris pour empêcher les spasmes musculaires de faire déraper le clic hors de la cible.");
+                                        ).on_hover_text(t!("ui.filter_steady_click_tooltip"));
                                         let id_steady = ui.make_persistent_id("dwell_steady_click_enabled");
                                         if resp_steady.changed() || apply_dwell_to_response(ui, &mut self.dwell_state, id_steady, &resp_steady) {
                                             if !resp_steady.changed() { steady_click = !steady_click; }
@@ -1439,10 +1439,10 @@ impl OverlayApp {
                                         let mut prevent_drag = is_prevent_accidental_drag();
                                         let resp_drag = ui.checkbox(
                                             &mut prevent_drag,
-                                            egui::RichText::new("Protection Anti-Glisser/Déposer (Drag-Lock Guard)")
+                                            egui::RichText::new(t!("ui.filter_prevent_drag"))
                                                 .size(11.5)
                                                 .color(theme.text_primary),
-                                        ).on_hover_text("Empêche le déplacement involontaire de fichiers, de dossiers ou de texte lors d'une contraction prolongée sur le bouton. Maintenez Shift ou Ctrl pour autoriser un glisser-déposer volontaire.");
+                                        ).on_hover_text(t!("ui.filter_prevent_drag_tooltip"));
                                         let id_drag = ui.make_persistent_id("dwell_prevent_accidental_drag");
                                         if resp_drag.changed() || apply_dwell_to_response(ui, &mut self.dwell_state, id_drag, &resp_drag) {
                                             if !resp_drag.changed() { prevent_drag = !prevent_drag; }
@@ -1455,10 +1455,10 @@ impl OverlayApp {
                                         let mut bounce_keys = is_bounce_keys_enabled();
                                         let resp_bounce = ui.checkbox(
                                             &mut bounce_keys,
-                                            egui::RichText::new("Filtre Anti-Mitraillette Clavier (BounceKeys)")
+                                            egui::RichText::new(t!("ui.filter_bounce_keys"))
                                                 .size(11.5)
                                                 .color(theme.text_primary),
-                                        ).on_hover_text("Ignore les frappes répétées involontaires sur une même touche survenant trop rapidement suite à une secousse ou un tremblement de la main.");
+                                        ).on_hover_text(t!("ui.filter_bounce_keys_tooltip"));
                                         let id_bounce = ui.make_persistent_id("dwell_bounce_keys_enabled");
                                         if resp_bounce.changed() || apply_dwell_to_response(ui, &mut self.dwell_state, id_bounce, &resp_bounce) {
                                             if !resp_bounce.changed() { bounce_keys = !bounce_keys; }
@@ -1471,9 +1471,9 @@ impl OverlayApp {
                                             let mut cur_ms = get_bounce_keys_ms();
                                             let prev_ms = cur_ms;
                                             ui.horizontal(|ui| {
-                                                ui.label(egui::RichText::new("Délai anti-rebond :").size(11.0).color(theme.text_secondary));
+                                                ui.label(egui::RichText::new(t!("ui.filter_bounce_keys_delay")).size(11.0).color(theme.text_secondary));
                                                 let slider = egui::Slider::new(&mut cur_ms, 80..=500).suffix(" ms").step_by(10.0);
-                                                ui.add(slider).on_hover_text("Délai minimal sous lequel une ré-enfoncement de la même touche est considéré comme un bégaiement involontaire.");
+                                                ui.add(slider).on_hover_text(t!("ui.filter_bounce_keys_delay_tooltip"));
                                             });
                                             if cur_ms != prev_ms {
                                                 set_bounce_keys_ms(cur_ms);
@@ -1485,10 +1485,10 @@ impl OverlayApp {
                                         let mut tremor_filter = is_tremor_filter_enabled();
                                         let resp_tremor = ui.checkbox(
                                             &mut tremor_filter,
-                                            egui::RichText::new("Amortisseur de tremblements souris (Tremor Deadzone)")
+                                            egui::RichText::new(t!("ui.filter_tremor"))
                                                 .size(11.5)
                                                 .color(theme.text_primary),
-                                        ).on_hover_text("Filtre les micro-oscillations haute fréquence de la main (4-12 Hz) pour stabiliser le pointeur sur les boutons sans gêner les déplacements amples.");
+                                        ).on_hover_text(t!("ui.filter_tremor_tooltip"));
                                         let id_tremor = ui.make_persistent_id("dwell_tremor_filter_enabled");
                                         if resp_tremor.changed() || apply_dwell_to_response(ui, &mut self.dwell_state, id_tremor, &resp_tremor) {
                                             if !resp_tremor.changed() { tremor_filter = !tremor_filter; }
@@ -1501,10 +1501,10 @@ impl OverlayApp {
                                         let mut shock_guard = is_spasm_shock_guard();
                                         let resp_shock = ui.checkbox(
                                             &mut shock_guard,
-                                            egui::RichText::new("Protection Anti-Spasmes / Chocs Myocloniques")
+                                            egui::RichText::new(t!("ui.filter_shock_guard"))
                                                 .size(11.5)
                                                 .color(theme.text_primary),
-                                        ).on_hover_text("Détecte les accélérations anormales causées par un spasme ou un réflexe musculaire soudain (> 300 px en 30 ms) et amortit le sursaut pour éviter que le curseur ne s'envole.");
+                                        ).on_hover_text(t!("ui.filter_shock_guard_tooltip"));
                                         let id_shock = ui.make_persistent_id("dwell_spasm_shock_guard");
                                         if resp_shock.changed() || apply_dwell_to_response(ui, &mut self.dwell_state, id_shock, &resp_shock) {
                                             if !resp_shock.changed() { shock_guard = !shock_guard; }
@@ -1675,22 +1675,8 @@ impl OverlayApp {
                                         ui.add_space(3.0);
 
                                         let mut auto_calib_on = crate::eyetracking::is_auto_calibration_enabled();
-                                        let auto_calib_label = {
-                                            let s = t!("eyetracking.auto_calib_checkbox");
-                                            if s.starts_with("eyetracking.") {
-                                                "Calibrage Continu Transparent (Zero-Click)".to_string()
-                                            } else {
-                                                s.into_owned()
-                                            }
-                                        };
-                                        let auto_calib_tooltip = {
-                                            let s = t!("eyetracking.auto_calib_tooltip");
-                                            if s.starts_with("eyetracking.") {
-                                                "Ajuste automatiquement et en arrière-plan la régression du regard lors des clics et fixations réelles, éliminant le besoin de recalibration à 9 points quand vous bougez la tête.".to_string()
-                                            } else {
-                                                s.into_owned()
-                                            }
-                                        };
+                                        let auto_calib_label = t!("eyetracking.auto_calib_checkbox").to_string();
+                                        let auto_calib_tooltip = t!("eyetracking.auto_calib_tooltip").to_string();
                                         if ui.checkbox(&mut auto_calib_on, auto_calib_label).on_hover_text(auto_calib_tooltip).changed() {
                                             crate::eyetracking::set_auto_calibration_enabled(auto_calib_on);
                                             play_earcon(Earcon::Success);
@@ -1963,9 +1949,9 @@ impl OverlayApp {
                                                     VoiceProfile::Paul => ("🎩", t!("voice.profile_paul").to_string()),
                                                     VoiceProfile::Sylvie => ("🍁", t!("voice.profile_sylvie").to_string()),
                                                     VoiceProfile::Jean => ("⚡", t!("voice.profile_jean").to_string()),
-                                                    VoiceProfile::Chinese => ("🇨🇳", "Chinois".to_string()),
-                                                    VoiceProfile::Russian => ("🇷🇺", "Russe".to_string()),
-                                                    VoiceProfile::Japanese => ("🇯🇵", "Japonais".to_string()),
+                                                    VoiceProfile::Chinese => ("🇨🇳", t!("voice.profile_chinese").to_string()),
+                                                    VoiceProfile::Russian => ("🇷🇺", t!("voice.profile_russian").to_string()),
+                                                    VoiceProfile::Japanese => ("🇯🇵", t!("voice.profile_japanese").to_string()),
                                                     VoiceProfile::Clone => {
                                                         let g = if self.voice_clone_gender == "male" { t!("voice.gender_male") } else { t!("voice.gender_female") };
                                                         ("🧬", t!("voice.profile_clone", gender = g).to_string())
@@ -2937,7 +2923,7 @@ impl OverlayApp {
                                 });
                             }
                             SettingsTab::Keybindings => {
-                                ui.label(egui::RichText::new("Configuration des raccourcis matériels et connexion du clavier virtuel.").size(11.5).color(theme.text_secondary));
+                                ui.label(egui::RichText::new(t!("keybindings.desc")).size(11.5).color(theme.text_secondary));
                                 ui.add_space(6.0);
 
                                 // 1. Section Clavier Virtuel Adapté
@@ -2948,18 +2934,18 @@ impl OverlayApp {
                                     .inner_margin(egui::Margin::symmetric(10, 8))
                                     .show(ui, |ui| {
                                         ui.horizontal_wrapped(|ui| {
-                                            ui.label(egui::RichText::new("⌨ Clavier Virtuel Adapté").size(12.0).color(theme.accent).strong());
+                                            ui.label(egui::RichText::new(t!("keybindings.kbd_header")).size(12.0).color(theme.accent).strong());
                                             let is_kbd_open = self.is_keyboard_open();
-                                            let status_str = if is_kbd_open { "● Actif & Connecté" } else { "○ En veille" };
+                                            let status_str = if is_kbd_open { t!("keybindings.kbd_status_connected") } else { t!("keybindings.kbd_status_idle") };
                                             let status_color = if is_kbd_open { egui::Color32::from_rgb(0, 230, 118) } else { theme.text_secondary };
                                             ui.label(egui::RichText::new(status_str).size(10.5).color(status_color));
                                         });
                                         ui.add_space(2.0);
-                                        ui.label(egui::RichText::new("Clavier d'accessibilité avec balayage automatique (Auto-Scan 1 contacteur), prédictions de mots par fréquence et synthèse vocale intégrée.").size(10.5).color(theme.text_secondary));
+                                        ui.label(egui::RichText::new(t!("keybindings.kbd_desc")).size(10.5).color(theme.text_secondary));
                                         ui.add_space(4.0);
 
                                         let is_kbd_open = self.is_keyboard_open();
-                                        let btn_label = if is_kbd_open { "🔌 Reconnecter / Réinitialiser le clavier" } else { "⌨ Ouvrir / Connecter le clavier virtuel" };
+                                        let btn_label = if is_kbd_open { t!("keybindings.btn_reconnect_kbd").to_string() } else { t!("keybindings.btn_open_kbd").to_string() };
                                         let connect_btn = ui.add(egui::Button::new(egui::RichText::new(btn_label).strong().color(theme.control_bg)).fill(theme.accent));
                                         let connect_id = ui.make_persistent_id("dwell_connect_virtual_kbd");
                                         if make_widget_accessible_and_activated(ui, &connect_btn, theme.accent)
@@ -2988,27 +2974,27 @@ impl OverlayApp {
                                         let clients = crate::keyboard_hook::COMPANION_CLIENTS_COUNT.load(Ordering::Relaxed);
 
                                         ui.horizontal_wrapped(|ui| {
-                                            ui.label(egui::RichText::new("📱 Contacteur Déporté sans fil (Wi-Fi / Smartphone / ESP32)").size(12.0).color(egui::Color32::from_rgb(0, 230, 118)).strong());
+                                            ui.label(egui::RichText::new(t!("keybindings.companion_header")).size(12.0).color(egui::Color32::from_rgb(0, 230, 118)).strong());
                                             let status_str = if is_running && clients > 0 {
-                                                format!("● Connecté ({} client{})", clients, if clients > 1 { "s" } else { "" })
+                                                t!("keybindings.companion_connected", count = clients, plural = if clients > 1 { "s" } else { "" }).to_string()
                                             } else if is_running {
-                                                "● Prêt & En écoute".to_string()
+                                                t!("keybindings.companion_listening").to_string()
                                             } else {
-                                                "○ Inactif".to_string()
+                                                t!("keybindings.companion_idle").to_string()
                                             };
                                             let status_col = if is_running { egui::Color32::from_rgb(0, 230, 118) } else { theme.text_secondary };
                                             ui.label(egui::RichText::new(status_str).size(10.5).color(status_col));
                                         });
                                         ui.add_space(2.0);
-                                        ui.label(egui::RichText::new("Transforme n'importe quel smartphone, tablette ou microcontrôleur ESP32 à bas coût en contacteur unique sans fil avec retour haptique.").size(10.5).color(theme.text_secondary));
+                                        ui.label(egui::RichText::new(t!("keybindings.companion_desc")).size(10.5).color(theme.text_secondary));
                                         ui.add_space(4.0);
 
                                         ui.horizontal_wrapped(|ui| {
                                             ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
-                                            ui.label(egui::RichText::new("Lien WebApp Mobile :").size(11.0).color(Color32::WHITE).strong());
+                                            ui.label(egui::RichText::new(t!("keybindings.companion_link")).size(11.0).color(Color32::WHITE).strong());
                                             ui.label(egui::RichText::new(&companion_url).size(11.5).color(theme.accent).underline());
 
-                                            let copy_btn = ui.small_button("📋 Copier").on_hover_text("Copier l'URL pour l'ouvrir sur votre smartphone ou tablette");
+                                            let copy_btn = ui.small_button(t!("keybindings.companion_copy")).on_hover_text(t!("keybindings.companion_copy_tooltip"));
                                             let copy_id = ui.make_persistent_id("dwell_copy_companion_url");
                                             if make_widget_accessible_and_activated(ui, &copy_btn, theme.accent)
                                                 || apply_dwell_to_response(ui, &mut self.dwell_state, copy_id, &copy_btn)
@@ -3016,7 +3002,7 @@ impl OverlayApp {
                                                 crate::clipboard::set_clipboard_text(&companion_url);
                                                 play_earcon(Earcon::Success);
                                             }
-                                            let open_btn = ui.small_button("↗ Ouvrir").on_hover_text("Tester le contacteur dans votre navigateur");
+                                            let open_btn = ui.small_button(t!("keybindings.companion_open")).on_hover_text(t!("keybindings.companion_open_tooltip"));
                                             let open_id = ui.make_persistent_id("dwell_open_companion_url");
                                             if make_widget_accessible_and_activated(ui, &open_btn, theme.accent)
                                                 || apply_dwell_to_response(ui, &mut self.dwell_state, open_id, &open_btn)
@@ -3028,8 +3014,8 @@ impl OverlayApp {
                                         ui.add_space(4.0);
                                         ui.horizontal_wrapped(|ui| {
                                             ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
-                                            ui.label(egui::RichText::new(format!("Port UDP pour ESP32 / Pédales matérielles : {}", crate::keyboard_hook::COMPANION_UDP_PORT)).size(10.5).color(theme.text_secondary));
-                                            let test_switch_btn = ui.small_button("🎯 Tester Clic Contacteur");
+                                            ui.label(egui::RichText::new(t!("keybindings.companion_udp_port", port = crate::keyboard_hook::COMPANION_UDP_PORT).to_string()).size(10.5).color(theme.text_secondary));
+                                            let test_switch_btn = ui.small_button(t!("keybindings.companion_test_btn"));
                                             let test_sw_id = ui.make_persistent_id("dwell_test_switch_companion");
                                             if make_widget_accessible_and_activated(ui, &test_switch_btn, theme.accent)
                                                 || apply_dwell_to_response(ui, &mut self.dwell_state, test_sw_id, &test_switch_btn)
@@ -3044,7 +3030,7 @@ impl OverlayApp {
                                                 let elapsed = time.elapsed().as_secs();
                                                 if elapsed < 15 {
                                                     ui.add_space(2.0);
-                                                    ui.label(egui::RichText::new(format!("⚡ Dernier signal reçu : {} (il y a {}s)", name, elapsed)).size(10.5).color(egui::Color32::from_rgb(255, 214, 0)));
+                                                    ui.label(egui::RichText::new(t!("keybindings.companion_last_signal", name = name, elapsed = elapsed).to_string()).size(10.5).color(egui::Color32::from_rgb(255, 214, 0)));
                                                 }
                                             }
                                         }
@@ -3066,29 +3052,29 @@ impl OverlayApp {
                                         let port = crate::keyboard_hook::get_bci_lsl_port();
 
                                         ui.horizontal_wrapped(|ui| {
-                                            ui.label(egui::RichText::new("🧠 Interface Cerveau-Ordinateur & EMG (Lab Streaming Layer - LSL)").size(12.0).color(egui::Color32::from_rgb(205, 95, 255)).strong());
+                                            ui.label(egui::RichText::new(t!("keybindings.bci_header")).size(12.0).color(egui::Color32::from_rgb(205, 95, 255)).strong());
                                             let status_str = if is_connected {
-                                                format!("● Connecté ({} paquets reçus)", packets)
+                                                t!("keybindings.bci_connected", count = packets).to_string()
                                             } else {
-                                                format!("○ En écoute sur le port {}", port)
+                                                t!("keybindings.bci_listening", port = port).to_string()
                                             };
                                             let status_col = if is_connected { egui::Color32::from_rgb(0, 230, 118) } else { theme.text_secondary };
                                             ui.label(egui::RichText::new(status_str).size(10.5).color(status_col));
                                         });
                                         ui.add_space(2.0);
-                                        ui.label(egui::RichText::new("Reçoit les flux de casques EEG ou capteurs EMG (OpenBCI, Muse, Emotiv, Delsys). Déclenche le contacteur unique sur potentiels P300 ou micro-contractions musculaires.").size(10.5).color(theme.text_secondary));
+                                        ui.label(egui::RichText::new(t!("keybindings.bci_desc")).size(10.5).color(theme.text_secondary));
                                         ui.add_space(4.0);
 
                                         // Seuil de sensibilité EMG
                                         let mut emg_th = crate::keyboard_hook::get_bci_emg_threshold();
                                         let prev_th = emg_th;
                                         ui.horizontal(|ui| {
-                                            ui.label(egui::RichText::new("Seuil de contraction EMG :").size(11.0).color(Color32::WHITE));
+                                            ui.label(egui::RichText::new(t!("keybindings.bci_emg_threshold")).size(11.0).color(Color32::WHITE));
                                             let slider = egui::Slider::new(&mut emg_th, 0.010..=0.200)
                                                 .step_by(0.005)
                                                 .custom_formatter(|v, _| format!("{:.3} RMS", v));
-                                            ui.add(slider).on_hover_text("Ajustez la sensibilité de détection des micro-contractions (mâchoire, tempe, doigt). Plus la valeur est basse, plus le détecteur est sensible.");
-                                            let def_emg_btn = ui.small_button("Défaut (0.065)");
+                                            ui.add(slider).on_hover_text(t!("keybindings.bci_emg_threshold_tooltip"));
+                                            let def_emg_btn = ui.small_button(t!("keybindings.bci_emg_default"));
                                             let def_emg_id = ui.make_persistent_id("dwell_default_bci_emg_th");
                                             if def_emg_btn.clicked() || apply_dwell_to_response(ui, &mut self.dwell_state, def_emg_id, &def_emg_btn) {
                                                 emg_th = 0.065;
@@ -3101,15 +3087,15 @@ impl OverlayApp {
                                         ui.add_space(4.0);
                                         ui.horizontal_wrapped(|ui| {
                                             ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
-                                            ui.label(egui::RichText::new(format!("Port UDP/TCP LSL : {}", port)).size(10.5).color(theme.text_secondary));
-                                            let test_bci_btn = ui.small_button("⚡ Tester Déclencheur P300 / EMG");
+                                            ui.label(egui::RichText::new(t!("keybindings.bci_lsl_port", port = port).to_string()).size(10.5).color(theme.text_secondary));
+                                            let test_bci_btn = ui.small_button(t!("keybindings.bci_test_btn"));
                                             let test_bci_id = ui.make_persistent_id("dwell_test_bci_trigger");
                                             if make_widget_accessible_and_activated(ui, &test_bci_btn, theme.accent)
                                                 || apply_dwell_to_response(ui, &mut self.dwell_state, test_bci_id, &test_bci_btn)
                                             {
                                                 crate::keyboard_hook::inject_switch_event(crate::types::SwitchKeyEvent::Select);
                                                 if let Ok(mut last) = crate::keyboard_hook::LAST_BCI_EVENT.lock() {
-                                                    *last = Some(("Test BCI P300 manuel".to_string(), Instant::now()));
+                                                    *last = Some((t!("keybindings.bci_manual_test_name").to_string(), Instant::now()));
                                                 }
                                                 play_earcon(Earcon::Success);
                                             }
@@ -3120,7 +3106,7 @@ impl OverlayApp {
                                                 let elapsed = time.elapsed().as_secs();
                                                 if elapsed < 20 {
                                                     ui.add_space(2.0);
-                                                    ui.label(egui::RichText::new(format!("⚡ Dernier signal BCI/EMG : {} (il y a {}s)", desc, elapsed)).size(10.5).color(egui::Color32::from_rgb(0, 230, 118)));
+                                                    ui.label(egui::RichText::new(t!("keybindings.bci_last_signal", name = desc, elapsed = elapsed).to_string()).size(10.5).color(egui::Color32::from_rgb(0, 230, 118)));
                                                 }
                                             }
                                         }
@@ -3131,9 +3117,9 @@ impl OverlayApp {
                                 ui.add_space(6.0);
 
                                 // 2. Section Rebinding des touches
-                                ui.label(egui::RichText::new("Personnalisation des touches de contrôle (Rebinding)").size(12.0).color(egui::Color32::WHITE).strong());
+                                ui.label(egui::RichText::new(t!("keybindings.rebind_title")).size(12.0).color(egui::Color32::WHITE).strong());
                                 ui.add_space(2.0);
-                                ui.label(egui::RichText::new("Cliquez sur le bouton d'un raccourci puis appuyez sur n'importe quelle touche du clavier pour l'assigner.").size(10.5).color(theme.text_secondary));
+                                ui.label(egui::RichText::new(t!("keybindings.rebind_desc")).size(10.5).color(theme.text_secondary));
                                 ui.add_space(4.0);
 
                                 egui::Frame::new()
@@ -3142,18 +3128,18 @@ impl OverlayApp {
                                     .corner_radius(egui::CornerRadius::same(8))
                                     .inner_margin(egui::Margin::symmetric(10, 8))
                                     .show(ui, |ui| {
-                                        let bindings: [(&str, &std::sync::atomic::AtomicU32, &str); 11] = [
-                                            ("🎯 Mode Survol / Contacteur :", &crate::keyboard_hook::KEY_BIND_SWITCH, "KEY_BIND_SWITCH"),
-                                            ("🎙 Dictée Vocale :", &crate::keyboard_hook::KEY_BIND_DICTATION, "KEY_BIND_DICTATION"),
-                                            ("🗣 Profil Vocal (TTS) :", &crate::keyboard_hook::KEY_BIND_VOICE, "KEY_BIND_VOICE"),
-                                            ("🗑 Effacer Contexte :", &crate::keyboard_hook::KEY_BIND_CLEAR, "KEY_BIND_CLEAR"),
-                                            ("🔇 Coupure Vocale / Stop TTS :", &crate::keyboard_hook::KEY_BIND_STOP_SPEECH, "KEY_BIND_STOP_SPEECH"),
-                                            ("🛑 Arrêt d'Urgence :", &crate::keyboard_hook::KEY_BIND_EMERGENCY, "KEY_BIND_EMERGENCY"),
-                                            ("👁 Clic Regard (Eye-Tracking) :", &crate::keyboard_hook::KEY_BIND_GAZE_CLICK, "KEY_BIND_GAZE_CLICK"),
-                                            ("🔘 Validation Contacteur :", &crate::keyboard_hook::KEY_BIND_SELECT, "KEY_BIND_SELECT"),
-                                            ("⏭ Suivant (Navigation) :", &crate::keyboard_hook::KEY_BIND_NEXT, "KEY_BIND_NEXT"),
-                                            ("⏮ Précédent (Navigation) :", &crate::keyboard_hook::KEY_BIND_PREV, "KEY_BIND_PREV"),
-                                            ("↩ Retour (Navigation) :", &crate::keyboard_hook::KEY_BIND_BACK, "KEY_BIND_BACK"),
+                                        let bindings: [(String, &std::sync::atomic::AtomicU32, &str); 11] = [
+                                            (t!("keybindings.bind_switch").to_string(), &crate::keyboard_hook::KEY_BIND_SWITCH, "KEY_BIND_SWITCH"),
+                                            (t!("keybindings.bind_dictation").to_string(), &crate::keyboard_hook::KEY_BIND_DICTATION, "KEY_BIND_DICTATION"),
+                                            (t!("keybindings.bind_voice").to_string(), &crate::keyboard_hook::KEY_BIND_VOICE, "KEY_BIND_VOICE"),
+                                            (t!("keybindings.bind_clear").to_string(), &crate::keyboard_hook::KEY_BIND_CLEAR, "KEY_BIND_CLEAR"),
+                                            (t!("keybindings.bind_stop_speech").to_string(), &crate::keyboard_hook::KEY_BIND_STOP_SPEECH, "KEY_BIND_STOP_SPEECH"),
+                                            (t!("keybindings.bind_emergency").to_string(), &crate::keyboard_hook::KEY_BIND_EMERGENCY, "KEY_BIND_EMERGENCY"),
+                                            (t!("keybindings.bind_gaze_click").to_string(), &crate::keyboard_hook::KEY_BIND_GAZE_CLICK, "KEY_BIND_GAZE_CLICK"),
+                                            (t!("keybindings.bind_select").to_string(), &crate::keyboard_hook::KEY_BIND_SELECT, "KEY_BIND_SELECT"),
+                                            (t!("keybindings.bind_next").to_string(), &crate::keyboard_hook::KEY_BIND_NEXT, "KEY_BIND_NEXT"),
+                                            (t!("keybindings.bind_prev").to_string(), &crate::keyboard_hook::KEY_BIND_PREV, "KEY_BIND_PREV"),
+                                            (t!("keybindings.bind_back").to_string(), &crate::keyboard_hook::KEY_BIND_BACK, "KEY_BIND_BACK"),
                                         ];
 
                                         let listening_var = crate::keyboard_hook::REBIND_LISTENING_TARGET.lock().ok().and_then(|g| g.clone());
@@ -3218,9 +3204,9 @@ impl OverlayApp {
                                                     let live_mods = crate::keyboard_hook::get_currently_pressed_modifiers();
                                                     let mod_labels = crate::keyboard_hook::modifiers_to_labels(live_mods);
                                                     let prompt_text = if !mod_labels.is_empty() {
-                                                        format!("🔴 {} + ... (Échap pour annuler)", mod_labels.join(" + "))
+                                                        t!("keybindings.listening_mods_prompt", mods = mod_labels.join(" + ")).to_string()
                                                     } else {
-                                                        "🔴 Appuyez sur la touche... (Échap pour annuler)".to_string()
+                                                        t!("keybindings.listening_key_prompt").to_string()
                                                     };
                                                     let listen_btn = ui.button(
                                                         egui::RichText::new(prompt_text)
@@ -3243,7 +3229,7 @@ impl OverlayApp {
                                                             .size(11.0)
                                                             .strong()
                                                             .color(theme.accent),
-                                                    ).on_hover_text("Cliquez pour écouter et mapper n'importe quelle combinaison de touches (avec Ctrl, Alt, Shift)");
+                                                    ).on_hover_text(t!("keybindings.btn_rebind_tooltip"));
                                                     let rebind_id = ui.make_persistent_id(format!("dwell_rebind_btn_{}", env_var));
                                                     if make_widget_accessible_and_activated(ui, &rebind_btn, theme.accent)
                                                         || apply_dwell_to_response(ui, &mut self.dwell_state, rebind_id, &rebind_btn)
@@ -3297,7 +3283,7 @@ impl OverlayApp {
 
                                         ui.add_space(6.0);
                                         ui.horizontal(|ui| {
-                                            let reset_keys_btn = ui.small_button("↺ Rétablir les touches par défaut");
+                                            let reset_keys_btn = ui.small_button(t!("keybindings.btn_reset_defaults"));
                                             let reset_keys_id = ui.make_persistent_id("dwell_reset_all_keybindings");
                                             if make_widget_accessible_and_activated(ui, &reset_keys_btn, theme.accent)
                                                 || apply_dwell_to_response(ui, &mut self.dwell_state, reset_keys_id, &reset_keys_btn)
@@ -3331,9 +3317,9 @@ impl OverlayApp {
                                 ui.add_space(6.0);
 
                                 // 3. Section Remappage Universel de Touches (Key Remapper)
-                                ui.label(egui::RichText::new("🔀 Remappeur Universel de Touches (Key Remapper)").size(12.0).color(egui::Color32::WHITE).strong());
+                                ui.label(egui::RichText::new(t!("keybindings.remap_title")).size(12.0).color(egui::Color32::WHITE).strong());
                                 ui.add_space(2.0);
-                                ui.label(egui::RichText::new("Redirigez n'importe quelle touche physique (ex: touche inutile ou difficile d'accès) vers une autre touche ou combinaison.").size(10.5).color(theme.text_secondary));
+                                ui.label(egui::RichText::new(t!("keybindings.remap_desc")).size(10.5).color(theme.text_secondary));
                                 ui.add_space(4.0);
 
                                 egui::Frame::new()
@@ -3345,7 +3331,7 @@ impl OverlayApp {
                                         // Sélecteur d'ajout d'une nouvelle règle de remappage
                                         ui.horizontal_wrapped(|ui| {
                                             ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
-                                            ui.label(egui::RichText::new("Touche source (physique) :").size(11.0).color(Color32::WHITE));
+                                            ui.label(egui::RichText::new(t!("keybindings.remap_source")).size(11.0).color(Color32::WHITE));
                                             let mut source_vk = ui.data_mut(|d| d.get_temp::<u32>(egui::Id::NULL.with("new_remap_from_vk"))).unwrap_or(0x74); // F5 par défaut
                                             egui::ComboBox::from_id_salt("combo_remap_source")
                                                 .selected_text(crate::keyboard_hook::vk_to_label(source_vk))
@@ -3357,7 +3343,7 @@ impl OverlayApp {
                                                 });
                                             ui.data_mut(|d| d.insert_temp(egui::Id::NULL.with("new_remap_from_vk"), source_vk));
 
-                                            ui.label(egui::RichText::new("➔ Destination :").size(11.0).color(Color32::WHITE));
+                                            ui.label(egui::RichText::new(t!("keybindings.remap_dest")).size(11.0).color(Color32::WHITE));
                                             let mut dest_vk = ui.data_mut(|d| d.get_temp::<u32>(egui::Id::NULL.with("new_remap_to_vk"))).unwrap_or(0x20); // Espace par défaut
                                             let mut dest_ctrl = ui.data_mut(|d| d.get_temp::<bool>(egui::Id::NULL.with("new_remap_to_ctrl"))).unwrap_or(false);
                                             let mut dest_alt = ui.data_mut(|d| d.get_temp::<bool>(egui::Id::NULL.with("new_remap_to_alt"))).unwrap_or(false);
@@ -3395,7 +3381,7 @@ impl OverlayApp {
                                             if dest_win { final_dest |= crate::keyboard_hook::MOD_WIN; }
                                             ui.data_mut(|d| d.insert_temp(egui::Id::NULL.with("new_remap_to_vk"), final_dest));
 
-                                            let add_btn = ui.button(egui::RichText::new("➕ Ajouter").strong().color(theme.accent));
+                                            let add_btn = ui.button(egui::RichText::new(t!("keybindings.remap_add_btn")).strong().color(theme.accent));
                                             let add_remap_id = ui.make_persistent_id("dwell_add_custom_key_remap");
                                             if add_btn.clicked()
                                                 || make_widget_accessible_and_activated(ui, &add_btn, theme.accent)
@@ -3431,7 +3417,7 @@ impl OverlayApp {
                                             Err(poisoned) => poisoned.into_inner(),
                                         };
                                         if remaps.is_empty() {
-                                            ui.label(egui::RichText::new("Aucune redirection de touche personnalisée active.").size(10.5).italics().color(theme.text_secondary));
+                                            ui.label(egui::RichText::new(t!("keybindings.remap_none")).size(10.5).italics().color(theme.text_secondary));
                                         } else {
                                             let mut remap_to_remove = None;
                                             let mut remap_changed = false;
@@ -3454,7 +3440,7 @@ impl OverlayApp {
                                                     ui.label(egui::RichText::new(format!("🎯 {to_label}")).size(11.0).strong().color(Color32::WHITE));
 
                                                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                        let del_btn = ui.small_button("🗑").on_hover_text("Supprimer cette redirection");
+                                                        let del_btn = ui.small_button("🗑").on_hover_text(t!("keybindings.remap_del_tooltip"));
                                                         let del_id = ui.make_persistent_id(format!("dwell_del_remap_rule_{idx}"));
                                                         if del_btn.clicked()
                                                             || make_widget_accessible_and_activated(ui, &del_btn, theme.accent)
@@ -3487,7 +3473,7 @@ impl OverlayApp {
 
                                         if !remaps.is_empty() {
                                             ui.add_space(4.0);
-                                            let clear_all_btn = ui.small_button("🗑 Effacer toutes les redirections");
+                                            let clear_all_btn = ui.small_button(t!("keybindings.remap_clear_all"));
                                             let clear_all_id = ui.make_persistent_id("dwell_clear_all_remaps");
                                             if clear_all_btn.clicked()
                                                 || make_widget_accessible_and_activated(ui, &clear_all_btn, theme.accent)
@@ -3504,7 +3490,7 @@ impl OverlayApp {
                                     });
 
                                 ui.add_space(8.0);
-                                ui.label(egui::RichText::new("ℹ Astuce : la touche Échap permet à tout moment de quitter la dictée, le survol ou d'annuler une opération.").size(10.5).italics().color(theme.text_secondary));
+                                ui.label(egui::RichText::new(t!("keybindings.escape_tip")).size(10.5).italics().color(theme.text_secondary));
                                 ui.add_space(6.0);
 
                                 ui.horizontal(|ui| {
@@ -3518,9 +3504,9 @@ impl OverlayApp {
                                 });
                             }
                             SettingsTab::HomeAutomation => {
-                                ui.label(egui::RichText::new("Contrôle domotique local direct (Home Assistant, KNX-IP, BACnet/IP, Matter, Zigbee).").size(11.5).color(theme.text_secondary));
+                                ui.label(egui::RichText::new(t!("home_automation.tab_desc")).size(11.5).color(theme.text_secondary));
                                 ui.add_space(2.0);
-                                ui.label(egui::RichText::new("Permet aux personnes à mobilité réduite de piloter directement l'environnement physique (éclairage, volets, lit médicalisé, climatisation GTB) sans cloud externe.").size(10.5).color(theme.text_secondary));
+                                ui.label(egui::RichText::new(t!("home_automation.tab_subdesc")).size(10.5).color(theme.text_secondary));
                                 ui.add_space(6.0);
 
                                 egui::Frame::new()
@@ -3529,7 +3515,7 @@ impl OverlayApp {
                                     .corner_radius(egui::CornerRadius::same(8))
                                     .inner_margin(egui::Margin::symmetric(10, 8))
                                     .show(ui, |ui| {
-                                        ui.label(egui::RichText::new("🌐 Serveur Home Assistant / Passerelle locale").size(11.0).color(Color32::WHITE).strong());
+                                        ui.label(egui::RichText::new(t!("home_automation.server_header")).size(11.0).color(Color32::WHITE).strong());
                                         ui.add_space(2.0);
 
                                         render_accessible_input(
@@ -3542,10 +3528,10 @@ impl OverlayApp {
                                             None,
                                             false,
                                             theme,
-                                        ).on_hover_text("URL locale de votre instance Home Assistant (ex: http://homeassistant.local:8123 ou http://192.168.1.50:8123)");
+                                        ).on_hover_text(t!("home_automation.url_tooltip"));
 
                                         ui.add_space(6.0);
-                                        ui.label(egui::RichText::new("🔑 Jeton d'accès longue durée (Long-Lived Access Token)").size(11.0).color(Color32::WHITE).strong());
+                                        ui.label(egui::RichText::new(t!("home_automation.token_header")).size(11.0).color(Color32::WHITE).strong());
                                         ui.add_space(2.0);
 
                                         ui.horizontal(|ui| {
@@ -3560,9 +3546,9 @@ impl OverlayApp {
                                                 None,
                                                 !self.show_api_key_plain,
                                                 theme,
-                                            ).on_hover_text("Généré dans Home Assistant > Profil utilisateur > Jetons d'accès longue durée");
+                                            ).on_hover_text(t!("home_automation.token_tooltip"));
 
-                                            let paste_btn = ui.button("📋").on_hover_text("Coller le jeton depuis le presse-papiers");
+                                            let paste_btn = ui.button("📋").on_hover_text(t!("home_automation.paste_token_tooltip"));
                                             let paste_id = ui.make_persistent_id("dwell_paste_hass_token");
                                             if make_widget_accessible_and_activated(ui, &paste_btn, theme.accent)
                                                 || apply_dwell_to_response(ui, &mut self.dwell_state, paste_id, &paste_btn)
@@ -3575,7 +3561,7 @@ impl OverlayApp {
                                         });
 
                                         ui.add_space(6.0);
-                                        ui.label(egui::RichText::new("🔌 Passerelle KNXnet/IP directe (Multicast ou IP routeur)").size(11.0).color(Color32::WHITE).strong());
+                                        ui.label(egui::RichText::new(t!("home_automation.knx_header")).size(11.0).color(Color32::WHITE).strong());
                                         ui.add_space(2.0);
                                         render_accessible_input(
                                             ui,
@@ -3587,7 +3573,7 @@ impl OverlayApp {
                                             None,
                                             false,
                                             theme,
-                                        ).on_hover_text("Adresse de routage KNXnet/IP UDP (par défaut 224.0.23.12:3671 en multicast local ou IP unicast du routeur/passerelle)");
+                                        ).on_hover_text(t!("home_automation.knx_tooltip"));
 
                                         if let Some(ref feedback) = self.hass_status_feedback {
                                             ui.add_space(4.0);
@@ -3598,7 +3584,7 @@ impl OverlayApp {
 
                                         ui.add_space(8.0);
                                         ui.horizontal(|ui| {
-                                            let test_btn = ui.button("🔌 Tester la connexion");
+                                            let test_btn = ui.button(t!("home_automation.btn_test_connection"));
                                     let test_id = ui.make_persistent_id("dwell_test_home_assistant_btn");
                                     if make_widget_accessible_and_activated(ui, &test_btn, theme.accent)
                                         || apply_dwell_to_response(ui, &mut self.dwell_state, test_id, &test_btn)
@@ -3612,13 +3598,13 @@ impl OverlayApp {
                                                         play_earcon(Earcon::Success);
                                                     }
                                                     Err(err) => {
-                                                        self.hass_status_feedback = Some(format!("✕ Connexion impossible : {err}"));
+                                                        self.hass_status_feedback = Some(t!("home_automation.conn_error", err = err).to_string());
                                                         play_earcon(Earcon::Error);
                                                     }
                                                 }
                                             }
 
-                                            let save_btn = ui.button(egui::RichText::new("💾 Enregistrer et Appliquer").strong().color(theme.accent));
+                                            let save_btn = ui.button(egui::RichText::new(t!("home_automation.btn_save_apply")).strong().color(theme.accent));
                                     let save_id = ui.make_persistent_id("dwell_save_home_assistant_btn");
                                     if make_widget_accessible_and_activated(ui, &save_btn, theme.accent)
                                         || apply_dwell_to_response(ui, &mut self.dwell_state, save_id, &save_btn)
@@ -3629,11 +3615,11 @@ impl OverlayApp {
                                                 let _ = crate::home_automation::set_knx_gateway_ip(knx_ip);
                                                 match crate::home_automation::set_home_assistant_config(url, token) {
                                                     Ok(()) => {
-                                                        self.hass_status_feedback = Some("✓ Configuration enregistrée dans .env".to_string());
+                                                        self.hass_status_feedback = Some(t!("home_automation.saved_feedback").to_string());
                                                         play_earcon(Earcon::Success);
                                                     }
                                                     Err(e) => {
-                                                        self.hass_status_feedback = Some(format!("✕ Erreur sauvegarde : {e}"));
+                                                        self.hass_status_feedback = Some(t!("home_automation.save_error", err = e).to_string());
                                                         play_earcon(Earcon::Error);
                                                     }
                                                 }
@@ -3643,12 +3629,12 @@ impl OverlayApp {
                                         ui.add_space(8.0);
                                         ui.separator();
                                         ui.add_space(4.0);
-                                        ui.label(egui::RichText::new("🏥 Scénarios médicaux combinés (1 geste) :").size(11.0).color(Color32::WHITE).strong());
+                                        ui.label(egui::RichText::new(t!("home_automation.medical_scenes_title")).size(11.0).color(Color32::WHITE).strong());
                                         ui.add_space(3.0);
                                         ui.horizontal_wrapped(|ui| {
                                             ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
-                                            let sleep_btn = ui.button("🌙 Tester Mode Sommeil")
-                                                .on_hover_text("Incline le lit à plat, ferme les volets, éteint les lumières, coupe le son et verrouille l'écran");
+                                            let sleep_btn = ui.button(t!("home_automation.btn_test_sleep"))
+                                                .on_hover_text(t!("home_automation.sleep_tooltip"));
                                             let sleep_id = ui.make_persistent_id("dwell_test_mode_sommeil_btn");
                                             if make_widget_accessible_and_activated(ui, &sleep_btn, theme.accent)
                                                 || apply_dwell_to_response(ui, &mut self.dwell_state, sleep_id, &sleep_btn)
@@ -3657,8 +3643,8 @@ impl OverlayApp {
                                                 self.hass_status_feedback = Some(res);
                                                 play_earcon(Earcon::Success);
                                             }
-                                            let meal_btn = ui.button("🥣 Tester Mode Repas / Travail")
-                                                .on_hover_text("Relève la tête de lit, allume l'éclairage de travail, ouvre les volets et centre la fenêtre active");
+                                            let meal_btn = ui.button(t!("home_automation.btn_test_meal"))
+                                                .on_hover_text(t!("home_automation.meal_tooltip"));
                                             let meal_id = ui.make_persistent_id("dwell_test_mode_repas_btn");
                                             if make_widget_accessible_and_activated(ui, &meal_btn, theme.accent)
                                                 || apply_dwell_to_response(ui, &mut self.dwell_state, meal_id, &meal_btn)
@@ -3673,7 +3659,7 @@ impl OverlayApp {
                                 ui.add_space(8.0);
                                 ui.separator();
                                 ui.add_space(4.0);
-                                ui.label(egui::RichText::new("Exemples d'ordres vocaux & oculaires reconnus :").size(11.0).strong().color(Color32::WHITE));
+                                        ui.label(egui::RichText::new(t!("home_automation.examples_header")).size(11.0).strong().color(Color32::WHITE));
                                 ui.add_space(2.0);
                                 egui::Frame::new()
                                     .fill(theme.control_bg)
@@ -3681,11 +3667,11 @@ impl OverlayApp {
                                     .corner_radius(egui::CornerRadius::same(6))
                                     .inner_margin(egui::Margin::symmetric(8, 6))
                                     .show(ui, |ui| {
-                                        ui.label(egui::RichText::new("• « Allume la lumière du salon » / « Éteins la chambre »").size(10.5).color(theme.text_secondary));
-                                        ui.label(egui::RichText::new("• « Ouvre les volets » / « Ferme les stores »").size(10.5).color(theme.text_secondary));
-                                                ui.label(egui::RichText::new("• « Allume la lumière KNX » (alias ou adresse de groupe configurée dans .env)").size(10.5).color(theme.text_secondary));
-                                        ui.label(egui::RichText::new("• « Règle le chauffage à 21 degrés »").size(10.5).color(theme.text_secondary));
-                                        ui.label(egui::RichText::new("• « Incline / relève le lit médicalisé »").size(10.5).color(theme.text_secondary));
+                                                ui.label(egui::RichText::new(t!("home_automation.example_lights")).size(10.5).color(theme.text_secondary));
+                                                ui.label(egui::RichText::new(t!("home_automation.example_shutters")).size(10.5).color(theme.text_secondary));
+                                                ui.label(egui::RichText::new(t!("home_automation.example_knx")).size(10.5).color(theme.text_secondary));
+                                                ui.label(egui::RichText::new(t!("home_automation.example_climate")).size(10.5).color(theme.text_secondary));
+                                                ui.label(egui::RichText::new(t!("home_automation.example_bed")).size(10.5).color(theme.text_secondary));
                                     });
 
                                 ui.add_space(6.0);

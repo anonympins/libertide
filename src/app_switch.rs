@@ -367,7 +367,7 @@ impl OverlayApp {
             }
         }
 
-        self.display_zones_overlay("Fenêtre Libertide sélectionnée.");
+        self.display_zones_overlay(&t!("speech.libertide_window_selected"));
     }
 
     pub fn setup_libertide_navigation_zones(&mut self) {

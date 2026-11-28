@@ -49,7 +49,7 @@ pub fn parse_subtitle_line(line: &str) -> ParsedSubtitleLine<'_> {
         if let Some(bracket_end) = trimmed.find(']') {
             let inside = trimmed[1..bracket_end].trim();
             let inside_lower = inside.to_lowercase();
-            let parsed_id = if let Some(rest) = inside_lower.strip_prefix("locuteur #timber-") {
+            let parsed_id = if let Some(rest) = inside_lower.strip_prefix("locuteur #") {
                 rest.trim().parse::<usize>().ok()
             } else if let Some(rest) = inside_lower.strip_prefix("locuteur #") {
                 rest.trim().parse::<usize>().ok()
@@ -60,11 +60,7 @@ pub fn parse_subtitle_line(line: &str) -> ParsedSubtitleLine<'_> {
             };
 
             if let Some(id) = parsed_id {
-                let badge_label = if inside_lower.contains("#timber-") {
-                    format!("👤 Locuteur #timber-{id}")
-                } else {
-                    format!("👤 Locuteur {id}")
-                };
+                let badge_label = format!("👤 Locuteur {id}");
                 let content = trimmed[bracket_end + 1..].trim();
                 return ParsedSubtitleLine {
                     speaker: Some((id, badge_label)),
@@ -177,7 +173,7 @@ pub fn update_open_floating_cards(cards: &[FloatingCard]) {
                         ("virtual_keyboard", t!("keyboard.card_summary").to_string())
                     }
                     FloatingContentType::AacBoard => {
-                        ("aac_board", "Tableau de communication CAA (ARASAAC / Fitzgerald)".to_string())
+                        ("aac_board", t!("aac.card_summary").to_string())
                     }
                     FloatingContentType::Form { fields, .. } => {
                         let f_summary = fields.iter().map(|f| f.label.clone()).collect::<Vec<_>>().join(", ");
@@ -661,7 +657,7 @@ impl FloatingCard {
                 speech.push_str(&t!("keyboard.speech_description"));
             }
             FloatingContentType::AacBoard => {
-                speech.push_str("Tableau de communication alternative et augmentée CAA basé sur les pictogrammes ARASAAC et la grammaire de Fitzgerald.");
+                speech.push_str(&t!("aac.speech_description"));
             }
         }
         speech
@@ -763,14 +759,8 @@ impl FloatingCard {
                         // Bouton d'accessibilité pour la lecture vocale complète
                         ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                             ui.add_space(8.0);
-                            let read_label = {
-                                let s = t!("ui.card_read_button");
-                                 s.into_owned()
-                            };
-                            let read_tooltip = {
-                                let s = t!("ui.card_read_tooltip");
-                                    s.into_owned()
-                            };
+                            let read_label = t!("ui.card_read_button").to_string();
+                            let read_tooltip = t!("ui.card_read_tooltip").to_string();
                             let read_btn = ui.add(
                                 egui::Button::new(
                                     egui::RichText::new(read_label)
@@ -804,14 +794,7 @@ impl FloatingCard {
                                 play_earcon(Earcon::Success);
                             }
 
-                                let copy_label = {
-                                    let s = t!("ui.card_copy_all_btn");
-                                    if s == "ui.card_copy_all_btn" || s.starts_with("ui.") {
-                                        "📋 Tout copier".to_string()
-                                    } else {
-                                        s.into_owned()
-                                    }
-                                };
+                                let copy_label = t!("ui.card_copy_all_btn").to_string();
                                 let copy_btn = ui.add(
                                     egui::Button::new(
                                         egui::RichText::new(copy_label)
@@ -1192,25 +1175,19 @@ impl FloatingCard {
                                         ui.horizontal(|ui| {
                                             let pulse = (ui.input(|i| i.time) * 4.5).sin().abs() as f32;
                                             let dot_color = egui::Color32::from_rgb(255, (40.0 + 40.0 * pulse) as u8, 40);
+                                            let live_badge_str = t!("commands.subtitles_live_badge").to_string();
                                             ui.label(egui::RichText::new("●").size(14.0).color(dot_color));
-                                            ui.label(egui::RichText::new("EN DIRECT").size(11.0).color(dot_color).strong());
+                                            ui.label(egui::RichText::new(live_badge_str).size(11.0).color(dot_color).strong());
 
                                             let live_target = crate::audio::LIVE_SUBTITLES_TARGET.lock().ok().and_then(|g| g.clone());
-                                            let mut is_diar = crate::audio::is_live_subtitles_diarization();
                                             let mut is_trans = crate::audio::is_live_subtitles_translate();
 
                                             ui.add_space(6.0);
-                                            let diar_btn = ui.selectable_label(
-                                                is_diar,
-                                                egui::RichText::new("👥 Locuteurs").size(10.5),
-                                            ).on_hover_text("Diarisation : séparer et colorer les différents interlocuteurs");
-                                            if diar_btn.clicked() {
-                                                crate::audio::set_live_subtitles_diarization(!is_diar);
-                                            }
 
+                                            let trans_toggle_str = t!("commands.subtitles_translation_toggle").to_string();
                                             let trans_btn = ui.selectable_label(
                                                 is_trans,
-                                                egui::RichText::new("🌐 Traduction").size(10.5),
+                                                egui::RichText::new(trans_toggle_str).size(10.5),
                                             ).on_hover_text("Traduire instantanément la parole étrangère");
                                             if trans_btn.clicked() {
                                                 crate::audio::set_live_subtitles_translate(!is_trans);
@@ -1395,7 +1372,7 @@ impl FloatingCard {
                                                             render_subtitle_line(ui, &active_text, 18.5, true);
                                                         } else if all_history.is_empty() {
                                                             ui.label(
-                                                                egui::RichText::new("En attente de voix dans le flux audio capturé...")
+                                                                egui::RichText::new(t!("commands.subtitles_waiting_voice"))
                                                                     .size(14.0)
                                                                     .italics()
                                                                     .color(egui::Color32::from_rgb(100, 115, 135)),

@@ -1884,6 +1884,7 @@ pub static LIVE_SUBTITLES_TARGET: Mutex<Option<String>> = Mutex::new(None);
 
 pub fn start_live_subtitles(target_window: Option<String>) {
     LIVE_SUBTITLES_RUNNING.store(true, Ordering::SeqCst);
+    LIVE_SUBTITLES_DIARIZATION.store(true, Ordering::SeqCst);
     if let Ok(mut lock) = LIVE_SUBTITLES_TARGET.lock() {
         *lock = target_window;
     }
@@ -2012,7 +2013,7 @@ fn run_live_subtitles_loop(
                         {
                             if diarize {
                                 let speaker_id = diarizer.identify_speaker(&samples);
-                                trimmed = format!("[Locuteur #timber-{speaker_id}] {trimmed}");
+                                trimmed = format!("[Locuteur #{speaker_id}] {trimmed}");
                             }
                             if translate && !trimmed.contains("🌐") {
                                 trimmed = format!("{trimmed} 🌐");

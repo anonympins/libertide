@@ -873,7 +873,7 @@ impl OverlayApp {
             || norm_prompt.contains("virtual keyboard")
         {
             self.open_keyboard_card();
-            let msg = "Clavier virtuel ouvert.".to_string();
+            let msg = t!("keyboard.opened_speech").to_string();
             self.chat_history.push(ChatEntry { role: ChatRole::Agent, text: msg.clone(), timestamp: current_time_str(), quick_suggestions: Vec::new(), screen_size_kb: None });
             let _ = self.tts_sender.send(TtsCommand::Speak(msg));
             return;
@@ -887,7 +887,7 @@ impl OverlayApp {
             || norm_prompt.contains("tableau de communication")
         {
             self.open_aac_card();
-            let msg = "Tableau de communication CAA ouvert.".to_string();
+            let msg = t!("aac.opened_speech").to_string();
             self.chat_history.push(ChatEntry { role: ChatRole::Agent, text: msg.clone(), timestamp: current_time_str(), quick_suggestions: Vec::new(), screen_size_kb: None });
             let _ = self.tts_sender.send(TtsCommand::Speak(msg));
             return;
@@ -2686,23 +2686,11 @@ impl OverlayApp {
                                             t!("ui.btn_subtitles_tooltip").to_string(),
                                         )
                                     };
-                                    let sub_sub_display = if sub_sub == "ui.btn_subtitles_active" {
-                                        "Actifs".to_string()
-                                    } else if sub_sub == "ui.btn_subtitles" {
-                                        "S-Titres".to_string()
-                                    } else {
-                                        sub_sub
-                                    };
-                                    let sub_tooltip_display = if sub_tooltip == "ui.btn_subtitles_tooltip" || sub_tooltip == "ui.btn_subtitles_active_tooltip" {
-                                        t!("commands.subtitles_title").to_string()
-                                    } else {
-                                        sub_tooltip
-                                    };
                                     let sub_resp = render_accessible_icon_button(
                                         ui,
                                         "💬",
-                                        &sub_sub_display,
-                                        &sub_tooltip_display,
+                                        &sub_sub,
+                                        &sub_tooltip,
                                         is_sub_on,
                                         sub_prog,
                                         Some(egui::Color32::from_rgb(0, 200, 150)),
@@ -2729,12 +2717,13 @@ impl OverlayApp {
                                 let file_btn_id = ui.make_persistent_id("dwell_btn_attach_file");
                                 let file_prog = self.dwell_state.get_progress(file_btn_id);
                                 let is_file_attached = self.attached_file_path.is_some();
-                                let file_sub = if is_file_attached { "Joint" } else { "Fichier" };
+                                let file_sub = if is_file_attached { t!("ui.btn_file_attached").to_string() } else { t!("ui.btn_file").to_string() };
+                                let file_tooltip = t!("ui.btn_file_tooltip").to_string();
                                 let file_resp = render_accessible_icon_button(
                                     ui,
                                     "📎",
-                                    file_sub,
-                                    "Joindre un fichier ou une image pour l'analyse multimodale (Qwen2-VL / Document)",
+                                    &file_sub,
+                                    &file_tooltip,
                                     is_file_attached,
                                     file_prog,
                                     Some(egui::Color32::from_rgb(0, 180, 255)),
