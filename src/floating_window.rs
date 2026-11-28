@@ -12,6 +12,86 @@ use crate::theme::ThemeColors;
 
 static CARD_ID_COUNTER: AtomicU64 = AtomicU64::new(1);
 
+/// Palette de 12 teintes néon haute luminance optimisées pour un contraste maximal sur fond sombre
+pub const TIMBER_PALETTE: [egui::Color32; 12] = [
+    egui::Color32::from_rgb(0, 229, 255),   // 1. Cyan électrique
+    egui::Color32::from_rgb(255, 110, 64),   // 2. Corail éclatant
+    egui::Color32::from_rgb(0, 230, 118),   // 3. Vert menthe néon
+    egui::Color32::from_rgb(255, 214, 0),   // 4. Ambre doré
+    egui::Color32::from_rgb(224, 64, 251),  // 5. Violet néon / Magenta
+    egui::Color32::from_rgb(68, 138, 255),  // 6. Bleu azur
+    egui::Color32::from_rgb(255, 82, 82),   // 7. Rouge rubis clair
+    egui::Color32::from_rgb(118, 255, 3),   // 8. Lime électrique
+    egui::Color32::from_rgb(255, 171, 64),  // 9. Mandarine vive
+    egui::Color32::from_rgb(24, 255, 255),  // 10. Turquoise brillant
+    egui::Color32::from_rgb(255, 64, 129),  // 11. Rose bonbon vibrant
+    egui::Color32::from_rgb(178, 255, 89),  // 12. Pistache / Chartreuse
+];
+
+/// Obtient la couleur de timbre associée à un identifiant de locuteur (1..=32)
+pub fn get_timber_color(speaker_id: usize) -> egui::Color32 {
+    let idx = speaker_id.saturating_sub(1) % TIMBER_PALETTE.len();
+    TIMBER_PALETTE[idx]
+}
+
+pub struct ParsedSubtitleLine<'a> {
+    pub speaker: Option<(usize, String)>,
+    pub text: &'a str,
+    pub is_translation: bool,
+}
+
+/// Analyse une ligne de sous-titre pour en extraire le badge locuteur (rétrocompatible #timber-X et X)
+pub fn parse_subtitle_line(line: &str) -> ParsedSubtitleLine<'_> {
+    let trimmed = line.trim();
+    let is_translation = trimmed.contains('🌐');
+
+    if trimmed.starts_with('[') {
+        if let Some(bracket_end) = trimmed.find(']') {
+            let inside = trimmed[1..bracket_end].trim();
+            let inside_lower = inside.to_lowercase();
+            let parsed_id = if let Some(rest) = inside_lower.strip_prefix("locuteur #timber-") {
+                rest.trim().parse::<usize>().ok()
+            } else if let Some(rest) = inside_lower.strip_prefix("locuteur #") {
+                rest.trim().parse::<usize>().ok()
+            } else if let Some(rest) = inside_lower.strip_prefix("locuteur ") {
+                rest.trim().parse::<usize>().ok()
+            } else {
+                None
+            };
+
+            if let Some(id) = parsed_id {
+                let badge_label = if inside_lower.contains("#timber-") {
+                    format!("👤 Locuteur #timber-{id}")
+                } else {
+                    format!("👤 Locuteur {id}")
+                };
+                let content = trimmed[bracket_end + 1..].trim();
+                return ParsedSubtitleLine {
+                    speaker: Some((id, badge_label)),
+                    text: content,
+                    is_translation,
+                };
+            }
+        }
+    }
+
+    ParsedSubtitleLine {
+        speaker: None,
+        text: trimmed,
+        is_translation,
+    }
+}
+
+/// Nettoie les balises techniques de sous-titres pour une lecture fluide par le synthétiseur vocal
+pub fn sanitize_subtitles_for_tts(line: &str) -> String {
+    let parsed = parse_subtitle_line(line);
+    if let Some((id, _)) = parsed.speaker {
+        format!("Locuteur {id} : {}", parsed.text)
+    } else {
+        parsed.text.to_string()
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OpenCardSummary {
     pub id: String,
@@ -566,12 +646,12 @@ impl FloatingCard {
                 };
                 speech.push_str(&format!("Sous-titres en direct de {target}. "));
                 if !history.is_empty() {
-                    let recent: Vec<&str> = history.iter().rev().take(3).map(|s| s.as_str()).collect();
+                    let recent: Vec<String> = history.iter().rev().take(3).map(|s| sanitize_subtitles_for_tts(s)).collect();
                     speech.push_str(&recent.into_iter().rev().collect::<Vec<_>>().join(" "));
                     speech.push(' ');
                 }
                 if !text.is_empty() {
-                    speech.push_str(text);
+                    speech.push_str(&sanitize_subtitles_for_tts(text));
                 }
             }
             FloatingContentType::Instrument => {
@@ -1304,48 +1384,15 @@ impl FloatingCard {
                                                     .stick_to_bottom(true)
                                                     .auto_shrink([false, false])
                                                     .show(ui, |ui| {
-                                                        let format_sub_line = |text: &str| -> (egui::Color32, String) {
-                                                            if text.starts_with("[Locuteur 1]") {
-                                                                (egui::Color32::from_rgb(0, 229, 255), text.to_string())
-                                                            } else if text.starts_with("[Locuteur 2]") {
-                                                                (egui::Color32::from_rgb(255, 102, 204), text.to_string())
-                                                            } else if text.starts_with("[Locuteur 3]") {
-                                                                (egui::Color32::from_rgb(255, 214, 0), text.to_string())
-                                                            } else if text.starts_with("[Locuteur 4]") {
-                                                                (egui::Color32::from_rgb(0, 230, 118), text.to_string())
-                                                            } else if text.contains("🌐") {
-                                                                (egui::Color32::from_rgb(180, 220, 255), text.to_string())
-                                                            } else {
-                                                                (egui::Color32::from_rgb(160, 175, 195), text.to_string())
-                                                            }
-                                                        };
-
                                                         // Lignes passées
                                                         for past in all_history.iter().rev().take(6).rev() {
-                                                            let (color, content) = format_sub_line(past);
-                                                            let past_color = egui::Color32::from_rgba_unmultiplied(
-                                                                color.r(),
-                                                                color.g(),
-                                                                color.b(),
-                                                                160,
-                                                            );
-                                                            ui.label(
-                                                                egui::RichText::new(content)
-                                                                    .size(13.5)
-                                                                    .color(past_color),
-                                                            );
+                                                            render_subtitle_line(ui, past, 13.5, false);
                                                             ui.add_space(2.0);
                                                         }
 
                                                         // Ligne active courante
                                                         if !active_text.is_empty() {
-                                                            let (color, content) = format_sub_line(&active_text);
-                                                            ui.label(
-                                                                egui::RichText::new(content)
-                                                                    .size(18.5)
-                                                                    .color(if color == egui::Color32::from_rgb(160, 175, 195) { egui::Color32::from_rgb(255, 240, 140) } else { color })
-                                                                    .strong(),
-                                                            );
+                                                            render_subtitle_line(ui, &active_text, 18.5, true);
                                                         } else if all_history.is_empty() {
                                                             ui.label(
                                                                 egui::RichText::new("En attente de voix dans le flux audio capturé...")
@@ -1434,6 +1481,81 @@ impl FloatingCard {
 
         requested_output
     }
+}
+
+/// Affiche une ligne de sous-titres avec pilule de locuteur stylisée et séparation nette du contenu
+fn render_subtitle_line(
+    ui: &mut egui::Ui,
+    line: &str,
+    font_size: f32,
+    is_active: bool,
+) {
+    let parsed = parse_subtitle_line(line);
+    let alpha = if is_active { 255 } else { 150 };
+
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(6.0, 3.0);
+
+        if let Some((spk_id, badge_label)) = &parsed.speaker {
+            let color = get_timber_color(*spk_id);
+            let pill_color = egui::Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), alpha);
+            let bg_alpha = if is_active { 38 } else { 22 };
+            let pill_bg = egui::Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), bg_alpha);
+            let border_alpha = if is_active { 130 } else { 65 };
+            let pill_border = egui::Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), border_alpha);
+
+            let badge_font_size = (font_size - 3.5).clamp(10.0, 13.0);
+
+            egui::Frame::new()
+                .fill(pill_bg)
+                .stroke(egui::Stroke::new(1.0, pill_border))
+                .corner_radius(egui::CornerRadius::same(5))
+                .inner_margin(egui::Margin::symmetric(6, 2))
+                .show(ui, |ui| {
+                    ui.label(
+                        egui::RichText::new(badge_label)
+                            .size(badge_font_size)
+                            .color(pill_color)
+                            .strong(),
+                    );
+                });
+        }
+
+        let text_color = if is_active {
+            if parsed.is_translation {
+                egui::Color32::from_rgb(180, 220, 255)
+            } else if let Some((spk_id, _)) = parsed.speaker {
+                let color = get_timber_color(spk_id);
+                // Éclaircit légèrement la teinte du locuteur pour une lisibilité textuelle maximale sur fond sombre
+                egui::Color32::from_rgb(
+                    ((color.r() as u16 + 255 * 2) / 3) as u8,
+                    ((color.g() as u16 + 255 * 2) / 3) as u8,
+                    ((color.b() as u16 + 255 * 2) / 3) as u8,
+                )
+            } else {
+                egui::Color32::from_rgb(255, 240, 140)
+            }
+        } else {
+            if parsed.is_translation {
+                egui::Color32::from_rgba_unmultiplied(180, 220, 255, 150)
+            } else if let Some((spk_id, _)) = parsed.speaker {
+                let color = get_timber_color(spk_id);
+                egui::Color32::from_rgba_unmultiplied(color.r(), color.g(), color.b(), 170)
+            } else {
+                egui::Color32::from_rgba_unmultiplied(160, 175, 195, 160)
+            }
+        };
+
+        if !parsed.text.is_empty() {
+            let mut rt = egui::RichText::new(parsed.text)
+                .size(font_size)
+                .color(text_color);
+            if is_active {
+                rt = rt.strong();
+            }
+            ui.add(egui::Label::new(rt).wrap());
+        }
+    });
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

@@ -453,10 +453,20 @@ pub fn set_live_subtitles_diarization(diarization: bool) {
 
 #[derive(Clone, Debug)]
 pub struct SpeakerProfile {
-    pub id: usize, // 1..=4 ([Locuteur 1]..[Locuteur 4])
+    pub id: usize, // 1..=32 ([Locuteur #timber-1]..[Locuteur #timber-32])
+    pub anchor_embedding: Vec<f32>,
     pub centroid: Vec<f32>,
+    pub median_f0_semitones: Option<f32>,
+    pub timbre_hash: u64,
     pub sample_count: usize,
     pub last_seen: Instant,
+}
+
+#[derive(Clone, Debug)]
+pub struct AcousticFeatures {
+    pub embedding: Vec<f32>,
+    pub median_f0_semitones: Option<f32>,
+    pub timbre_hash: u64,
 }
 
 pub struct SpeakerDiarizer {
@@ -468,8 +478,32 @@ impl SpeakerDiarizer {
     pub fn new() -> Self {
         Self {
             profiles: Vec::new(),
-            threshold: 0.62,
+            threshold: 0.65,
         }
+    }
+
+    /// Calcule un hash 64-bit déterministe (FNV-1a) à partir des biomarqueurs fondamentaux
+    fn compute_timbre_hash(
+        med_f0_semi: Option<f32>,
+        spectral_centroid: f32,
+        glottal_slope: f32,
+        formant_energies: &[f32; 5],
+    ) -> u64 {
+        let mut h: u64 = 0xcbf29ce484222325;
+        let f0_q = (med_f0_semi.unwrap_or(0.0) * 10.0).round() as i32;
+        let sc_q = (spectral_centroid / 5.0).round() as i32;
+        let gs_q = (glottal_slope * 10.0).round() as i32;
+        let mut parts = [f0_q, sc_q, gs_q, 0, 0, 0, 0, 0];
+        for (i, &e) in formant_energies.iter().enumerate() {
+            parts[3 + i] = (e * 100.0).round() as i32;
+        }
+        for val in &parts {
+            for b in val.to_le_bytes() {
+                h ^= b as u64;
+                h = h.wrapping_mul(0x100000001b3);
+            }
+        }
+        h
     }
 
     /// Transformée de Fourier Rapide (FFT) 512 points native en place (Radix-2 Cooley-Tukey)
@@ -590,14 +624,14 @@ impl SpeakerDiarizer {
     /// - Moments spectraux : centroïde (brillance), dispersion (spread), rolloff, flatness (tonalité)
     /// - MFCCs lifterisés avec CMS (Cepstral Mean Subtraction) insensible au volume
     /// - F0 médian/moyen/dispersion (tessiture et hauteur fondamentale)
-    pub fn extract_embedding(&self, samples: &[f32]) -> Vec<f32> {
+    pub fn extract_features(&self, samples: &[f32]) -> Option<AcousticFeatures> {
         if samples.len() < 1200 {
-            return Vec::new();
+            return None;
         }
         let sum_sq: f32 = samples.iter().map(|&s| s * s).sum();
         let rms = (sum_sq / samples.len() as f32).sqrt();
         if rms < 0.005 {
-            return Vec::new();
+            return None;
         }
 
         // 1. Filtre de pré-accentuation (boost des formants acoustiques aigus)
@@ -634,6 +668,7 @@ impl SpeakerDiarizer {
         let mut frame_mfccs: Vec<[f32; 13]> = Vec::with_capacity(num_frames);
         let mut f0_values: Vec<f32> = Vec::with_capacity(num_frames);
         let mut voicing_corrs: Vec<f32> = Vec::with_capacity(num_frames);
+        let mut h1_h2_values: Vec<f32> = Vec::with_capacity(num_frames);
         let mut subband_energies = [0.0f32; 5];
         let mut spectral_centroids: Vec<f32> = Vec::with_capacity(num_frames);
         let mut spectral_spreads: Vec<f32> = Vec::with_capacity(num_frames);
@@ -655,7 +690,9 @@ impl SpeakerDiarizer {
             // Analyse de voisement et F0 sur le signal brut
             let (f0, voicing) = Self::extract_pitch_and_voicing(raw_frame);
             voicing_corrs.push(voicing);
-            if voicing > 0.35 && f0 >= 65.0 && f0 <= 420.0 {
+
+            let is_voiced = voicing > 0.28 && f0 >= 65.0 && f0 <= 420.0;
+            if is_voiced {
                 f0_values.push(f0);
             }
 
@@ -683,6 +720,20 @@ impl SpeakerDiarizer {
 
             if total_power < 1e-5 {
                 continue;
+            }
+
+            // 2. Pente glottique H1 - H2 calculée uniquement sur les trames voisées
+            if is_voiced {
+                let k1 = ((f0 / 31.25).round() as usize).clamp(1, FFT_SIZE / 2);
+                let k2 = (((2.0 * f0) / 31.25).round() as usize).clamp(1, FFT_SIZE / 2);
+                let h1_power = (k1.saturating_sub(1)..=(k1 + 1).min(FFT_SIZE / 2))
+                    .map(|k| power_spec[k])
+                    .fold(0.0f32, f32::max);
+                let h2_power = (k2.saturating_sub(1)..=(k2 + 1).min(FFT_SIZE / 2))
+                    .map(|k| power_spec[k])
+                    .fold(0.0f32, f32::max);
+                let h1_h2_db = 10.0 * ((h1_power + 1e-9) / (h2_power + 1e-9)).log10();
+                h1_h2_values.push(h1_h2_db.clamp(-25.0, 25.0));
             }
 
             // Énergies des sous-bandes formatiques (conduit vocal et signature de timbre) :
@@ -774,7 +825,7 @@ impl SpeakerDiarizer {
         }
 
         if frame_mfccs.is_empty() {
-            return Vec::new();
+            return None;
         }
 
         // 4. Agrégation statistique du timbre
@@ -801,6 +852,7 @@ impl SpeakerDiarizer {
         }
 
         let mut embedding = Vec::with_capacity(40);
+        let mut detected_median_f0_semi: Option<f32> = None;
 
         // ====================================================================
         // A. Hauteur / Pitch F0 & Tessiture (si voisement détecté)
@@ -827,6 +879,7 @@ impl SpeakerDiarizer {
             let p75_s = to_semi(p75_hz);
             let iqr_s = (p75_s - p25_s).max(0.1);
             let std_s = to_semi(55.0 + std_hz).max(0.1);
+            detected_median_f0_semi = Some(med_s);
 
             embedding.push(((med_s - 18.5) / 4.8).clamp(-2.5, 2.5) * 2.5);
             embedding.push(((mean_s - 18.5) / 4.8).clamp(-2.5, 2.5) * 2.0);
@@ -849,13 +902,37 @@ impl SpeakerDiarizer {
         embedding.push(((avg_voicing - 0.45) * 2.5).clamp(-2.0, 2.0));
         embedding.push(((voiced_ratio - 0.40) * 2.5).clamp(-2.0, 2.0));
 
+        let mut representative_h1_h2 = 0.0f32;
+        // Pente glottique H1 - H2 (biomarqueur de voisement glottique)
+        if !h1_h2_values.is_empty() {
+            let mut sorted_h = h1_h2_values.clone();
+            sorted_h.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            let h_len = sorted_h.len();
+            let mean_h1_h2 = sorted_h.iter().sum::<f32>() / h_len as f32;
+            let med_h1_h2 = sorted_h[h_len / 2];
+            let var_h1_h2 = sorted_h.iter().map(|&v| (v - mean_h1_h2).powi(2)).sum::<f32>() / h_len as f32;
+            let std_h1_h2 = var_h1_h2.sqrt();
+            representative_h1_h2 = mean_h1_h2;
+            embedding.push(((mean_h1_h2 - 2.5) / 6.0).clamp(-2.5, 2.5) * 2.8);
+            embedding.push(((med_h1_h2 - 2.5) / 6.0).clamp(-2.5, 2.5) * 2.5);
+            embedding.push(((std_h1_h2 - 2.5) / 3.5).clamp(-2.0, 2.0) * 2.0);
+        } else {
+            embedding.push(0.0);
+            embedding.push(0.0);
+            embedding.push(0.0);
+        }
+
         // ====================================================================
         // B. Ratios de Formants & Résonance Vocale (Conduit vocal)
         // ====================================================================
         let total_subband: f32 = subband_energies.iter().sum::<f32>().max(1e-5);
-        for e in &subband_energies {
-            let rel_log = ((e / total_subband).max(1e-4)).ln();
-            embedding.push((rel_log + 2.0).clamp(-3.0, 3.0) * 1.8);
+        const SUBBAND_BASELINES: [f32; 5] = [-1.2, -0.8, -1.4, -2.1, -2.8];
+        let mut norm_subbands = [0.0f32; 5];
+        for (i, e) in subband_energies.iter().enumerate() {
+            let rel = (e / total_subband).max(1e-4);
+            let rel_log = rel.ln();
+            embedding.push(((rel_log - SUBBAND_BASELINES[i]).clamp(-3.0, 3.0)) * 2.2);
+            norm_subbands[i] = rel;
         }
 
         // Brillance, dispersion et texture spectrale
@@ -888,10 +965,22 @@ impl SpeakerDiarizer {
         // ====================================================================
         // C. Profil Cepstral MFCC (Forme des pics harmoniques et formants)
         // ====================================================================
+        // Soustraction de la forme moyenne humaine pour discriminer les singularités individuelles
+        const MFCC_BASELINES: [f32; 13] = [
+            0.0, -3.8, 2.2, -1.2, 0.4, -0.3, 0.2, -0.2, 0.1, -0.1, 0.05, -0.05, 0.0,
+        ];
         for m in 1..=12 {
-            embedding.push(mfcc_mean[m].clamp(-8.0, 8.0) * 0.8);
-            embedding.push(mfcc_std[m].clamp(0.0, 6.0) * 0.6);
+            let centered = mfcc_mean[m] - MFCC_BASELINES[m];
+            embedding.push((centered * 0.45).clamp(-4.0, 4.0) * 1.5);
+            embedding.push(((mfcc_std[m] - 1.2) * 0.5).clamp(-3.0, 3.0) * 1.0);
         }
+
+        let timbre_hash = Self::compute_timbre_hash(
+            detected_median_f0_semi,
+            mean_sc,
+            representative_h1_h2,
+            &norm_subbands,
+        );
 
         // ====================================================================
         // D. Centrage à Moyenne Nulle (Zero-Mean) & Normalisation L2
@@ -910,7 +999,17 @@ impl SpeakerDiarizer {
                 *v /= l2;
             }
         }
-        embedding
+        Some(AcousticFeatures {
+            embedding,
+            median_f0_semitones: detected_median_f0_semi,
+            timbre_hash,
+        })
+    }
+
+    pub fn extract_embedding(&self, samples: &[f32]) -> Vec<f32> {
+        self.extract_features(samples)
+            .map(|f| f.embedding)
+            .unwrap_or_default()
     }
 
     /// Similarité cosinus entre deux vecteurs déjà normalisés L2
@@ -924,75 +1023,136 @@ impl SpeakerDiarizer {
         dot.clamp(-1.0, 1.0)
     }
 
-    /// Identifie le locuteur courant (1..=4) par clustering cosinus incrémental en ligne
+    /// Identifie le locuteur courant (1..=32) par clustering cosinus incrémental en ligne avec ancre
     pub fn identify_speaker(&mut self, samples: &[f32]) -> usize {
         let now = Instant::now();
-        // Purge automatique des locuteurs inactifs depuis plus de 90 secondes
-        self.profiles.retain(|p| now.duration_since(p.last_seen) < Duration::from_secs(90));
+        // Persistance session : conservation des profils jusqu'à 1 heure d'inactivité
+        const SESSION_PROFILE_TTL: Duration = Duration::from_secs(3600);
+        self.profiles.retain(|p| now.duration_since(p.last_seen) < SESSION_PROFILE_TTL);
 
-        let emb = self.extract_embedding(samples);
-        if emb.is_empty() {
-            return 1;
-        }
+        let Some(features) = self.extract_features(samples) else {
+            return self.profiles.first().map(|p| p.id).unwrap_or(1);
+        };
 
         let mut best_id = None;
         let mut best_sim = -1.0f32;
+        let mut second_best_sim = -1.0f32;
         let mut best_idx = 0;
 
         for (idx, p) in self.profiles.iter().enumerate() {
-            let sim = Self::cosine_similarity(&emb, &p.centroid);
+            let base_sim = Self::cosine_similarity(&features.embedding, &p.centroid);
+
+            // Garde-fou acoustique par hauteur fondamentale F0 :
+            // Deux voix ayant un écart supérieur à 4 demi-tons subissent une pénalité rédhibitoire
+            let pitch_penalty = match (features.median_f0_semitones, p.median_f0_semitones) {
+                (Some(f0_cand), Some(f0_prof)) => {
+                    let diff = (f0_cand - f0_prof).abs();
+                    if diff > 4.0 {
+                        0.60 + (diff - 4.0) * 0.15
+                    } else {
+                        0.0
+                    }
+                }
+                _ => 0.0,
+            };
+
+            let sim = base_sim - pitch_penalty;
             if sim > best_sim {
+                second_best_sim = best_sim;
                 best_sim = sim;
                 best_idx = idx;
                 best_id = Some(p.id);
+            } else if sim > second_best_sim {
+                second_best_sim = sim;
             }
         }
+
+        // 3. Margin Test : seuil de confiance différentiel (au moins 0.07 d'avance sur le 2e candidat)
+        const MARGIN_THRESHOLD: f32 = 0.07;
+        let is_confident = self.profiles.len() <= 1 || (best_sim - second_best_sim >= MARGIN_THRESHOLD);
 
         if best_sim >= self.threshold {
             if let Some(p) = self.profiles.get_mut(best_idx) {
                 p.last_seen = now;
                 p.sample_count += 1;
-                let alpha = 0.85f32;
-                for (c, &e) in p.centroid.iter_mut().zip(&emb) {
-                    *c = *c * alpha + e * (1.0 - alpha);
-                }
-                let c_mean = p.centroid.iter().sum::<f32>() / p.centroid.len() as f32;
-                for c in p.centroid.iter_mut() {
-                    *c -= c_mean;
-                }
-                let norm = p.centroid.iter().map(|v| v * v).sum::<f32>().sqrt();
-                if norm > 1e-6 {
-                    for c in p.centroid.iter_mut() {
-                        *c /= norm;
+
+                if is_confident {
+                    // Adaptation du centroïde uniquement si aucune ambiguïté entre 2 profils
+                    let alpha = 0.85f32;
+                    for (c, &e) in p.centroid.iter_mut().zip(&features.embedding) {
+                        *c = *c * alpha + e * (1.0 - alpha);
                     }
+                    let c_mean = p.centroid.iter().sum::<f32>() / p.centroid.len() as f32;
+                    for c in p.centroid.iter_mut() {
+                        *c -= c_mean;
+                    }
+                    let norm = p.centroid.iter().map(|v| v * v).sum::<f32>().sqrt();
+                    if norm > 1e-6 {
+                        for c in p.centroid.iter_mut() {
+                            *c /= norm;
+                        }
+                    }
+
+                    // Rappel strict à l'ancre si dérive excessive (> 0.15 d'écart avec l'ancre originale)
+                    let anchor_sim = Self::cosine_similarity(&p.centroid, &p.anchor_embedding);
+                    if anchor_sim < 0.85 {
+                        println!(
+                            "[Diarisation] Locuteur #timber-{} : dérive détectée (sim ancre: {:.2} < 0.85) -> rappel automatique à l'ancre",
+                            p.id, anchor_sim
+                        );
+                        p.centroid = p.anchor_embedding.clone();
+                    } else {
+                        println!(
+                            "[Diarisation] Locuteur #timber-{} confirmé (corrélation: {:.2} >= {:.2}, marge: {:.2} >= {:.2}, ancre: {:.2})",
+                            p.id, best_sim, self.threshold, best_sim - second_best_sim, MARGIN_THRESHOLD, anchor_sim
+                        );
+                    }
+                } else {
+                    // Ambiguïté détectée : attribution du locuteur mais figeage du centroïde anti-dérive
+                    println!(
+                        "[Diarisation] Locuteur #timber-{} retenu avec réserve (marge étroite: {:.2} < {:.2}, centroïde figé anti-dérive)",
+                        p.id, best_sim - second_best_sim, MARGIN_THRESHOLD
+                    );
                 }
-                println!("[Diarisation] Locuteur {} confirmé (corrélation timbre/pitch: {:.2} >= {:.2})", p.id, best_sim, self.threshold);
                 return p.id;
             }
         }
 
-        // Création d'un nouveau profil locuteur (jusqu'à 4 simultanément)
-        if self.profiles.len() < 4 {
+        // Création d'un nouveau profil locuteur (jusqu'à 32 simultanément)
+        const MAX_SPEAKER_PROFILES: usize = 32;
+        if self.profiles.len() < MAX_SPEAKER_PROFILES {
             let used_ids: Vec<usize> = self.profiles.iter().map(|p| p.id).collect();
-            let next_id = (1..=4).find(|id| !used_ids.contains(id)).unwrap_or(1);
+            let next_id = (1..=MAX_SPEAKER_PROFILES).find(|id| !used_ids.contains(id)).unwrap_or(1);
             self.profiles.push(SpeakerProfile {
                 id: next_id,
-                centroid: emb,
+                anchor_embedding: features.embedding.clone(),
+                centroid: features.embedding,
+                median_f0_semitones: features.median_f0_semitones,
+                timbre_hash: features.timbre_hash,
                 sample_count: 1,
                 last_seen: now,
             });
-            println!("[Diarisation] Nouveau Locuteur {} détecté (timbre distinct, corrélation: {:.2} < {:.2}, {} actif(s))", next_id, best_sim, self.threshold, self.profiles.len());
+            println!(
+                "[Diarisation] Nouvelle fiche timbre #timber-{} détectée (hash: {:016x}, corrélation: {:.2} < {:.2}, {} actif(s))",
+                next_id, features.timbre_hash, best_sim, self.threshold, self.profiles.len()
+            );
             next_id
         } else {
             // Réutilisation du profil le plus ancien
             self.profiles.sort_by_key(|profile| profile.last_seen);
             let target = &mut self.profiles[0];
-            target.centroid = emb;
+            let id = target.id;
+            target.anchor_embedding = features.embedding.clone();
+            target.centroid = features.embedding;
+            target.median_f0_semitones = features.median_f0_semitones;
+            target.timbre_hash = features.timbre_hash;
             target.sample_count = 1;
             target.last_seen = now;
-            let id = target.id;
-            println!("[Diarisation] Recyclage profil le plus ancien -> Locuteur {} (corrélation: {:.2} < {:.2})", id, best_sim, self.threshold);
-            target.id
+            println!(
+                "[Diarisation] Recyclage profil le plus ancien -> #timber-{} (hash: {:016x}, corrélation: {:.2} < {:.2})",
+                id, target.timbre_hash, best_sim, self.threshold
+            );
+            id
         }
     }
 }
@@ -1852,7 +2012,7 @@ fn run_live_subtitles_loop(
                         {
                             if diarize {
                                 let speaker_id = diarizer.identify_speaker(&samples);
-                                trimmed = format!("[Locuteur {speaker_id}] {trimmed}");
+                                trimmed = format!("[Locuteur #timber-{speaker_id}] {trimmed}");
                             }
                             if translate && !trimmed.contains("🌐") {
                                 trimmed = format!("{trimmed} 🌐");
@@ -2217,5 +2377,21 @@ mod tests {
         let spk_bright = diarizer.identify_speaker(&voice_bright);
 
         assert_ne!(spk_warm, spk_bright, "Deux timbres différents à la même fréquence F0 doivent être distingués");
+    }
+
+    #[test]
+    fn test_speaker_pitch_guardrail() {
+        let mut diarizer = SpeakerDiarizer::new();
+        let sample_rate = 16000.0f32;
+        let male_voice: Vec<f32> = (0..8000)
+            .map(|i| (2.0 * std::f32::consts::PI * 115.0 * i as f32 / sample_rate).sin())
+            .collect();
+        let female_voice: Vec<f32> = (0..8000)
+            .map(|i| (2.0 * std::f32::consts::PI * 210.0 * i as f32 / sample_rate).sin())
+            .collect();
+
+        let spk_male = diarizer.identify_speaker(&male_voice);
+        let spk_female = diarizer.identify_speaker(&female_voice);
+        assert_ne!(spk_male, spk_female, "Un écart de F0 > 4 demi-tons doit empêcher l'assimilation");
     }
 }
