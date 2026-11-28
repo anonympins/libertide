@@ -3,6 +3,48 @@
 All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
+## [0.8.12] - 2026-11-28
+
+### 🗣️🎨 Real-Time Acoustic Speaker Diarization & Chromatic Profiles (`audio.rs`, `floating_window.rs`)
+- **Pure-Rust Native Acoustic Diarization (`SpeakerDiarizer`, `SpeakerProfile`, `AcousticFeatures`)**:
+  - Implemented a 100% native Rust speaker identification engine requiring no external neural models: joint extraction of 12 liftered MFCCs with per-frame Cepstral Mean Subtraction (CMS), continuous fundamental frequency $F_0$ tracking via sub-sample parabolic interpolation on autocorrelation, glottal slope $H_1 - H_2$, formant sub-band energies ($F_1$ through $F_4$), and spectral moments (centroid, spread, roll-off, spectral flatness).
+  - Volume-invariant acoustic fingerprinting: zero-mean centering (Pearson correlation equivalent) combined with unit $L_2$ Euclidean normalization and deterministic 64-bit FNV-1a timbre hashing.
+  - Online incremental clustering with anchor retention and differential margin thresholding (requires a minimum confidence margin of $0.07$ over the second-best candidate before adapting centroids, preventing gradual identity drift).
+  - Fundamental pitch range guardrail forbidding speaker assimilation when median $F_0$ differs by more than 4 semitones.
+  - In-session persistence supporting up to 32 active speaker profiles with a 1-hour time-to-live (TTL).
+- **Visual Representation & Chromatic Speech Synthesis (`TIMBER_PALETTE`, `render_subtitle_line`, `sanitize_subtitles_for_tts`)**:
+  - High-luminance palette of 12 distinct neon tints (`TIMBER_PALETTE`, `get_timber_color`) guaranteeing maximum visual contrast against dark backgrounds (WCAG 2.2 AAA).
+  - Styled speaker badge pills (`👤 Locuteur X`) and per-speaker color-coded speech transcription in the live floating subtitle HUD.
+  - Natural vocal narration in TTS (`sanitize_subtitles_for_tts`), naturally announcing spoken dialogue changes (*"Locuteur X : ..."*).
+
+### 🛡️🖐️ Motor Stabilization, Tremor, Spasticity & Dystonia Filters (`keyboard_hook.rs`, `app_settings.rs`)
+- **Biomechanical Involuntary Motion & Contraction Dampening**:
+  - **Steady-Click Pointer Stabilization (`STEADY_CLICK_ENABLED`, `is_steady_click_enabled`)**: Locks cursor position to the initial anchor point the moment a mouse button is pressed down, eliminating slips and unintentional drifts caused by physical finger pressure.
+  - **Accidental Drag Protection (`PREVENT_ACCIDENTAL_DRAG`, `is_prevent_accidental_drag`)**: Suppresses accidental click-and-drag operations during mouse clicks, allowing drags only when modifier keys (Ctrl / Shift) are deliberately held.
+  - **Adaptive Keyboard BounceKeys (`BOUNCE_KEYS_ENABLED`, `BOUNCE_KEYS_MS`)**: Configurable rejection window (50 to 1,000 ms, 180 ms default) filtering out double-strikes and mechanical key bounces caused by spasms or athetosis.
+  - **Mouse Tremor Deadzone Filter (`TREMOR_FILTER_ENABLED`, `is_tremor_filter_enabled`)**: Radial deadzone absorbing high-frequency physiological hand tremors (7 px radius over a 250 ms window).
+  - **Spasm Shock Guard (`SPASM_SHOCK_GUARD`, `is_spasm_shock_guard`)**: Detects abrupt muscular jerks and myoclonic twitches (> 300 px displacement in under 35 ms) and immediately restores the cursor to its prior stable coordinate.
+  - Full integration into cumulative accessibility presets and persistent `.env` configuration.
+
+### 🧠⚡ Cumulative Semantic Continuity & VRAM Optimizations (`local_llm.rs`, `agent_backend.rs`)
+- **Cumulative Intent Routing (`active_tags`, `classify_intent`)**:
+  - Preserves active tool modules and reasoning context across multi-step execution plans (e.g., maintaining web navigation, element click, and text input tags simultaneously) without degrading intermediate agent capabilities.
+- **VRAM Budgeting & Context Pruning**:
+  - Tuned context ceilings to 4,096 tokens on GPU and 2,048 tokens on CPU with 512-token micro-batching, eliminating $O(N^2)$ quadratic latency bottlenecks during prompt prefill.
+  - Safe GPU layer allocation (`VLM_GPU_LAYERS=0` default for vision models) preventing out-of-memory crashes and VRAM contention when running text LLMs and multimodal vision grounding simultaneously.
+  - Zero-heap-allocation per-token sampling in local inference (repetition penalty computed directly over raw logits), eliminating C CRT memory fragmentation.
+
+### 🪟🔄 Reliable Un-Minimize Restoration & Window State Recovery (`main.rs`, `overlay.rs`, `scheduler.rs`)
+- **Robust Exit from Minimized State (`restore_window_if_minimized`, `trigger_scheduled_task`)**:
+  - Resolved freeze conditions where Libertide remained trapped in minimized state (`IsIconic`) following external focus shifts.
+  - Immediate physical window restoration (`SW_RESTORE`, `SetForegroundWindow`, `Minimized(false)`) upon timer/cron expirations, proactive wake-up thoughts, or spoken commands.
+  - Viewport boundary correction during minimize/restore cycles preventing off-screen positioning traps.
+
+### 🌐⚙️ Complete Internationalization of Advanced Settings (`app_settings.rs`, `locales/`)
+- **Comprehensive i18n Coverage Across All Settings Tabs**:
+  - Full translations across all 9 supported languages (French, English, German, Spanish, Italian, Portuguese, Russian, Japanese, Chinese) for all tabs: LLM Providers, Motor Accessibility, Voice & Cloning, Themes, Language, Macros, Devices, Keybindings & Remapping, and Home Automation.
+  - Localized descriptions for biomechanical filters, EMG/BCI sensitivity thresholds, and WCAG AAA accessibility tooltips.
+
 ## [0.8.11] - 2026-11-27
 
 ### 🎯👁️ Continuous Auto-Calibration & Automatic Gaze Tuning (`eyetracking.rs`, `app_settings.rs`)

@@ -429,11 +429,11 @@ impl WhisperEngine {
 }
 
 // ============================================================================
-// 2b. Diarisation des Locuteurs (ECAPA-TDNN ONNX & Moteur Spectral Natif F0)
+// 2b. Diarisation des Locuteurs (Moteur Acoustique Natif : MFCC, F0 & Formants)
 // ============================================================================
 
 pub static LIVE_SUBTITLES_TRANSLATE: AtomicBool = AtomicBool::new(false);
-pub static LIVE_SUBTITLES_DIARIZATION: AtomicBool = AtomicBool::new(false);
+pub static LIVE_SUBTITLES_DIARIZATION: AtomicBool = AtomicBool::new(true);
 
 pub fn is_live_subtitles_translate() -> bool {
     LIVE_SUBTITLES_TRANSLATE.load(Ordering::SeqCst)
@@ -453,198 +453,563 @@ pub fn set_live_subtitles_diarization(diarization: bool) {
 
 #[derive(Clone, Debug)]
 pub struct SpeakerProfile {
-    pub id: usize, // 1..=4 ([Locuteur 1]..[Locuteur 4])
+    pub id: usize, // 1..=32 ([Locuteur #timber-1]..[Locuteur #timber-32])
+    pub anchor_embedding: Vec<f32>,
     pub centroid: Vec<f32>,
+    pub median_f0_semitones: Option<f32>,
+    pub timbre_hash: u64,
     pub sample_count: usize,
     pub last_seen: Instant,
+}
+
+#[derive(Clone, Debug)]
+pub struct AcousticFeatures {
+    pub embedding: Vec<f32>,
+    pub median_f0_semitones: Option<f32>,
+    pub timbre_hash: u64,
 }
 
 pub struct SpeakerDiarizer {
     pub profiles: Vec<SpeakerProfile>,
     pub threshold: f32,
-    onnx_session: Option<ort::session::Session>,
 }
 
 impl SpeakerDiarizer {
     pub fn new() -> Self {
-        let onnx_session = Self::try_init_onnx_model();
         Self {
             profiles: Vec::new(),
-            threshold: 0.74,
-            onnx_session,
+            threshold: 0.65,
         }
     }
 
-    fn try_init_onnx_model() -> Option<ort::session::Session> {
-        let candidate_paths = [
-            PathBuf::from("models").join("diarization").join("ecapa_tdnn.onnx"),
-            PathBuf::from("models").join("diarization").join("model.onnx"),
-            PathBuf::from("models").join("ecapa_tdnn.onnx"),
-        ];
-
-        for p in &candidate_paths {
-            if p.is_file() {
-                let env = ort::init().with_name("SpeakerDiarization").build().ok()?;
-                let session = ort::session::Session::builder(&env)
-                    .ok()?
-                    .with_optimization_level(ort::session::builder::GraphOptimizationLevel::Level3)
-                    .ok()?
-                    .commit_from_file(p)
-                    .ok()?;
-                println!("[Diarization] Modèle neuronal ONNX d'embeddings chargé : {}", p.display());
-                return Some(session);
+    /// Calcule un hash 64-bit déterministe (FNV-1a) à partir des biomarqueurs fondamentaux
+    fn compute_timbre_hash(
+        med_f0_semi: Option<f32>,
+        spectral_centroid: f32,
+        glottal_slope: f32,
+        formant_energies: &[f32; 5],
+    ) -> u64 {
+        let mut h: u64 = 0xcbf29ce484222325;
+        let f0_q = (med_f0_semi.unwrap_or(0.0) * 10.0).round() as i32;
+        let sc_q = (spectral_centroid / 5.0).round() as i32;
+        let gs_q = (glottal_slope * 10.0).round() as i32;
+        let mut parts = [f0_q, sc_q, gs_q, 0, 0, 0, 0, 0];
+        for (i, &e) in formant_energies.iter().enumerate() {
+            parts[3 + i] = (e * 100.0).round() as i32;
+        }
+        for val in &parts {
+            for b in val.to_le_bytes() {
+                h ^= b as u64;
+                h = h.wrapping_mul(0x100000001b3);
             }
         }
-        None
+        h
     }
 
-    /// Extrait la fréquence fondamentale F0 et la force de voisement via autocorrélation normalisée (NACF)
-    fn extract_f0_pitch(samples: &[f32]) -> (f32, f32) {
-        if samples.len() < 512 {
+    /// Transformée de Fourier Rapide (FFT) 512 points native en place (Radix-2 Cooley-Tukey)
+    fn fft_512(re: &mut [f32; 512], im: &mut [f32; 512]) {
+        let mut j = 0;
+        for i in 0..512 {
+            if i < j {
+                re.swap(i, j);
+                im.swap(i, j);
+            }
+            let mut m = 256;
+            while m >= 1 && j >= m {
+                j -= m;
+                m >>= 1;
+            }
+            j += m;
+        }
+
+        let mut step = 2;
+        while step <= 512 {
+            let half = step / 2;
+            let angle = -std::f32::consts::PI / half as f32;
+            let (w_step_im, w_step_re) = angle.sin_cos();
+            let mut i = 0;
+            while i < 512 {
+                let mut w_re = 1.0f32;
+                let mut w_im = 0.0f32;
+                for k in 0..half {
+                    let u_re = re[i + k];
+                    let u_im = im[i + k];
+                    let v_re = re[i + k + half] * w_re - im[i + k + half] * w_im;
+                    let v_im = re[i + k + half] * w_im + im[i + k + half] * w_re;
+                    re[i + k] = u_re + v_re;
+                    im[i + k] = u_im + v_im;
+                    re[i + k + half] = u_re - v_re;
+                    im[i + k + half] = u_im - v_im;
+                    let next_w_re = w_re * w_step_re - w_im * w_step_im;
+                    let next_w_im = w_re * w_step_im + w_im * w_step_re;
+                    w_re = next_w_re;
+                    w_im = next_w_im;
+                }
+                i += step;
+            }
+            step <<= 1;
+        }
+    }
+
+    /// Conversion fréquence linéaire (Hz) vers l'échelle de Mel
+    #[inline]
+    fn hz_to_mel(hz: f32) -> f32 {
+        2595.0 * (1.0 + hz / 700.0).log10()
+    }
+
+    /// Conversion Mel vers fréquence linéaire (Hz)
+    #[inline]
+    fn mel_to_hz(mel: f32) -> f32 {
+        700.0 * (10.0f32.powf(mel / 2595.0) - 1.0)
+    }
+
+    /// Extrait la hauteur F0 (Hz) et la force de voisement avec interpolation parabolique sous-échantillon
+    fn extract_pitch_and_voicing(frame: &[f32]) -> (f32, f32) {
+        if frame.len() < 300 {
             return (0.0, 0.0);
         }
-        // Fréquences vocales humaines : 70 Hz à 400 Hz (lags de 40 à 228 échantillons à 16 kHz)
+        // Fréquences vocales humaines de 70 Hz à 400 Hz (lags de 40 à 228 à 16 kHz)
         const MIN_LAG: usize = 40;
         const MAX_LAG: usize = 228;
-        let window_len = 512.min(samples.len() - MAX_LAG);
+        let win_len = frame.len() - MAX_LAG - 1;
 
-        let mut energy0 = 0.0f32;
-        for i in 0..window_len {
-            energy0 += samples[i] * samples[i];
-        }
+        let energy0: f32 = frame[..win_len].iter().map(|&s| s * s).sum();
         if energy0 < 1e-4 {
             return (0.0, 0.0);
         }
 
+        let mut correlations = [0.0f32; MAX_LAG + 2];
+        let mut best_corr = 0.0f32;
         let mut best_lag = MIN_LAG;
-        let mut max_corr = 0.0f32;
 
         for lag in MIN_LAG..=MAX_LAG {
-            let mut cross_corr = 0.0f32;
-            let mut energy_lag = 0.0f32;
-            for i in 0..window_len {
-                let s0 = samples[i];
-                let s1 = samples[i + lag];
-                cross_corr += s0 * s1;
-                energy_lag += s1 * s1;
+            let mut cross = 0.0f32;
+            let mut energy_l = 0.0f32;
+            for i in 0..win_len {
+                let s0 = frame[i];
+                let s1 = frame[i + lag];
+                cross += s0 * s1;
+                energy_l += s1 * s1;
             }
-            let norm = (energy0 * energy_lag).sqrt() + 1e-6;
-            let r = cross_corr / norm;
-            if r > max_corr {
-                max_corr = r;
+            let norm = (energy0 * energy_l).sqrt() + 1e-6;
+            let r = (cross / norm).clamp(-1.0, 1.0);
+            correlations[lag] = r;
+            if r > best_corr {
+                best_corr = r;
                 best_lag = lag;
             }
         }
 
-        let f0 = if max_corr > 0.35 {
-            16000.0 / best_lag as f32
+        if best_corr < 0.35 || best_lag <= MIN_LAG || best_lag >= MAX_LAG {
+            return (0.0, best_corr.clamp(0.0, 1.0));
+        }
+
+        // Interpolation parabolique du pic d'autocorrélation pour une précision continue
+        let alpha = correlations[best_lag - 1];
+        let beta = correlations[best_lag];
+        let gamma = correlations[best_lag + 1];
+        let denom = 2.0 * (alpha - 2.0 * beta + gamma);
+        let delta = if denom.abs() > 1e-6 {
+            (alpha - gamma) / denom
         } else {
             0.0
         };
-        (f0, max_corr.clamp(0.0, 1.0))
+        let fine_lag = best_lag as f32 + delta.clamp(-0.5, 0.5);
+        let f0 = 16000.0 / fine_lag;
+        (f0, best_corr.clamp(0.0, 1.0))
     }
 
-    /// Banc de 30 filtres spectraux logarithmiques (100 Hz à 7500 Hz)
-    fn compute_spectral_filterbank(samples: &[f32]) -> [f32; 30] {
-        let mut bank = [0.0f32; 30];
-        if samples.len() < 512 {
-            return bank;
+    /// Extrait une empreinte acoustique discriminante centrée sur le TIMBRE et la tessiture :
+    /// - Résonances des formants du conduit vocal (F1, F2, F3/F4)
+    /// - Moments spectraux : centroïde (brillance), dispersion (spread), rolloff, flatness (tonalité)
+    /// - MFCCs lifterisés avec CMS (Cepstral Mean Subtraction) insensible au volume
+    /// - F0 médian/moyen/dispersion (tessiture et hauteur fondamentale)
+    pub fn extract_features(&self, samples: &[f32]) -> Option<AcousticFeatures> {
+        if samples.len() < 1200 {
+            return None;
+        }
+        let sum_sq: f32 = samples.iter().map(|&s| s * s).sum();
+        let rms = (sum_sq / samples.len() as f32).sqrt();
+        if rms < 0.005 {
+            return None;
         }
 
-        // Fréquences centrales réparties logarithmiquement
-        let f_min = 100.0f32;
-        let f_max = 7500.0f32;
-        let ratio = (f_max / f_min).powf(1.0 / 29.0);
-        let mut center_freqs = [0.0f32; 30];
-        for i in 0..30 {
-            center_freqs[i] = f_min * ratio.powi(i as i32);
+        // 1. Filtre de pré-accentuation (boost des formants acoustiques aigus)
+        let mut preemp = Vec::with_capacity(samples.len());
+        preemp.push(samples[0]);
+        for i in 1..samples.len() {
+            preemp.push(samples[i] - 0.97 * samples[i - 1]);
         }
 
-        let frame_size = 512;
-        let num_frames = (samples.len() / 256).saturating_sub(1).max(1);
+        // 2. Préparation du banc de 24 filtres de Mel triangulaires (80 Hz -> 7600 Hz)
+        const NUM_MEL: usize = 24;
+        const FFT_SIZE: usize = 512;
+        let mel_min = Self::hz_to_mel(80.0);
+        let mel_max = Self::hz_to_mel(7600.0);
+        let mel_step = (mel_max - mel_min) / (NUM_MEL + 1) as f32;
+
+        let mut bin_pts = [0usize; NUM_MEL + 2];
+        for i in 0..(NUM_MEL + 2) {
+            let hz = Self::mel_to_hz(mel_min + i as f32 * mel_step);
+            let bin = ((FFT_SIZE as f32 * hz) / 16000.0).round() as usize;
+            bin_pts[i] = bin.min(FFT_SIZE / 2);
+        }
+        for i in 1..(NUM_MEL + 2) {
+            if bin_pts[i] <= bin_pts[i - 1] {
+                bin_pts[i] = bin_pts[i - 1] + 1;
+            }
+        }
+
+        // 3. Analyse trame par trame (fenêtre 25 ms = 400 éch, saut 10 ms = 160 éch)
+        const FRAME_LEN: usize = 400;
+        const HOP_LEN: usize = 160;
+        let num_frames = (preemp.len().saturating_sub(FRAME_LEN) / HOP_LEN).max(1);
+
+        let mut frame_mfccs: Vec<[f32; 13]> = Vec::with_capacity(num_frames);
+        let mut f0_values: Vec<f32> = Vec::with_capacity(num_frames);
+        let mut voicing_corrs: Vec<f32> = Vec::with_capacity(num_frames);
+        let mut h1_h2_values: Vec<f32> = Vec::with_capacity(num_frames);
+        let mut subband_energies = [0.0f32; 5];
+        let mut spectral_centroids: Vec<f32> = Vec::with_capacity(num_frames);
+        let mut spectral_spreads: Vec<f32> = Vec::with_capacity(num_frames);
+        let mut spectral_rolloffs: Vec<f32> = Vec::with_capacity(num_frames);
+        let mut spectral_flatnesses: Vec<f32> = Vec::with_capacity(num_frames);
+
+        let mut re = [0.0f32; FFT_SIZE];
+        let mut im = [0.0f32; FFT_SIZE];
+        let mut power_spec = [0.0f32; FFT_SIZE / 2 + 1];
 
         for f in 0..num_frames {
-            let offset = f * 256;
-            if offset + frame_size > samples.len() {
+            let offset = f * HOP_LEN;
+            if offset + FRAME_LEN > preemp.len() {
                 break;
             }
-            let frame = &samples[offset..offset + frame_size];
+            let raw_frame = &samples[offset..offset + FRAME_LEN];
+            let p_frame = &preemp[offset..offset + FRAME_LEN];
 
-            for (band_idx, &fc) in center_freqs.iter().enumerate() {
-                let omega = 2.0 * std::f32::consts::PI * fc / 16000.0;
-                let mut sum_re = 0.0f32;
-                let mut sum_im = 0.0f32;
-                for (n, &s) in frame.iter().enumerate() {
-                    // Fenêtrage de Hamming
-                    let w = 0.54 - 0.46 * (2.0 * std::f32::consts::PI * n as f32 / (frame_size - 1) as f32).cos();
-                    let win_s = s * w;
-                    let angle = omega * n as f32;
-                    sum_re += win_s * angle.cos();
-                    sum_im += win_s * angle.sin();
-                }
-                let pwr = sum_re * sum_re + sum_im * sum_im;
-                bank[band_idx] += pwr;
+            // Analyse de voisement et F0 sur le signal brut
+            let (f0, voicing) = Self::extract_pitch_and_voicing(raw_frame);
+            voicing_corrs.push(voicing);
+
+            let is_voiced = voicing > 0.28 && f0 >= 65.0 && f0 <= 420.0;
+            if is_voiced {
+                f0_values.push(f0);
             }
-        }
 
-        for b in bank.iter_mut() {
-            *b = (*b / num_frames as f32).max(1e-6).ln();
-        }
-        bank
-    }
+            // Fenêtrage de Hamming & Zero-Padding à 512
+            for i in 0..FFT_SIZE {
+                if i < FRAME_LEN {
+                    let w = 0.54 - 0.46 * (2.0 * std::f32::consts::PI * i as f32 / (FRAME_LEN - 1) as f32).cos();
+                    re[i] = p_frame[i] * w;
+                } else {
+                    re[i] = 0.0;
+                }
+                im[i] = 0.0;
+            }
 
-    /// Extrait le vecteur d'embedding unifié (32 dimensions normalisées)
-    pub fn extract_embedding(&mut self, samples: &[f32]) -> Vec<f32> {
-        // 1. Inférence ONNX si disponible
-        if let Some(ref mut session) = self.onnx_session {
-            let shape = [1usize, samples.len()];
-            if let Ok(tensor_val) = ort::value::Tensor::from_array((shape, samples.to_vec())) {
-                if let Ok(outputs) = session.run(ort::inputs![tensor_val]) {
-                    if outputs.len() > 0 {
-                        if let Ok((_, emb_slice)) = outputs[0].try_extract_tensor::<f32>() {
-                            let mut emb = emb_slice.to_vec();
-                            let norm = emb.iter().map(|v| v * v).sum::<f32>().sqrt();
-                            if norm > 1e-6 {
-                                for v in emb.iter_mut() {
-                                    *v /= norm;
-                                }
-                                return emb;
-                            }
-                        }
+            Self::fft_512(&mut re, &mut im);
+
+            let mut total_power = 0.0f32;
+            let mut weighted_power = 0.0f32;
+            for k in 0..=FFT_SIZE / 2 {
+                let p = re[k] * re[k] + im[k] * im[k];
+                power_spec[k] = p;
+                total_power += p;
+                weighted_power += (k as f32 * 31.25) * p;
+            }
+
+            if total_power < 1e-5 {
+                continue;
+            }
+
+            // 2. Pente glottique H1 - H2 calculée uniquement sur les trames voisées
+            if is_voiced {
+                let k1 = ((f0 / 31.25).round() as usize).clamp(1, FFT_SIZE / 2);
+                let k2 = (((2.0 * f0) / 31.25).round() as usize).clamp(1, FFT_SIZE / 2);
+                let h1_power = (k1.saturating_sub(1)..=(k1 + 1).min(FFT_SIZE / 2))
+                    .map(|k| power_spec[k])
+                    .fold(0.0f32, f32::max);
+                let h2_power = (k2.saturating_sub(1)..=(k2 + 1).min(FFT_SIZE / 2))
+                    .map(|k| power_spec[k])
+                    .fold(0.0f32, f32::max);
+                let h1_h2_db = 10.0 * ((h1_power + 1e-9) / (h2_power + 1e-9)).log10();
+                h1_h2_values.push(h1_h2_db.clamp(-25.0, 25.0));
+            }
+
+            // Énergies des sous-bandes formatiques (conduit vocal et signature de timbre) :
+            // Band 0: 90 - 310 Hz (fondamentale & résonance thoracique)
+            // Band 1: 310 - 900 Hz (Formant F1 - ouverture pharyngée)
+            // Band 2: 900 - 2200 Hz (Formant F2 - corps lingual)
+            // Band 3: 2200 - 3800 Hz (Formant F3/F4 - conduit vocal & signature du locuteur)
+            // Band 4: 3800 - 7500 Hz (harmoniques aiguës & breathiness)
+            for k in 3..10 { subband_energies[0] += power_spec[k]; }
+            for k in 10..29 { subband_energies[1] += power_spec[k]; }
+            for k in 29..71 { subband_energies[2] += power_spec[k]; }
+            for k in 71..122 { subband_energies[3] += power_spec[k]; }
+            for k in 122..240 { subband_energies[4] += power_spec[k]; }
+
+            // Moments spectraux (Timbre & Brillance)
+            let sc = weighted_power / total_power;
+            spectral_centroids.push(sc);
+
+            let mut var_num = 0.0f32;
+            for k in 0..=FFT_SIZE / 2 {
+                let diff = (k as f32 * 31.25) - sc;
+                var_num += diff * diff * power_spec[k];
+            }
+            spectral_spreads.push((var_num / total_power).sqrt());
+
+            // Rolloff spectral en Hz
+            let cutoff = total_power * 0.85;
+            let mut cum = 0.0f32;
+            let mut ro_hz = 2500.0f32;
+            for (k, &p) in power_spec.iter().enumerate() {
+                cum += p;
+                if cum >= cutoff {
+                    ro_hz = k as f32 * 31.25;
+                    break;
+                }
+            }
+            spectral_rolloffs.push(ro_hz);
+
+            // Spectral Flatness (Tonalité vs Bruit / Breathiness)
+            let mut log_sum = 0.0f32;
+            for k in 3..=200 {
+                log_sum += (power_spec[k] + 1e-8).ln();
+            }
+            let geom_mean = (log_sum / 198.0).exp();
+            let arith_mean = total_power / 200.0;
+            spectral_flatnesses.push((geom_mean / (arith_mean + 1e-8)).clamp(0.0, 1.0));
+
+            // Énergie des filtres de Mel triangulaires
+            let mut mel_energies = [0.0f32; NUM_MEL];
+            for m in 0..NUM_MEL {
+                let left = bin_pts[m];
+                let center = bin_pts[m + 1];
+                let right = bin_pts[m + 2];
+                let mut sum = 0.0f32;
+                for k in left..center {
+                    if center > left {
+                        let w = (k - left) as f32 / (center - left) as f32;
+                        sum += power_spec[k.min(FFT_SIZE / 2)] * w;
                     }
                 }
+                for k in center..right {
+                    if right > center {
+                        let w = (right - k) as f32 / (right - center) as f32;
+                        sum += power_spec[k.min(FFT_SIZE / 2)] * w;
+                    }
+                }
+                mel_energies[m] = sum.max(1e-6).ln();
+            }
+
+            // Cepstral Mean Subtraction (CMS) trame par trame :
+            // Élimine complètement le volume / niveau d'entrée micro pour isoler la forme spectrale pure
+            let mel_mean = mel_energies.iter().sum::<f32>() / NUM_MEL as f32;
+            let mut centered_mel = [0.0f32; NUM_MEL];
+            for m in 0..NUM_MEL {
+                centered_mel[m] = mel_energies[m] - mel_mean;
+            }
+
+            // DCT-II pour extraire les 12 coefficients MFCC (m=1..12, sans le m=0 qui est l'énergie brute)
+            let mut mfcc = [0.0f32; 13];
+            for m in 1..=12 {
+                let mut sum = 0.0f32;
+                for k in 0..NUM_MEL {
+                    sum += centered_mel[k] * (std::f32::consts::PI * m as f32 * (k as f32 + 0.5) / NUM_MEL as f32).cos();
+                }
+                let lifter = 1.0 + 6.0 * (std::f32::consts::PI * m as f32 / 12.0).sin();
+                mfcc[m] = sum * lifter;
+            }
+            frame_mfccs.push(mfcc);
+        }
+
+        if frame_mfccs.is_empty() {
+            return None;
+        }
+
+        // 4. Agrégation statistique du timbre
+        let n_frames = frame_mfccs.len() as f32;
+        let mut mfcc_mean = [0.0f32; 13];
+        for mfcc in &frame_mfccs {
+            for i in 0..13 {
+                mfcc_mean[i] += mfcc[i];
+            }
+        }
+        for val in &mut mfcc_mean {
+            *val /= n_frames;
+        }
+
+        let mut mfcc_std = [0.0f32; 13];
+        for mfcc in &frame_mfccs {
+            for i in 0..13 {
+                let diff = mfcc[i] - mfcc_mean[i];
+                mfcc_std[i] += diff * diff;
+            }
+        }
+        for val in &mut mfcc_std {
+            *val = (*val / n_frames).sqrt().max(1e-4);
+        }
+
+        let mut embedding = Vec::with_capacity(40);
+        let mut detected_median_f0_semi: Option<f32> = None;
+
+        // ====================================================================
+        // A. Hauteur / Pitch F0 & Tessiture (si voisement détecté)
+        // ====================================================================
+        if !f0_values.is_empty() {
+            let mut sorted_f0 = f0_values.clone();
+            sorted_f0.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            let len = sorted_f0.len();
+
+            let to_semi = |hz: f32| -> f32 {
+                12.0 * (hz / 55.0).max(1.0).log2()
+            };
+
+            let med_hz = sorted_f0[len / 2];
+            let p25_hz = sorted_f0[len / 4];
+            let p75_hz = sorted_f0[(len * 3) / 4];
+            let mean_hz = sorted_f0.iter().sum::<f32>() / len as f32;
+            let variance_hz = sorted_f0.iter().map(|&v| (v - mean_hz).powi(2)).sum::<f32>() / len as f32;
+            let std_hz = variance_hz.sqrt();
+
+            let med_s = to_semi(med_hz);
+            let mean_s = to_semi(mean_hz);
+            let p25_s = to_semi(p25_hz);
+            let p75_s = to_semi(p75_hz);
+            let iqr_s = (p75_s - p25_s).max(0.1);
+            let std_s = to_semi(55.0 + std_hz).max(0.1);
+            detected_median_f0_semi = Some(med_s);
+
+            embedding.push(((med_s - 18.5) / 4.8).clamp(-2.5, 2.5) * 2.5);
+            embedding.push(((mean_s - 18.5) / 4.8).clamp(-2.5, 2.5) * 2.0);
+            embedding.push(((p25_s - 16.5) / 4.8).clamp(-2.5, 2.5) * 1.5);
+            embedding.push(((p75_s - 20.5) / 4.8).clamp(-2.5, 2.5) * 1.5);
+            embedding.push(((iqr_s - 2.5) / 1.5).clamp(-2.0, 2.0));
+            embedding.push(((std_s - 2.0) / 1.2).clamp(-2.0, 2.0));
+        } else {
+            for _ in 0..6 {
+                embedding.push(0.0);
             }
         }
 
-        // 2. Moteur spectral natif sans dépendance externe (30 banques + F0 + voisement = 32 dimensions)
-        let bank = Self::compute_spectral_filterbank(samples);
-        let (f0, voicing) = Self::extract_f0_pitch(samples);
-
-        let mut emb = Vec::with_capacity(32);
-        let mean = bank.iter().sum::<f32>() / 30.0;
-        let variance = bank.iter().map(|v| (v - mean) * (v - mean)).sum::<f32>() / 30.0;
-        let std_dev = variance.sqrt().max(1e-4);
-
-        for &b in &bank {
-            emb.push((b - mean) / std_dev);
-        }
-
-        let norm_f0 = if f0 > 0.0 {
-            ((f0 - 160.0) / 120.0).clamp(-2.0, 2.0)
+        let avg_voicing = if !voicing_corrs.is_empty() {
+            voicing_corrs.iter().sum::<f32>() / voicing_corrs.len() as f32
         } else {
             0.0
         };
-        emb.push(norm_f0);
-        emb.push((voicing - 0.5) * 2.0);
+        let voiced_ratio = f0_values.len() as f32 / num_frames.max(1) as f32;
+        embedding.push(((avg_voicing - 0.45) * 2.5).clamp(-2.0, 2.0));
+        embedding.push(((voiced_ratio - 0.40) * 2.5).clamp(-2.0, 2.0));
 
-        // Normalisation unitaire Euclidienne L2
-        let l2 = emb.iter().map(|v| v * v).sum::<f32>().sqrt();
+        let mut representative_h1_h2 = 0.0f32;
+        // Pente glottique H1 - H2 (biomarqueur de voisement glottique)
+        if !h1_h2_values.is_empty() {
+            let mut sorted_h = h1_h2_values.clone();
+            sorted_h.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+            let h_len = sorted_h.len();
+            let mean_h1_h2 = sorted_h.iter().sum::<f32>() / h_len as f32;
+            let med_h1_h2 = sorted_h[h_len / 2];
+            let var_h1_h2 = sorted_h.iter().map(|&v| (v - mean_h1_h2).powi(2)).sum::<f32>() / h_len as f32;
+            let std_h1_h2 = var_h1_h2.sqrt();
+            representative_h1_h2 = mean_h1_h2;
+            embedding.push(((mean_h1_h2 - 2.5) / 6.0).clamp(-2.5, 2.5) * 2.8);
+            embedding.push(((med_h1_h2 - 2.5) / 6.0).clamp(-2.5, 2.5) * 2.5);
+            embedding.push(((std_h1_h2 - 2.5) / 3.5).clamp(-2.0, 2.0) * 2.0);
+        } else {
+            embedding.push(0.0);
+            embedding.push(0.0);
+            embedding.push(0.0);
+        }
+
+        // ====================================================================
+        // B. Ratios de Formants & Résonance Vocale (Conduit vocal)
+        // ====================================================================
+        let total_subband: f32 = subband_energies.iter().sum::<f32>().max(1e-5);
+        const SUBBAND_BASELINES: [f32; 5] = [-1.2, -0.8, -1.4, -2.1, -2.8];
+        let mut norm_subbands = [0.0f32; 5];
+        for (i, e) in subband_energies.iter().enumerate() {
+            let rel = (e / total_subband).max(1e-4);
+            let rel_log = rel.ln();
+            embedding.push(((rel_log - SUBBAND_BASELINES[i]).clamp(-3.0, 3.0)) * 2.2);
+            norm_subbands[i] = rel;
+        }
+
+        // Brillance, dispersion et texture spectrale
+        let mean_sc = if !spectral_centroids.is_empty() {
+            spectral_centroids.iter().sum::<f32>() / spectral_centroids.len() as f32
+        } else {
+            1600.0
+        };
+        let mean_spread = if !spectral_spreads.is_empty() {
+            spectral_spreads.iter().sum::<f32>() / spectral_spreads.len() as f32
+        } else {
+            1000.0
+        };
+        let mean_ro = if !spectral_rolloffs.is_empty() {
+            spectral_rolloffs.iter().sum::<f32>() / spectral_rolloffs.len() as f32
+        } else {
+            3000.0
+        };
+        let mean_flat = if !spectral_flatnesses.is_empty() {
+            spectral_flatnesses.iter().sum::<f32>() / spectral_flatnesses.len() as f32
+        } else {
+            0.15
+        };
+
+        embedding.push(((mean_sc - 1600.0) / 450.0).clamp(-2.5, 2.5) * 1.5);
+        embedding.push(((mean_spread - 1000.0) / 300.0).clamp(-2.5, 2.5) * 1.2);
+        embedding.push(((mean_ro - 3000.0) / 700.0).clamp(-2.5, 2.5) * 1.2);
+        embedding.push(((mean_flat - 0.15) / 0.10).clamp(-2.5, 2.5) * 1.2);
+
+        // ====================================================================
+        // C. Profil Cepstral MFCC (Forme des pics harmoniques et formants)
+        // ====================================================================
+        // Soustraction de la forme moyenne humaine pour discriminer les singularités individuelles
+        const MFCC_BASELINES: [f32; 13] = [
+            0.0, -3.8, 2.2, -1.2, 0.4, -0.3, 0.2, -0.2, 0.1, -0.1, 0.05, -0.05, 0.0,
+        ];
+        for m in 1..=12 {
+            let centered = mfcc_mean[m] - MFCC_BASELINES[m];
+            embedding.push((centered * 0.45).clamp(-4.0, 4.0) * 1.5);
+            embedding.push(((mfcc_std[m] - 1.2) * 0.5).clamp(-3.0, 3.0) * 1.0);
+        }
+
+        let timbre_hash = Self::compute_timbre_hash(
+            detected_median_f0_semi,
+            mean_sc,
+            representative_h1_h2,
+            &norm_subbands,
+        );
+
+        // ====================================================================
+        // D. Centrage à Moyenne Nulle (Zero-Mean) & Normalisation L2
+        // ====================================================================
+        // Le centrage transforme la similarité cosinus en Corrélation de Pearson
+        // Cela évite que deux voix humaines quelconques aient une fausse similarité de 0.85
+        let emb_mean = embedding.iter().sum::<f32>() / embedding.len() as f32;
+        for v in embedding.iter_mut() {
+            *v -= emb_mean;
+        }
+
+        // Normalisation Euclidienne L2 unitaire
+        let l2 = embedding.iter().map(|v| v * v).sum::<f32>().sqrt();
         if l2 > 1e-6 {
-            for v in emb.iter_mut() {
+            for v in embedding.iter_mut() {
                 *v /= l2;
             }
         }
-        emb
+        Some(AcousticFeatures {
+            embedding,
+            median_f0_semitones: detected_median_f0_semi,
+            timbre_hash,
+        })
+    }
+
+    pub fn extract_embedding(&self, samples: &[f32]) -> Vec<f32> {
+        self.extract_features(samples)
+            .map(|f| f.embedding)
+            .unwrap_or_default()
     }
 
     /// Similarité cosinus entre deux vecteurs déjà normalisés L2
@@ -658,68 +1023,136 @@ impl SpeakerDiarizer {
         dot.clamp(-1.0, 1.0)
     }
 
-    /// Identifie le locuteur courant (1..=4) par clustering cosinus incrémental en ligne
+    /// Identifie le locuteur courant (1..=32) par clustering cosinus incrémental en ligne avec ancre
     pub fn identify_speaker(&mut self, samples: &[f32]) -> usize {
         let now = Instant::now();
-        // Purge automatique des locuteurs inactifs depuis plus de 90 secondes
-        self.profiles.retain(|p| now.duration_since(p.last_seen) < Duration::from_secs(90));
+        // Persistance session : conservation des profils jusqu'à 1 heure d'inactivité
+        const SESSION_PROFILE_TTL: Duration = Duration::from_secs(3600);
+        self.profiles.retain(|p| now.duration_since(p.last_seen) < SESSION_PROFILE_TTL);
 
-        let emb = self.extract_embedding(samples);
-        if emb.is_empty() {
-            return 1;
-        }
+        let Some(features) = self.extract_features(samples) else {
+            return self.profiles.first().map(|p| p.id).unwrap_or(1);
+        };
 
         let mut best_id = None;
         let mut best_sim = -1.0f32;
+        let mut second_best_sim = -1.0f32;
         let mut best_idx = 0;
 
         for (idx, p) in self.profiles.iter().enumerate() {
-            let sim = Self::cosine_similarity(&emb, &p.centroid);
+            let base_sim = Self::cosine_similarity(&features.embedding, &p.centroid);
+
+            // Garde-fou acoustique par hauteur fondamentale F0 :
+            // Deux voix ayant un écart supérieur à 4 demi-tons subissent une pénalité rédhibitoire
+            let pitch_penalty = match (features.median_f0_semitones, p.median_f0_semitones) {
+                (Some(f0_cand), Some(f0_prof)) => {
+                    let diff = (f0_cand - f0_prof).abs();
+                    if diff > 4.0 {
+                        0.60 + (diff - 4.0) * 0.15
+                    } else {
+                        0.0
+                    }
+                }
+                _ => 0.0,
+            };
+
+            let sim = base_sim - pitch_penalty;
             if sim > best_sim {
+                second_best_sim = best_sim;
                 best_sim = sim;
                 best_idx = idx;
                 best_id = Some(p.id);
+            } else if sim > second_best_sim {
+                second_best_sim = sim;
             }
         }
+
+        // 3. Margin Test : seuil de confiance différentiel (au moins 0.07 d'avance sur le 2e candidat)
+        const MARGIN_THRESHOLD: f32 = 0.07;
+        let is_confident = self.profiles.len() <= 1 || (best_sim - second_best_sim >= MARGIN_THRESHOLD);
 
         if best_sim >= self.threshold {
             if let Some(p) = self.profiles.get_mut(best_idx) {
                 p.last_seen = now;
                 p.sample_count += 1;
-                // Mise à jour adaptative du centroïde
-                let alpha = 0.85f32;
-                for (c, &e) in p.centroid.iter_mut().zip(emb.iter()) {
-                    *c = *c * alpha + e * (1.0 - alpha);
-                }
-                let norm = p.centroid.iter().map(|v| v * v).sum::<f32>().sqrt();
-                if norm > 1e-6 {
-                    for c in p.centroid.iter_mut() {
-                        *c /= norm;
+
+                if is_confident {
+                    // Adaptation du centroïde uniquement si aucune ambiguïté entre 2 profils
+                    let alpha = 0.85f32;
+                    for (c, &e) in p.centroid.iter_mut().zip(&features.embedding) {
+                        *c = *c * alpha + e * (1.0 - alpha);
                     }
+                    let c_mean = p.centroid.iter().sum::<f32>() / p.centroid.len() as f32;
+                    for c in p.centroid.iter_mut() {
+                        *c -= c_mean;
+                    }
+                    let norm = p.centroid.iter().map(|v| v * v).sum::<f32>().sqrt();
+                    if norm > 1e-6 {
+                        for c in p.centroid.iter_mut() {
+                            *c /= norm;
+                        }
+                    }
+
+                    // Rappel strict à l'ancre si dérive excessive (> 0.15 d'écart avec l'ancre originale)
+                    let anchor_sim = Self::cosine_similarity(&p.centroid, &p.anchor_embedding);
+                    if anchor_sim < 0.85 {
+                        println!(
+                            "[Diarisation] Locuteur #timber-{} : dérive détectée (sim ancre: {:.2} < 0.85) -> rappel automatique à l'ancre",
+                            p.id, anchor_sim
+                        );
+                        p.centroid = p.anchor_embedding.clone();
+                    } else {
+                        println!(
+                            "[Diarisation] Locuteur #timber-{} confirmé (corrélation: {:.2} >= {:.2}, marge: {:.2} >= {:.2}, ancre: {:.2})",
+                            p.id, best_sim, self.threshold, best_sim - second_best_sim, MARGIN_THRESHOLD, anchor_sim
+                        );
+                    }
+                } else {
+                    // Ambiguïté détectée : attribution du locuteur mais figeage du centroïde anti-dérive
+                    println!(
+                        "[Diarisation] Locuteur #timber-{} retenu avec réserve (marge étroite: {:.2} < {:.2}, centroïde figé anti-dérive)",
+                        p.id, best_sim - second_best_sim, MARGIN_THRESHOLD
+                    );
                 }
                 return p.id;
             }
         }
 
-        // Création d'un nouveau profil locuteur (jusqu'à 4 simultanément)
-        if self.profiles.len() < 4 {
+        // Création d'un nouveau profil locuteur (jusqu'à 32 simultanément)
+        const MAX_SPEAKER_PROFILES: usize = 32;
+        if self.profiles.len() < MAX_SPEAKER_PROFILES {
             let used_ids: Vec<usize> = self.profiles.iter().map(|p| p.id).collect();
-            let next_id = (1..=4).find(|id| !used_ids.contains(id)).unwrap_or(1);
+            let next_id = (1..=MAX_SPEAKER_PROFILES).find(|id| !used_ids.contains(id)).unwrap_or(1);
             self.profiles.push(SpeakerProfile {
                 id: next_id,
-                centroid: emb,
+                anchor_embedding: features.embedding.clone(),
+                centroid: features.embedding,
+                median_f0_semitones: features.median_f0_semitones,
+                timbre_hash: features.timbre_hash,
                 sample_count: 1,
                 last_seen: now,
             });
+            println!(
+                "[Diarisation] Nouvelle fiche timbre #timber-{} détectée (hash: {:016x}, corrélation: {:.2} < {:.2}, {} actif(s))",
+                next_id, features.timbre_hash, best_sim, self.threshold, self.profiles.len()
+            );
             next_id
         } else {
             // Réutilisation du profil le plus ancien
-            self.profiles.sort_by_key(|p| p.last_seen);
+            self.profiles.sort_by_key(|profile| profile.last_seen);
             let target = &mut self.profiles[0];
-            target.centroid = emb;
+            let id = target.id;
+            target.anchor_embedding = features.embedding.clone();
+            target.centroid = features.embedding;
+            target.median_f0_semitones = features.median_f0_semitones;
+            target.timbre_hash = features.timbre_hash;
             target.sample_count = 1;
             target.last_seen = now;
-            target.id
+            println!(
+                "[Diarisation] Recyclage profil le plus ancien -> #timber-{} (hash: {:016x}, corrélation: {:.2} < {:.2})",
+                id, target.timbre_hash, best_sim, self.threshold
+            );
+            id
         }
     }
 }
@@ -1451,6 +1884,7 @@ pub static LIVE_SUBTITLES_TARGET: Mutex<Option<String>> = Mutex::new(None);
 
 pub fn start_live_subtitles(target_window: Option<String>) {
     LIVE_SUBTITLES_RUNNING.store(true, Ordering::SeqCst);
+    LIVE_SUBTITLES_DIARIZATION.store(true, Ordering::SeqCst);
     if let Ok(mut lock) = LIVE_SUBTITLES_TARGET.lock() {
         *lock = target_window;
     }
@@ -1579,7 +2013,7 @@ fn run_live_subtitles_loop(
                         {
                             if diarize {
                                 let speaker_id = diarizer.identify_speaker(&samples);
-                                trimmed = format!("[Locuteur {speaker_id}] {trimmed}");
+                                trimmed = format!("[Locuteur #{speaker_id}] {trimmed}");
                             }
                             if translate && !trimmed.contains("🌐") {
                                 trimmed = format!("{trimmed} 🌐");
@@ -1820,8 +2254,8 @@ fn run_live_subtitles_loop(
                 let silence_dur = last_sound_time.elapsed();
                 let total_dur = speech_start.elapsed();
 
-                let has_natural_pause = silence_dur >= Duration::from_millis(450) && audio_16k_buffer.len() >= 16000;
-                let max_duration_reached = total_dur >= Duration::from_millis(3200) && audio_16k_buffer.len() >= 16000 * 2;
+                let has_natural_pause = silence_dur >= Duration::from_millis(400) && audio_16k_buffer.len() >= 8000;
+                let max_duration_reached = total_dur >= Duration::from_millis(3000) && audio_16k_buffer.len() >= 16000;
 
                 // Cooldown minimal de 800 ms entre deux requêtes d'inférence
                 if (has_natural_pause || max_duration_reached)
@@ -1894,5 +2328,71 @@ mod tests {
         assert!(is_hallucination_or_noise("[Musique]"));
         assert!(is_hallucination_or_noise("  ...  "));
         assert!(!is_hallucination_or_noise("Ouvre Google Chrome"));
+    }
+
+    #[test]
+    fn test_speaker_diarizer_native() {
+        let mut diarizer = SpeakerDiarizer::new();
+        // Synthétise une voix basse (110 Hz) et une voix aiguë (240 Hz)
+        let sample_rate = 16000.0f32;
+        let low_voice: Vec<f32> = (0..8000)
+            .map(|i| (2.0 * std::f32::consts::PI * 110.0 * i as f32 / sample_rate).sin())
+            .collect();
+        let high_voice: Vec<f32> = (0..8000)
+            .map(|i| (2.0 * std::f32::consts::PI * 240.0 * i as f32 / sample_rate).sin())
+            .collect();
+
+        let spk1 = diarizer.identify_speaker(&low_voice);
+        let spk1_again = diarizer.identify_speaker(&low_voice);
+        let spk2 = diarizer.identify_speaker(&high_voice);
+
+        assert_eq!(spk1, spk1_again, "Le même locuteur doit conserver le même identifiant");
+        assert_ne!(spk1, spk2, "Deux timbres/hauteurs distincts doivent obtenir des IDs différents");
+    }
+
+    #[test]
+    fn test_speaker_diarizer_timbre_same_pitch() {
+        let mut diarizer = SpeakerDiarizer::new();
+        let sample_rate = 16000.0f32;
+        // Deux voix à la MÊME fréquence fondamentale (150 Hz), mais avec des timbres et formants radicalement différents :
+        // Voix 1 : timbre chaud / doux (harmoniques basses prépondérantes)
+        let voice_warm: Vec<f32> = (0..8000)
+            .map(|i| {
+                let t = i as f32 / sample_rate;
+                (2.0 * std::f32::consts::PI * 150.0 * t).sin()
+                    + 0.5 * (2.0 * std::f32::consts::PI * 300.0 * t).sin()
+            })
+            .collect();
+        // Voix 2 : timbre perçant / nasillard (harmoniques aiguës 4e, 6e et 8e dominantes)
+        let voice_bright: Vec<f32> = (0..8000)
+            .map(|i| {
+                let t = i as f32 / sample_rate;
+                (2.0 * std::f32::consts::PI * 150.0 * t).sin()
+                    + 0.8 * (2.0 * std::f32::consts::PI * 600.0 * t).sin()
+                    + 0.7 * (2.0 * std::f32::consts::PI * 1200.0 * t).sin()
+                    + 0.6 * (2.0 * std::f32::consts::PI * 2400.0 * t).sin()
+            })
+            .collect();
+
+        let spk_warm = diarizer.identify_speaker(&voice_warm);
+        let spk_bright = diarizer.identify_speaker(&voice_bright);
+
+        assert_ne!(spk_warm, spk_bright, "Deux timbres différents à la même fréquence F0 doivent être distingués");
+    }
+
+    #[test]
+    fn test_speaker_pitch_guardrail() {
+        let mut diarizer = SpeakerDiarizer::new();
+        let sample_rate = 16000.0f32;
+        let male_voice: Vec<f32> = (0..8000)
+            .map(|i| (2.0 * std::f32::consts::PI * 115.0 * i as f32 / sample_rate).sin())
+            .collect();
+        let female_voice: Vec<f32> = (0..8000)
+            .map(|i| (2.0 * std::f32::consts::PI * 210.0 * i as f32 / sample_rate).sin())
+            .collect();
+
+        let spk_male = diarizer.identify_speaker(&male_voice);
+        let spk_female = diarizer.identify_speaker(&female_voice);
+        assert_ne!(spk_male, spk_female, "Un écart de F0 > 4 demi-tons doit empêcher l'assimilation");
     }
 }

@@ -547,6 +547,12 @@ impl OverlayApp {
             });
         }
 
+        if app.has_visual_disability() {
+            app.mic_manually_disabled = false;
+            app.continuous_mode = true;
+            app.start_recording(None, true);
+        }
+
         app
     }
 
@@ -585,6 +591,10 @@ impl OverlayApp {
         self.active_disability_presets.contains(&DisabilityPreset::MotorSwitch)
             || self.active_disability_presets.contains(&DisabilityPreset::Tremor)
             || self.switch_access_mode
+    }
+
+    pub fn has_visual_disability(&self) -> bool {
+        self.active_disability_presets.contains(&DisabilityPreset::Visual)
     }
 
     pub fn should_show_hover_mode_button(&self) -> bool {
@@ -636,7 +646,7 @@ impl OverlayApp {
     }
 
     pub fn open_aac_card(&mut self) {
-        let title = "💬 Communication CAA (ARASAAC)".to_string();
+        let title = t!("aac.card_summary").to_string();
         let card = FloatingCard::new("caa_board", title, FloatingContentType::AacBoard);
         if let Some(existing) = self.floating_cards.iter_mut().find(|c| c.id == "caa_board") {
             existing.open = true;
@@ -690,9 +700,9 @@ impl OverlayApp {
             VoiceProfile::Paul => t!("speech.voice_paul").to_string(),
             VoiceProfile::Sylvie => t!("speech.voice_sylvie").to_string(),
             VoiceProfile::Jean => t!("speech.voice_jean").to_string(),
-            VoiceProfile::Chinese => "Voix chinoise configurée.".to_string(),
-            VoiceProfile::Russian => "Voix russe configurée.".to_string(),
-            VoiceProfile::Japanese => "Voix japonaise configurée.".to_string(),
+            VoiceProfile::Chinese => t!("speech.voice_chinese").to_string(),
+            VoiceProfile::Russian => t!("speech.voice_russian").to_string(),
+            VoiceProfile::Japanese => t!("speech.voice_japanese").to_string(),
             VoiceProfile::Clone => t!("speech.voice_clone").to_string(),
         };
         self.chat_history.push(ChatEntry {
@@ -1156,8 +1166,6 @@ impl eframe::App for OverlayApp {
         let is_libertide_fg = ctx.input(|i| {
             i.viewport().focused.unwrap_or(false)
         });
-
-        self.restore_window_if_minimized(&ctx);
 
         // Focus sur Libertide (barre des tâches, Alt+Tab, etc.) : on reste en mode survol et on bascule sur Libertide
         if self.switch_access_mode {

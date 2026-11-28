@@ -2618,7 +2618,18 @@ pub fn compute_and_sync_overlay_geometry(
     ctx.send_viewport_cmd(egui::ViewportCommand::MinInnerSize(egui::vec2(min_win_w, min_win_h)));
 
     let inner_rect_opt = ctx.input(|i| i.viewport().inner_rect);
+    #[cfg(windows)]
+    let is_iconic_win = {
+        use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, IsIconic};
+        use windows::core::w;
+        let overlay = unsafe { FindWindowW(None, w!("Libertide overlay")).unwrap_or(windows::Win32::Foundation::HWND(std::ptr::null_mut())) };
+        !overlay.0.is_null() && unsafe { IsIconic(overlay).as_bool() }
+    };
+    #[cfg(not(windows))]
+    let is_iconic_win = false;
+
     let is_minimized = ctx.input(|i| i.viewport().minimized.unwrap_or(false))
+        || is_iconic_win
         || inner_rect_opt.map_or(false, |r| r.min.x < -1000.0 || r.min.y < -1000.0);
 
     let raw_win_w = if *position_initialized && !is_minimized {
