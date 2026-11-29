@@ -1002,6 +1002,189 @@ pub static BCI_EMG_THRESHOLD: AtomicU32 = AtomicU32::new(0.065f32.to_bits());
 pub static BCI_LSL_PORT: AtomicU32 = AtomicU32::new(16572);
 pub static LAST_BCI_EVENT: Mutex<Option<(String, Instant)>> = Mutex::new(None);
 
+/// Section de filtre biquad IIR 2e ordre (Direct Form II Transposed)
+#[derive(Clone, Debug)]
+pub struct BiquadSection {
+    b0: f32,
+    b1: f32,
+    b2: f32,
+    a1: f32,
+    a2: f32,
+    s1: f32,
+    s2: f32,
+    enabled: bool,
+}
+
+impl BiquadSection {
+    pub fn disabled() -> Self {
+        Self {
+            b0: 1.0,
+            b1: 0.0,
+            b2: 0.0,
+            a1: 0.0,
+            a2: 0.0,
+            s1: 0.0,
+            s2: 0.0,
+            enabled: false,
+        }
+    }
+
+    pub fn new_highpass(sample_rate: f32, cutoff_hz: f32, q: f32) -> Self {
+        if sample_rate <= 0.0 || cutoff_hz <= 0.0 || cutoff_hz >= sample_rate * 0.499 || q <= 0.0 {
+            return Self::disabled();
+        }
+        let omega = 2.0 * std::f32::consts::PI * cutoff_hz / sample_rate;
+        let (sin_omega, cos_omega) = omega.sin_cos();
+        let alpha = sin_omega / (2.0 * q);
+        let a0 = 1.0 + alpha;
+        if a0.abs() < 1e-7 {
+            return Self::disabled();
+        }
+        Self {
+            b0: ((1.0 + cos_omega) / 2.0) / a0,
+            b1: (-(1.0 + cos_omega)) / a0,
+            b2: ((1.0 + cos_omega) / 2.0) / a0,
+            a1: (-2.0 * cos_omega) / a0,
+            a2: (1.0 - alpha) / a0,
+            s1: 0.0,
+            s2: 0.0,
+            enabled: true,
+        }
+    }
+
+    pub fn new_lowpass(sample_rate: f32, cutoff_hz: f32, q: f32) -> Self {
+        if sample_rate <= 0.0 || cutoff_hz <= 0.0 || cutoff_hz >= sample_rate * 0.499 || q <= 0.0 {
+            return Self::disabled();
+        }
+        let omega = 2.0 * std::f32::consts::PI * cutoff_hz / sample_rate;
+        let (sin_omega, cos_omega) = omega.sin_cos();
+        let alpha = sin_omega / (2.0 * q);
+        let a0 = 1.0 + alpha;
+        if a0.abs() < 1e-7 {
+            return Self::disabled();
+        }
+        Self {
+            b0: ((1.0 - cos_omega) / 2.0) / a0,
+            b1: (1.0 - cos_omega) / a0,
+            b2: ((1.0 - cos_omega) / 2.0) / a0,
+            a1: (-2.0 * cos_omega) / a0,
+            a2: (1.0 - alpha) / a0,
+            s1: 0.0,
+            s2: 0.0,
+            enabled: true,
+        }
+    }
+
+    pub fn new_notch(sample_rate: f32, center_hz: f32, q: f32) -> Self {
+        if sample_rate <= 0.0 || center_hz <= 0.0 || center_hz >= sample_rate * 0.499 || q <= 0.0 {
+            return Self::disabled();
+        }
+        let omega = 2.0 * std::f32::consts::PI * center_hz / sample_rate;
+        let (sin_omega, cos_omega) = omega.sin_cos();
+        let alpha = sin_omega / (2.0 * q);
+        let a0 = 1.0 + alpha;
+        if a0.abs() < 1e-7 {
+            return Self::disabled();
+        }
+        Self {
+            b0: 1.0 / a0,
+            b1: (-2.0 * cos_omega) / a0,
+            b2: 1.0 / a0,
+            a1: (-2.0 * cos_omega) / a0,
+            a2: (1.0 - alpha) / a0,
+            s1: 0.0,
+            s2: 0.0,
+            enabled: true,
+        }
+    }
+
+    #[inline(always)]
+    pub fn process(&mut self, input: f32) -> f32 {
+        if !self.enabled || !input.is_finite() {
+            return input;
+        }
+        let out = self.b0 * input + self.s1;
+        if !out.is_finite() {
+            self.s1 = 0.0;
+            self.s2 = 0.0;
+            return input;
+        }
+        self.s1 = self.b1 * input - self.a1 * out + self.s2;
+        self.s2 = self.b2 * input - self.a2 * out;
+        out
+    }
+
+    pub fn reset(&mut self) {
+        self.s1 = 0.0;
+        self.s2 = 0.0;
+    }
+}
+
+/// Filtre IIR en cascade combinant passe-bande Butterworth (20–450 Hz) et réjecteurs Notch (50 & 60 Hz)
+#[derive(Clone, Debug)]
+pub struct EmgBandpassNotchFilter {
+    hp: BiquadSection,
+    lp: BiquadSection,
+    notch_50: BiquadSection,
+    notch_60: BiquadSection,
+    sample_rate: f32,
+    last_sample_time: Instant,
+}
+
+impl EmgBandpassNotchFilter {
+    pub fn new(sample_rate: f32) -> Self {
+        let q_butterworth = std::f32::consts::FRAC_1_SQRT_2;
+        let hp_cutoff = 20.0f32;
+        let lp_cutoff = (sample_rate * 0.45).min(450.0);
+
+        let hp = BiquadSection::new_highpass(sample_rate, hp_cutoff, q_butterworth);
+        let lp = BiquadSection::new_lowpass(sample_rate, lp_cutoff, q_butterworth);
+        let notch_50 = BiquadSection::new_notch(sample_rate, 50.0, 15.0);
+        let notch_60 = BiquadSection::new_notch(sample_rate, 60.0, 15.0);
+
+        Self {
+            hp,
+            lp,
+            notch_50,
+            notch_60,
+            sample_rate,
+            last_sample_time: Instant::now(),
+        }
+    }
+
+    pub fn process(&mut self, sample: f32) -> f32 {
+        if !sample.is_finite() {
+            return 0.0;
+        }
+        let now = Instant::now();
+        if now.duration_since(self.last_sample_time) > Duration::from_secs(2) {
+            self.reset();
+        }
+        self.last_sample_time = now;
+
+        let s1 = self.hp.process(sample);
+        let s2 = self.lp.process(s1);
+        let s3 = self.notch_50.process(s2);
+        self.notch_60.process(s3)
+    }
+
+    pub fn reset(&mut self) {
+        self.hp.reset();
+        self.lp.reset();
+        self.notch_50.reset();
+        self.notch_60.reset();
+    }
+}
+
+pub fn get_bci_sample_rate() -> f32 {
+    std::env::var("BCI_SAMPLE_RATE")
+        .ok()
+        .or_else(|| read_env_var_from_file(".env", "BCI_SAMPLE_RATE"))
+        .and_then(|s| s.trim().parse::<f32>().ok())
+        .filter(|&r| r >= 100.0 && r <= 10000.0)
+        .unwrap_or(1000.0)
+}
+
 pub fn is_bci_lsl_running() -> bool {
     BCI_LSL_RUNNING.load(Ordering::Relaxed)
 }
@@ -1036,7 +1219,12 @@ pub fn set_bci_lsl_port(port: u16) {
 }
 
 /// Analyse un paquet LSL (marqueur textuel, JSON ou tableau de floats bruts EEG/EMG)
-fn process_bci_lsl_packet(payload: &[u8], last_trigger: &mut Instant, baseline_rms: &mut f32) {
+fn process_bci_lsl_packet(
+    payload: &[u8],
+    last_trigger: &mut Instant,
+    baseline_rms: &mut f32,
+    emg_filter: &mut EmgBandpassNotchFilter,
+) {
     BCI_LSL_PACKETS_COUNT.fetch_add(1, Ordering::Relaxed);
     BCI_LSL_CONNECTED.store(true, Ordering::Relaxed);
     let now = Instant::now();
@@ -1102,19 +1290,22 @@ fn process_bci_lsl_packet(payload: &[u8], last_trigger: &mut Instant, baseline_r
         let num_floats = payload.len() / 4;
         let mut sum_sq = 0.0f32;
         let mut sum = 0.0f32;
+        let mut valid_count = 0.0f32;
 
         for i in 0..num_floats {
             let b: [u8; 4] = payload[i * 4..(i + 1) * 4].try_into().unwrap_or_default();
             let val = f32::from_le_bytes(b);
             if val.is_finite() {
-                sum += val;
-                sum_sq += val * val;
+                let filtered = emg_filter.process(val);
+                sum += filtered;
+                sum_sq += filtered * filtered;
+                valid_count += 1.0;
             }
         }
 
-        let count = num_floats as f32;
-        let mean = sum / count;
-        let variance = ((sum_sq / count) - (mean * mean)).max(0.0);
+        if valid_count > 0.0 {
+            let mean = sum / valid_count;
+            let variance = ((sum_sq / valid_count) - (mean * mean)).max(0.0);
         let rms = variance.sqrt();
 
         // Suivi adaptatif doux du bruit de fond
@@ -1126,9 +1317,10 @@ fn process_bci_lsl_packet(payload: &[u8], last_trigger: &mut Instant, baseline_r
             *last_trigger = now;
             inject_switch_event(SwitchKeyEvent::Select);
             if let Ok(mut last) = LAST_BCI_EVENT.lock() {
-                *last = Some((format!("Contraction EMG (RMS: {:.3} > {:.3})", net_rms, threshold), now));
+                *last = Some((format!("Contraction EMG filtrée (RMS: {:.3} > {:.3})", net_rms, threshold), now));
             }
             crate::overlay::play_earcon(crate::overlay::Earcon::Success);
+        }
         }
     }
 }
@@ -1161,11 +1353,12 @@ pub fn start_bci_lsl_receiver() {
             let mut buf = [0u8; 4096];
             let mut last_trigger = Instant::now() - Duration::from_secs(1);
             let mut baseline_rms = 0.005f32;
+            let mut emg_filter = EmgBandpassNotchFilter::new(get_bci_sample_rate());
 
             while BCI_LSL_RUNNING.load(Ordering::Relaxed) {
                 match socket.recv_from(&mut buf) {
                     Ok((len, _src)) if len > 0 => {
-                        process_bci_lsl_packet(&buf[..len], &mut last_trigger, &mut baseline_rms);
+                        process_bci_lsl_packet(&buf[..len], &mut last_trigger, &mut baseline_rms, &mut emg_filter);
                     }
                     _ => {
                         std::thread::sleep(Duration::from_millis(15));
@@ -1195,10 +1388,11 @@ pub fn start_bci_lsl_receiver() {
                     let mut buf = [0u8; 1024];
                     let mut last_trigger = Instant::now() - Duration::from_secs(1);
                     let mut baseline = 0.005f32;
+                    let mut emg_filter = EmgBandpassNotchFilter::new(get_bci_sample_rate());
                     while BCI_LSL_RUNNING.load(Ordering::Relaxed) {
                         match stream.read(&mut buf) {
                             Ok(n) if n > 0 => {
-                                process_bci_lsl_packet(&buf[..n], &mut last_trigger, &mut baseline);
+                                process_bci_lsl_packet(&buf[..n], &mut last_trigger, &mut baseline, &mut emg_filter);
                             }
                             Ok(_) => break,
                             Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut => {
@@ -3057,4 +3251,55 @@ pub fn uninstall_switch_keyboard_hook() {
     stop_bci_lsl_receiver();
 
     HOOK_THREAD_ACTIVE.store(false, Ordering::SeqCst);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn test_emg_filter_dc_rejection() {
+        let mut filter = EmgBandpassNotchFilter::new(1000.0);
+        // Envoi d'un décalage continu constant (DC offset) de 5.0 sur 250 échantillons
+        let mut last_val = 5.0;
+        for _ in 0..250 {
+            last_val = filter.process(5.0);
+        }
+        // Le filtre passe-haut doit rejeter la composante continue proche de 0 (< 0.05)
+        assert!(last_val.abs() < 0.05, "Le décalage DC n'a pas été rejeté : {}", last_val);
+    }
+
+    #[test]
+    fn test_emg_filter_notch_attenuation() {
+        let mut filter = EmgBandpassNotchFilter::new(1000.0);
+        let sample_rate = 1000.0f32;
+        let mut sum_sq_50 = 0.0f32;
+
+        // Signal sinusoïdal parasite secteur à 50 Hz
+        for i in 0..500 {
+            let t = i as f32 / sample_rate;
+            let raw = (2.0 * std::f32::consts::PI * 50.0 * t).sin();
+            let filtered = filter.process(raw);
+            if i > 100 {
+                sum_sq_50 += filtered * filtered;
+            }
+        }
+        let rms_50 = (sum_sq_50 / 400.0).sqrt();
+
+        // Signal utile EMG en bande passante à 150 Hz
+        let mut filter_150 = EmgBandpassNotchFilter::new(1000.0);
+        let mut sum_sq_150 = 0.0f32;
+        for i in 0..500 {
+            let t = i as f32 / sample_rate;
+            let raw = (2.0 * std::f32::consts::PI * 150.0 * t).sin();
+            let filtered = filter_150.process(raw);
+            if i > 100 {
+                sum_sq_150 += filtered * filtered;
+            }
+        }
+        let rms_150 = (sum_sq_150 / 400.0).sqrt();
+
+        // La fréquence 50 Hz doit être fortement atténuée par rapport au signal utile 150 Hz
+        assert!(rms_50 < rms_150 * 0.25, "Le bruit secteur 50 Hz n'a pas été suffisamment atténué : rms_50={}, rms_150={}", rms_50, rms_150);
+    }
 }

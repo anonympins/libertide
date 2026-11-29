@@ -3210,6 +3210,8 @@ impl OverlayApp {
                                         ui.add_space(2.0);
                                         ui.label(egui::RichText::new(t!("keybindings.bci_desc")).size(10.5).color(theme.text_secondary));
                                         ui.add_space(4.0);
+                                        ui.label(egui::RichText::new("⚡ Filtre IIR actif : Passe-bande Butterworth (20–450 Hz) + Notch 50/60 Hz anti-secteur").size(10.0).color(egui::Color32::from_rgb(0, 230, 118)));
+                                        ui.add_space(4.0);
 
                                         // Seuil de sensibilité EMG
                                         let mut emg_th = crate::keyboard_hook::get_bci_emg_threshold();
