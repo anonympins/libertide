@@ -1478,10 +1478,26 @@ impl eframe::App for OverlayApp {
         self.process_input_events(&ctx, is_typing);
 
         let time = ctx.input(|i| i.time);
-        ctx.request_repaint_after(Duration::from_millis(16));
 
-        if !crate::scheduler::get_active_scheduled_tasks().is_empty() {
-            ctx.request_repaint_after(Duration::from_millis(1000));
+        // Taux de rafraîchissement adaptatif (60 FPS en interaction/animation, ~4 FPS en veille)
+        let is_active = self.status != AgentStatus::Idle
+            || self.smoothed_audio_level > 0.01
+            || self.is_recording
+            || self.voice_is_recording_sample
+            || self.active_download.is_some()
+            || self.is_subtitles_open()
+            || self.is_instrument_open()
+            || self.eye_tracker.calibration.is_active
+            || eyetracking::is_eye_tracking_enabled()
+            || self.drag_offset.is_some()
+            || self.dwell_state.hovered_id.is_some()
+            || (self.switch_access_mode && self.is_single_switch_mode())
+            || ctx.input(|i| !i.events.is_empty() || i.pointer.delta() != egui::Vec2::ZERO || i.pointer.any_down());
+
+        if is_active {
+            ctx.request_repaint_after(Duration::from_millis(16));
+        } else {
+            ctx.request_repaint_after(Duration::from_millis(250));
         }
 
         if self.is_hidden {
@@ -1639,6 +1655,8 @@ fn spawn_event_wake_watcher(
                         egui_ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
                         egui_ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
                     }
+                    egui_ctx.request_repaint();
+                } else {
                     egui_ctx.request_repaint();
                 }
 
