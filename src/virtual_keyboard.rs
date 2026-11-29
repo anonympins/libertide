@@ -129,65 +129,78 @@ impl FitzgeraldCategory {
 
 #[derive(Clone, Debug)]
 pub struct AacPictogram {
-    pub label: Cow<'static, str>,
+    pub key: &'static str,
+    pub fallback_label: &'static str,
     pub icon: Cow<'static, str>,
     pub category: FitzgeraldCategory,
 }
 
+impl AacPictogram {
+    pub fn label(&self) -> String {
+        let k = format!("aac.picto_{}", self.key);
+        let t = t!(k).to_string();
+        if t == k || t.is_empty() {
+            self.fallback_label.to_string()
+        } else {
+            t
+        }
+    }
+}
+
 pub const ARASAAC_PICTOGRAMS: &[AacPictogram] = &[
     // --- 1. Social / Réponses (Orange) ---
-    AacPictogram { label: Cow::Borrowed("Oui"), icon: Cow::Borrowed("✅"), category: FitzgeraldCategory::Social },
-    AacPictogram { label: Cow::Borrowed("Non"), icon: Cow::Borrowed("❌"), category: FitzgeraldCategory::Social },
-    AacPictogram { label: Cow::Borrowed("Merci"), icon: Cow::Borrowed("🙏"), category: FitzgeraldCategory::Social },
-    AacPictogram { label: Cow::Borrowed("S'il vous plaît"), icon: Cow::Borrowed("🙇"), category: FitzgeraldCategory::Social },
-    AacPictogram { label: Cow::Borrowed("Urgent"), icon: Cow::Borrowed("🚨"), category: FitzgeraldCategory::Social },
-    AacPictogram { label: Cow::Borrowed("Maintenant"), icon: Cow::Borrowed("⏱️"), category: FitzgeraldCategory::Social },
+    AacPictogram { key: "yes", fallback_label: "Oui", icon: Cow::Borrowed("✅"), category: FitzgeraldCategory::Social },
+    AacPictogram { key: "no", fallback_label: "Non", icon: Cow::Borrowed("❌"), category: FitzgeraldCategory::Social },
+    AacPictogram { key: "thanks", fallback_label: "Merci", icon: Cow::Borrowed("🙏"), category: FitzgeraldCategory::Social },
+    AacPictogram { key: "please", fallback_label: "S'il vous plaît", icon: Cow::Borrowed("🙇"), category: FitzgeraldCategory::Social },
+    AacPictogram { key: "urgent", fallback_label: "Urgent", icon: Cow::Borrowed("🚨"), category: FitzgeraldCategory::Social },
+    AacPictogram { key: "now", fallback_label: "Maintenant", icon: Cow::Borrowed("⏱️"), category: FitzgeraldCategory::Social },
 
-    // --- 1. Sujets / Pronoms (Jaune) ---
-    AacPictogram { label: Cow::Borrowed("Moi / Je"), icon: Cow::Borrowed("🙋‍♂️"), category: FitzgeraldCategory::Subject },
-    AacPictogram { label: Cow::Borrowed("Tu / Toi"), icon: Cow::Borrowed("👉"), category: FitzgeraldCategory::Subject },
-    AacPictogram { label: Cow::Borrowed("Aidant"), icon: Cow::Borrowed("🧑‍⚕️"), category: FitzgeraldCategory::Subject },
-    AacPictogram { label: Cow::Borrowed("Médecin"), icon: Cow::Borrowed("👨‍⚕️"), category: FitzgeraldCategory::Subject },
-    AacPictogram { label: Cow::Borrowed("Famille"), icon: Cow::Borrowed("👨‍👩‍👧"), category: FitzgeraldCategory::Subject },
-    AacPictogram { label: Cow::Borrowed("Amis"), icon: Cow::Borrowed("🧑‍🤝‍🧑"), category: FitzgeraldCategory::Subject },
-    AacPictogram { label: Cow::Borrowed("Nous"), icon: Cow::Borrowed("👥"), category: FitzgeraldCategory::Subject },
+    // --- 2. Sujets / Pronoms (Jaune) ---
+    AacPictogram { key: "me", fallback_label: "Moi / Je", icon: Cow::Borrowed("🙋‍♂️"), category: FitzgeraldCategory::Subject },
+    AacPictogram { key: "you", fallback_label: "Tu / Toi", icon: Cow::Borrowed("👉"), category: FitzgeraldCategory::Subject },
+    AacPictogram { key: "caregiver", fallback_label: "Aidant", icon: Cow::Borrowed("🧑‍⚕️"), category: FitzgeraldCategory::Subject },
+    AacPictogram { key: "doctor", fallback_label: "Médecin", icon: Cow::Borrowed("👨‍⚕️"), category: FitzgeraldCategory::Subject },
+    AacPictogram { key: "family", fallback_label: "Famille", icon: Cow::Borrowed("👨‍👩‍👧"), category: FitzgeraldCategory::Subject },
+    AacPictogram { key: "friends", fallback_label: "Amis", icon: Cow::Borrowed("🧑‍🤝‍🧑"), category: FitzgeraldCategory::Subject },
+    AacPictogram { key: "we", fallback_label: "Nous", icon: Cow::Borrowed("👥"), category: FitzgeraldCategory::Subject },
 
     // --- 3. Actions / Verbes (Vert) ---
-    AacPictogram { label: Cow::Borrowed("Vouloir"), icon: Cow::Borrowed("🤲"), category: FitzgeraldCategory::Verb },
-    AacPictogram { label: Cow::Borrowed("Avoir"), icon: Cow::Borrowed("✊"), category: FitzgeraldCategory::Verb },
-    AacPictogram { label: Cow::Borrowed("Boire"), icon: Cow::Borrowed("🥤"), category: FitzgeraldCategory::Verb },
-    AacPictogram { label: Cow::Borrowed("Manger"), icon: Cow::Borrowed("🍽️"), category: FitzgeraldCategory::Verb },
-    AacPictogram { label: Cow::Borrowed("Aider"), icon: Cow::Borrowed("🤝"), category: FitzgeraldCategory::Verb },
-    AacPictogram { label: Cow::Borrowed("Dormir"), icon: Cow::Borrowed("😴"), category: FitzgeraldCategory::Verb },
-    AacPictogram { label: Cow::Borrowed("Respirer"), icon: Cow::Borrowed("🫁"), category: FitzgeraldCategory::Verb },
-    AacPictogram { label: Cow::Borrowed("Tourner"), icon: Cow::Borrowed("🔄"), category: FitzgeraldCategory::Verb },
-    AacPictogram { label: Cow::Borrowed("Arrêter"), icon: Cow::Borrowed("🛑"), category: FitzgeraldCategory::Verb },
-    AacPictogram { label: Cow::Borrowed("Aller"), icon: Cow::Borrowed("🚶"), category: FitzgeraldCategory::Verb },
-    AacPictogram { label: Cow::Borrowed("Venir"), icon: Cow::Borrowed("🙋"), category: FitzgeraldCategory::Verb },
-    AacPictogram { label: Cow::Borrowed("Voir"), icon: Cow::Borrowed("👀"), category: FitzgeraldCategory::Verb },
+    AacPictogram { key: "want", fallback_label: "Vouloir", icon: Cow::Borrowed("🤲"), category: FitzgeraldCategory::Verb },
+    AacPictogram { key: "have", fallback_label: "Avoir", icon: Cow::Borrowed("✊"), category: FitzgeraldCategory::Verb },
+    AacPictogram { key: "drink", fallback_label: "Boire", icon: Cow::Borrowed("🥤"), category: FitzgeraldCategory::Verb },
+    AacPictogram { key: "eat", fallback_label: "Manger", icon: Cow::Borrowed("🍽️"), category: FitzgeraldCategory::Verb },
+    AacPictogram { key: "help", fallback_label: "Aider", icon: Cow::Borrowed("🤝"), category: FitzgeraldCategory::Verb },
+    AacPictogram { key: "sleep", fallback_label: "Dormir", icon: Cow::Borrowed("😴"), category: FitzgeraldCategory::Verb },
+    AacPictogram { key: "breathe", fallback_label: "Respirer", icon: Cow::Borrowed("🫁"), category: FitzgeraldCategory::Verb },
+    AacPictogram { key: "turn", fallback_label: "Tourner", icon: Cow::Borrowed("🔄"), category: FitzgeraldCategory::Verb },
+    AacPictogram { key: "stop", fallback_label: "Arrêter", icon: Cow::Borrowed("🛑"), category: FitzgeraldCategory::Verb },
+    AacPictogram { key: "go", fallback_label: "Aller", icon: Cow::Borrowed("🚶"), category: FitzgeraldCategory::Verb },
+    AacPictogram { key: "come", fallback_label: "Venir", icon: Cow::Borrowed("🙋"), category: FitzgeraldCategory::Verb },
+    AacPictogram { key: "see", fallback_label: "Voir", icon: Cow::Borrowed("👀"), category: FitzgeraldCategory::Verb },
 
     // --- 4. Objets / Besoins (Bleu) ---
-    AacPictogram { label: Cow::Borrowed("Eau"), icon: Cow::Borrowed("💧"), category: FitzgeraldCategory::Object },
-    AacPictogram { label: Cow::Borrowed("Chaud"), icon: Cow::Borrowed("☕"), category: FitzgeraldCategory::Object },
-    AacPictogram { label: Cow::Borrowed("Médicament"), icon: Cow::Borrowed("💊"), category: FitzgeraldCategory::Object },
-    AacPictogram { label: Cow::Borrowed("Lit"), icon: Cow::Borrowed("🛏️"), category: FitzgeraldCategory::Object },
-    AacPictogram { label: Cow::Borrowed("Fauteuil"), icon: Cow::Borrowed("🦼"), category: FitzgeraldCategory::Object },
-    AacPictogram { label: Cow::Borrowed("Toilettes"), icon: Cow::Borrowed("🚽"), category: FitzgeraldCategory::Object },
-    AacPictogram { label: Cow::Borrowed("Couverture"), icon: Cow::Borrowed("🧣"), category: FitzgeraldCategory::Object },
-    AacPictogram { label: Cow::Borrowed("Téléphone"), icon: Cow::Borrowed("📱"), category: FitzgeraldCategory::Object },
-    AacPictogram { label: Cow::Borrowed("Musique"), icon: Cow::Borrowed("🎵"), category: FitzgeraldCategory::Object },
-    AacPictogram { label: Cow::Borrowed("Lumière"), icon: Cow::Borrowed("💡"), category: FitzgeraldCategory::Object },
+    AacPictogram { key: "water", fallback_label: "Eau", icon: Cow::Borrowed("💧"), category: FitzgeraldCategory::Object },
+    AacPictogram { key: "hot_drink", fallback_label: "Chaud", icon: Cow::Borrowed("☕"), category: FitzgeraldCategory::Object },
+    AacPictogram { key: "medicine", fallback_label: "Médicament", icon: Cow::Borrowed("💊"), category: FitzgeraldCategory::Object },
+    AacPictogram { key: "bed", fallback_label: "Lit", icon: Cow::Borrowed("🛏️"), category: FitzgeraldCategory::Object },
+    AacPictogram { key: "wheelchair", fallback_label: "Fauteuil", icon: Cow::Borrowed("🦼"), category: FitzgeraldCategory::Object },
+    AacPictogram { key: "toilet", fallback_label: "Toilettes", icon: Cow::Borrowed("🚽"), category: FitzgeraldCategory::Object },
+    AacPictogram { key: "blanket", fallback_label: "Couverture", icon: Cow::Borrowed("🧣"), category: FitzgeraldCategory::Object },
+    AacPictogram { key: "phone", fallback_label: "Téléphone", icon: Cow::Borrowed("📱"), category: FitzgeraldCategory::Object },
+    AacPictogram { key: "music", fallback_label: "Musique", icon: Cow::Borrowed("🎵"), category: FitzgeraldCategory::Object },
+    AacPictogram { key: "light", fallback_label: "Lumière", icon: Cow::Borrowed("💡"), category: FitzgeraldCategory::Object },
 
     // --- 5. Sentiments / Sensations (Rose) ---
-    AacPictogram { label: Cow::Borrowed("Mal / Douleur"), icon: Cow::Borrowed("😣"), category: FitzgeraldCategory::Feeling },
-    AacPictogram { label: Cow::Borrowed("Soif"), icon: Cow::Borrowed("🥛"), category: FitzgeraldCategory::Feeling },
-    AacPictogram { label: Cow::Borrowed("Faim"), icon: Cow::Borrowed("🍲"), category: FitzgeraldCategory::Feeling },
-    AacPictogram { label: Cow::Borrowed("Froid"), icon: Cow::Borrowed("🥶"), category: FitzgeraldCategory::Feeling },
-    AacPictogram { label: Cow::Borrowed("Chaleur"), icon: Cow::Borrowed("🥵"), category: FitzgeraldCategory::Feeling },
-    AacPictogram { label: Cow::Borrowed("Fatigué"), icon: Cow::Borrowed("🥱"), category: FitzgeraldCategory::Feeling },
-    AacPictogram { label: Cow::Borrowed("Peur / Inquiet"), icon: Cow::Borrowed("😨"), category: FitzgeraldCategory::Feeling },
-    AacPictogram { label: Cow::Borrowed("Bien / Content"), icon: Cow::Borrowed("😊"), category: FitzgeraldCategory::Feeling },
-    AacPictogram { label: Cow::Borrowed("Amour"), icon: Cow::Borrowed("❤️"), category: FitzgeraldCategory::Feeling },
+    AacPictogram { key: "pain", fallback_label: "Mal / Douleur", icon: Cow::Borrowed("😣"), category: FitzgeraldCategory::Feeling },
+    AacPictogram { key: "thirsty", fallback_label: "Soif", icon: Cow::Borrowed("🥛"), category: FitzgeraldCategory::Feeling },
+    AacPictogram { key: "hungry", fallback_label: "Faim", icon: Cow::Borrowed("🍲"), category: FitzgeraldCategory::Feeling },
+    AacPictogram { key: "cold", fallback_label: "Froid", icon: Cow::Borrowed("🥶"), category: FitzgeraldCategory::Feeling },
+    AacPictogram { key: "heat", fallback_label: "Chaleur", icon: Cow::Borrowed("🥵"), category: FitzgeraldCategory::Feeling },
+    AacPictogram { key: "tired", fallback_label: "Fatigué", icon: Cow::Borrowed("🥱"), category: FitzgeraldCategory::Feeling },
+    AacPictogram { key: "scared", fallback_label: "Peur / Inquiet", icon: Cow::Borrowed("😨"), category: FitzgeraldCategory::Feeling },
+    AacPictogram { key: "happy", fallback_label: "Bien / Content", icon: Cow::Borrowed("😊"), category: FitzgeraldCategory::Feeling },
+    AacPictogram { key: "love", fallback_label: "Amour", icon: Cow::Borrowed("❤️"), category: FitzgeraldCategory::Feeling },
 ];
 
 #[derive(Clone, Debug)]
@@ -260,43 +273,13 @@ pub fn expand_aac_symbols_with_llm(symbols: &[AacPictogram], lang: &str, clear_a
         *lock = Some(rx);
     }
 
-    let symbol_labels: Vec<&str> = symbols.iter().map(|s| s.label.as_ref()).collect();
+    let symbol_labels: Vec<String> = symbols.iter().map(|s| s.label()).collect();
     let sequence_str = symbol_labels.join(" + ");
     let fallback_phrase = format!("{}. S'il vous plaît.", symbol_labels.join(" "));
     let lang_str = lang.to_string();
+    let keys: Vec<&'static str> = symbols.iter().map(|s| s.key).collect();
 
     std::thread::spawn(move || {
-        // 1. Essai déterministe ultra-rapide (règles de formulation courantes)
-        let seq_lower = sequence_str.to_lowercase();
-        let fast_expansion = if seq_lower.starts_with("amis") && seq_lower.contains("vouloir") && (seq_lower.contains("aller") || seq_lower.contains("venir")) && (seq_lower.ends_with("moi") || seq_lower.ends_with("moi / je")) {
-            Some("Mes amis veulent venir me voir.".to_string())
-        } else if seq_lower.starts_with("famille") && seq_lower.contains("vouloir") && (seq_lower.contains("aller") || seq_lower.contains("venir")) && (seq_lower.ends_with("moi") || seq_lower.ends_with("moi / je")) {
-            Some("Ma famille veut venir me voir.".to_string())
-        } else if seq_lower.starts_with("moi") && seq_lower.contains("vouloir") && seq_lower.contains("aller") && seq_lower.ends_with("amis") {
-            Some("Je veux aller voir mes amis.".to_string())
-        } else { match seq_lower.as_str() {
-            s if s.starts_with("moi") && s.contains("boire") && s.contains("chaud") => {
-                Some("Pourrais-je avoir une boisson chaude s'il vous plaît ?".to_string())
-            }
-            s if s.starts_with("moi") && s.contains("boire") && s.contains("eau") => {
-                Some("J'ai soif, puis-je avoir un verre d'eau s'il vous plaît ?".to_string())
-            }
-            s if s.starts_with("moi") && s.contains("dormir") => {
-                Some("Je suis fatigué, j'aimerais dormir maintenant.".to_string())
-            }
-            s if s.starts_with("moi") && s.contains("mal") => {
-                Some("J'ai mal, pourriez-vous m'aider s'il vous plaît ?".to_string())
-            }
-            s if s.contains("aidant") && s.contains("urgent") => {
-                Some("J'ai besoin de l'aide de mon soignant en urgence.".to_string())
-            }
-            _ => None,
-        } };
-
-        if let Some(phrase) = fast_expansion {
-            let _ = tx.send((phrase, clear_after));
-            return;
-        }
 
         // 2. Appel au modèle de langage pour l'expansion générative
         let system_prompt = format!(
@@ -500,7 +483,7 @@ pub fn render_aac_board_view(
  else {
                     for (idx, sym) in state.selected_symbols.iter().enumerate() {
                         let tag = egui::Button::new(
-                            egui::RichText::new(format!("{} {}", sym.icon, sym.label))
+                            egui::RichText::new(format!("{} {}", sym.icon, sym.label()))
                                 .size(12.0)
                                 .color(sym.category.text_color())
                                 .strong(),
@@ -618,7 +601,7 @@ pub fn render_aac_board_view(
                     let item_id = ui.make_persistent_id(format!("dwell_aac_item_{item_idx}"));
 
                     let picto_btn = egui::Button::new(
-                        egui::RichText::new(format!("{}\n{}", item.icon, item.label))
+                        egui::RichText::new(format!("{}\n{}", item.icon, item.label()))
                             .size(14.0)
                             .color(item.category.text_color())
                             .strong(),
