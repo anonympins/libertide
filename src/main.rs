@@ -709,6 +709,23 @@ impl OverlayApp {
         !self.has_mute_disability() && !self.has_deaf_disability()
     }
 
+    pub fn should_show_dictate_button(&self) -> bool {
+        !self.has_mute_disability()
+            && !self.has_deaf_disability()
+            && (self.has_motor_disability()
+                || self.has_visual_disability()
+                || self.active_disability_presets.contains(&DisabilityPreset::Cognitive)
+                || self.dictation_mode)
+    }
+
+    pub fn toggle_dictation_mode(&mut self) {
+        if self.dictation_mode {
+            self.exit_dictation_mode();
+        } else {
+            self.enter_dictation_mode();
+        }
+    }
+
     pub fn should_narrate(&self) -> bool {
         self.auto_read_agent_messages && !self.has_mute_disability()
     }
@@ -956,7 +973,7 @@ impl OverlayApp {
         });
     }
 
-    fn enter_dictation_mode(&mut self) {
+    pub fn enter_dictation_mode(&mut self) {
         self.mic_manually_disabled = false;
         self.dictation_mode = true;
         self.continuous_mode = true;

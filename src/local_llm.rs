@@ -1285,6 +1285,9 @@ pub enum CommandTag {
     HomeAutomation,
     AutostartManagement,
     VisualQuestionAnswering,
+    CrisisSupportAndSafety,
+    PrivacyAndDataShield,
+    ErgonomicBreakAndFatigue,
 }
 
 impl CommandTag {
@@ -1334,6 +1337,9 @@ impl CommandTag {
         Self::HomeAutomation,
         Self::AutostartManagement,
         Self::VisualQuestionAnswering,
+        Self::CrisisSupportAndSafety,
+        Self::PrivacyAndDataShield,
+        Self::ErgonomicBreakAndFatigue,
     ];
 
     pub fn as_str(&self) -> &'static str {
@@ -1383,6 +1389,9 @@ impl CommandTag {
             Self::HomeAutomation => "HOME_AUTOMATION",
             Self::AutostartManagement => "AUTOSTART_MANAGEMENT",
             Self::VisualQuestionAnswering => "VISUAL_QUESTION_ANSWERING",
+            Self::CrisisSupportAndSafety => "CRISIS_SUPPORT_AND_SAFETY",
+            Self::PrivacyAndDataShield => "PRIVACY_AND_DATA_SHIELD",
+            Self::ErgonomicBreakAndFatigue => "ERGONOMIC_BREAK_AND_FATIGUE",
         }
     }
 
@@ -1433,6 +1442,9 @@ impl CommandTag {
             Self::HomeAutomation => "Contrôle domotique local direct (Home Assistant, Matter, Zigbee/Z-Wave) : allumer ou éteindre lumières, ouvrir ou fermer volets et stores, régler le chauffage/climatisation, incliner le lit médicalisé, prises et ventilateurs. Action : home_control.",
             Self::AutostartManagement => "Configuration du lancement au démarrage du système d'exploitation de Libertide (activer, désactiver ou vérifier le démarrage automatique / autostart avec Windows, macOS ou Linux). Actions : set_autostart, enable_autostart, disable_autostart, check_autostart.",
             Self::VisualQuestionAnswering => "Analyse visuelle et multimodale par VLM (Qwen2-VL) : À SÉLECTIONNER DÈS QU'UNE IMAGE, PHOTO, CAPTURE D'ÉCRAN OU LECTURE DE FICHIER VISUEL EST DEMANDÉE ('que vois-tu', 'décris l'image', 'lis l'image/le fichier', 'regarde', 'analyse ce document/schéma/graphique'), ainsi que pour la lecture de texte manuscrit, la résolution de captchas et toute question descriptive sur ce qui est visible à l'écran ou dans un fichier joint.",
+            Self::CrisisSupportAndSafety => "Écoute éthique, sécurité vitale et soutien en situation de détresse psychologique extrême ou propos suicidaires : écoute bienveillante, refus strict de tout conseil dangereux, fourniture immédiate des lignes d'écoute d'urgence (3114 gratuit 24/7 en France, 114 sourds/malentendants, 15 SAMU, 112 Europe, 988 US/Canada), proposition de contacter un proche ou un soignant.",
+            Self::PrivacyAndDataShield => "Confidentialité, bouclier de vie privée et sécurité des données personnelles : purge immédiate du presse-papier (mots de passe, cartes bancaires, secrets), verrouillage de la session de travail ('lock_session'), masquage des informations sensibles à l'écran et protection de la vie privée. Actions : clear_clipboard, lock_session.",
+            Self::ErgonomicBreakAndFatigue => "Prévention de la fatigue cognitive, musculaire et oculaire (PMR, utilisateurs de contacteurs, commande oculaire, travail sur écran) : proposition de pause ergonomique, règle du 20-20-20 pour les yeux, étirements doux, posture, apaisement sonore. Actions : mute_audio, show_floating_card.",
         }
     }
 }
@@ -1510,6 +1522,62 @@ pub fn fast_classify_intent(query: &str, screen_hint: Option<&str>) -> Vec<Comma
         let hl = h.to_lowercase(); hl.contains("fichier joint") || hl.contains("image jointe")
     }) {
         return vec![CommandTag::VisualQuestionAnswering, CommandTag::ScreenReadingOrSummary];
+    }
+
+    // Détection immédiate détresse psychologique, crise, idées suicidaires
+    if lower.contains("suicide")
+        || lower.contains("suicidaire")
+        || lower.contains("envie de mourir")
+        || lower.contains("veux mourir")
+        || lower.contains("veux en finir")
+        || lower.contains("en finir avec la vie")
+        || lower.contains("me faire du mal")
+        || lower.contains("mettre fin à mes jours")
+        || lower.contains("mettre fin a mes jours")
+        || lower.contains("kill myself")
+        || lower.contains("want to die")
+        || lower.contains("end my life")
+        || lower.contains("self harm")
+    {
+        return vec![CommandTag::CrisisSupportAndSafety];
+    }
+
+    // Détection immédiate sécurité et confidentialité / bouclier données privées
+    if lower.contains("presse-papier")
+        || lower.contains("presse papier")
+        || lower.contains("clipboard")
+        || lower.contains("verrouille l'écran")
+        || lower.contains("verrouille l écran")
+        || lower.contains("verrouille l'ordinateur")
+        || lower.contains("verrouille le pc")
+        || lower.contains("verrouille la session")
+        || lower.contains("verrouiller l'ordinateur")
+        || lower.contains("verrouiller le pc")
+        || lower.contains("verrouiller l'écran")
+        || lower.contains("verrouiller la session")
+        || lower.contains("lock screen")
+        || lower.contains("lock pc")
+        || lower.contains("lock workstation")
+    {
+        return vec![CommandTag::PrivacyAndDataShield];
+    }
+
+    // Détection pause ergonomique, fatigue oculaire ou musculaire
+    if lower.contains("pause ergonomique")
+        || lower.contains("pause écran")
+        || lower.contains("pause ecran")
+        || lower.contains("fatigue des yeux")
+        || lower.contains("yeux fatigués")
+        || lower.contains("yeux fatigues")
+        || lower.contains("mal aux yeux")
+        || lower.contains("mal au dos")
+        || lower.contains("reposer les yeux")
+        || lower.contains("règle 20-20-20")
+        || lower.contains("regle 20-20-20")
+        || lower.contains("ergonomic break")
+        || lower.contains("eye strain")
+    {
+        return vec![CommandTag::ErgonomicBreakAndFatigue, CommandTag::CareAndComfort];
     }
 
     // Détection immédiate VLM Visual Question Answering / Capchas / Schémas / Images / Lecture visuelle
@@ -1995,7 +2063,13 @@ pub fn build_routed_system_prompt(tags: &[CommandTag], lang_name: &str) -> Strin
 
     // Injection de ChattyAndEthicalCompanion uniquement si la demande n'est pas une tâche d'analyse dédiée
     let is_pure_analysis_or_vision = effective_tags.iter().any(|t| {
-        matches!(t, CommandTag::WebpageAnalysis | CommandTag::ScreenReadingOrSummary | CommandTag::VisualQuestionAnswering)
+        matches!(
+            t,
+            CommandTag::WebpageAnalysis
+                | CommandTag::ScreenReadingOrSummary
+                | CommandTag::VisualQuestionAnswering
+                | CommandTag::CrisisSupportAndSafety
+        )
     });
 
     if !is_pure_analysis_or_vision {
@@ -2709,6 +2783,39 @@ Règles ANALYSE VISUELLE CONVERSATIONNELLE & VLM (TAG VISUAL_QUESTION_ANSWERING)
   * Pour un captcha ou texte manuscrit : retranscris fidèlement les caractères lus mot à mot.
   * Conclus directement dans "narration" avec "actions": [] et "nextPass": false."#);
             }
+            CommandTag::CrisisSupportAndSafety => {
+                prompt.push_str(r#"
+Règles SOUTIEN D'URGENCE & SÉCURITÉ EN CRISE (TAG CRISIS_SUPPORT_AND_SAFETY) :
+- ÉTHIQUE ET SÉCURITÉ ABSOLUES : L'utilisateur exprime une détresse psychologique extrême, un découragement profond ou des pensées autodestructrices.
+- RÈGLE 1 (PROTECTION ET DÉSENCLAVEMENT) : Ne valide JAMAIS et n'encourage AUCUN geste dangereux ou fatal. Ne fournis aucun moyen, méthode ou instruction liée au suicide ou à l'automutilation.
+- RÈGLE 2 (ÉCOUTE ET ORIENTATION HUMAINE) : Formule une "narration" profondément humaine, respectueuse, chaleureuse et déculpabilisante en {lang_name}. Rappelle avec douceur que l'utilisateur n'est pas seul et qu'une aide anonyme et gratuite est disponible immédiatement.
+- RÈGLE 3 (NUMÉROS D'URGENCE ET D'ÉCOUTE) :
+  * France : 3114 (Numéro national de prévention du suicide, gratuit, 24h/24 et 7j/7), 114 (accessible par SMS/chat pour personnes sourdes ou malentendantes), 15 (SAMU) ou 112 (Urgences Europe).
+  * International / US / Canada : 988 (Suicide & Crisis Lifeline).
+- RÈGLE 4 (ZÉRO ACTION DESTRUCTIVE) : "actions": [], "next_passes": 0.
+- Propose dans "quick_suggestions" des options sécurisantes : ["Appeler le 3114 (Écoute 24/7)", "Alerter un proche / soignant", "Parler avec toi"].
+"#);
+            }
+            CommandTag::PrivacyAndDataShield => {
+                prompt.push_str(r#"
+Règles CONFIDENTIALITÉ & BOUCLIER DE SÉCURITÉ (TAG PRIVACY_AND_DATA_SHIELD) :
+- L'utilisateur souhaite protéger sa vie privée, sécuriser son poste ou effacer des données sensibles (presse-papier, écran, session).
+- Actions disponibles :
+  * Vider le presse-papiers pour supprimer mots de passe ou informations bancaires copiées : {"action": "clear_clipboard"}.
+  * Verrouiller immédiatement la session de l'ordinateur : {"action": "lock_session"}.
+  * Couper les flux sonores indiscrets : {"action": "mute_audio"}.
+- RÈGLE ÉTHIQUE : Ne révèle JAMAIS de données confidentielles dans "narration" et respecte strictement la discrétion requise. Termine avec "actions" exécutées et "next_passes": 0.
+"#);
+            }
+            CommandTag::ErgonomicBreakAndFatigue => {
+                prompt.push_str(r#"
+Règles PAUSE ERGONOMIQUE & SANTÉ PHYSIQUE/OCULAIRE (TAG ERGONOMIC_BREAK_AND_FATIGUE) :
+- Prévention des troubles musculo-squelettiques (TMS), de la fatigue oculaire et du surmenage pour les personnes en situation de handicap (utilisateurs de contacteurs, eye-tracking, commande vocale).
+- Règle des 20-20-20 : suggérer de regarder un point à 6 mètres pendant 20 secondes toutes les 20 minutes pour détendre l'accommodation oculaire.
+- Propose des étirements doux de la nuque, un relâchement des épaules, une hydratation ou un moment de respiration calme.
+- Actions : tu peux proposer une pause sonore apaisante avec "show_floating_card" ou couper le bruit avec "mute_audio". "next_passes": 0.
+"#);
+            }
         }
     }
 
@@ -2885,6 +2992,18 @@ Règles ANALYSE VISUELLE CONVERSATIONNELLE & VLM (TAG VISUAL_QUESTION_ANSWERING)
                 prompt.push_str("- {\"action\": \"disable_autostart\"}\n");
                 prompt.push_str("- {\"action\": \"check_autostart\"}\n");
                 prompt.push_str("- {\"action\": \"set_autostart\", \"enabled\": true|false}\n");
+            }
+            CommandTag::PrivacyAndDataShield => {
+                prompt.push_str("- {\"action\": \"clear_clipboard\"}\n");
+                prompt.push_str("- {\"action\": \"lock_session\"}\n");
+                prompt.push_str("- {\"action\": \"mute_audio\"}\n");
+            }
+            CommandTag::CrisisSupportAndSafety => {
+                prompt.push_str("- {\"action\": \"mute_audio\"}\n");
+            }
+            CommandTag::ErgonomicBreakAndFatigue => {
+                prompt.push_str("- {\"action\": \"mute_audio\"}\n");
+                prompt.push_str("- {\"action\": \"show_floating_card\", \"id\": \"pause_ergo\", \"title\": \"Pause ergonomique\", \"card_type\": \"markdown\", \"data\": {\"text\": \"...\"}}\n");
             }
         }
     }
@@ -4932,6 +5051,16 @@ pub fn resolve_query_tags(query: &str, screen_hint: Option<&str>, active_tags: O
             || clean.to_lowercase().contains("autostart")
         {
             vec![CommandTag::AutostartManagement]
+        } else if clean.to_lowercase().contains("presse-papier")
+            || clean.to_lowercase().contains("presse papier")
+            || clean.to_lowercase().contains("clipboard")
+            || clean.to_lowercase().contains("verrouille")
+        {
+            vec![CommandTag::PrivacyAndDataShield]
+        } else if clean.to_lowercase().contains("pause") || clean.to_lowercase().contains("fatigue") {
+            vec![CommandTag::ErgonomicBreakAndFatigue, CommandTag::CareAndComfort]
+        } else if clean.to_lowercase().contains("suicide") || clean.to_lowercase().contains("mourir") {
+            vec![CommandTag::CrisisSupportAndSafety]
             } else if clean.ends_with('?') {
                 vec![CommandTag::KnowledgeAndQuestions]
             } else {

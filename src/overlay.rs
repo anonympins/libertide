@@ -1215,6 +1215,9 @@ pub fn is_stop_dictation_command(text: &str) -> bool {
 
 pub fn is_start_dictation_command(text: &str) -> bool {
     let norm = normalize_for_command_match(text);
+    if norm == "dictee" || norm == "dictée" || norm == "dictate" || norm == "dictation" || norm == "diktat" {
+        return true;
+    }
     const TRIGGERS: &[&str] = &[
         "active la dictee", "active la dictée", "activer la dictee", "activer la dictée",
         "lance la dictee", "lance la dictée", "lancer la dictee", "lancer la dictée",
@@ -1908,6 +1911,87 @@ pub fn try_execute_local_navigation_shortcut(prompt: &str) -> Option<&'static st
             #[cfg(all(not(windows), not(target_os = "macos")))]
             let _ = std::process::Command::new("xdotool").args(["key", "alt+Right"]).status();
             Some("Page suivante.")
+        }
+        "monte le son" | "augmente le volume" | "volume up" | "plus fort"
+        | "subir volumen" | "lauter" | "alza volume" | "aumentar volume" | "громче"
+        | "调高音量" | "音量を上げて" => {
+            #[cfg(windows)]
+            for _ in 0..3 {
+                send_hotkey(&[], VIRTUAL_KEY(0xAF)); // VK_VOLUME_UP
+            }
+            Some("Volume augmenté.")
+        }
+        "baisse le son" | "diminue le volume" | "volume down" | "moins fort"
+        | "bajar volumen" | "leiser" | "abbassa volume" | "diminuir volume" | "тише"
+        | "调低音量" | "音量を下げて" => {
+            #[cfg(windows)]
+            for _ in 0..3 {
+                send_hotkey(&[], VIRTUAL_KEY(0xAE)); // VK_VOLUME_DOWN
+            }
+            Some("Volume diminué.")
+        }
+        "coupe le son" | "muet" | "mute" | "silence" | "desactivar sonido"
+        | "ton aus" | "muto" | "mudo" | "без звука"
+        | "静音" | "ミュート" => {
+            #[cfg(windows)]
+            send_hotkey(&[], VIRTUAL_KEY(0xAD)); // VK_VOLUME_MUTE
+            Some("Son coupé / rétabli.")
+        }
+        "bureau" | "affiche le bureau" | "show desktop" | "desktop"
+        | "mostrar escritorio" | "desktop anzeigen" | "mostra desktop"
+        | "mostrar area de trabalho" | "рабочий стол"
+        | "显示桌面" | "デスクトップを表示" => {
+            #[cfg(windows)]
+            send_hotkey(&[VIRTUAL_KEY(0x5B)], VIRTUAL_KEY(0x44)); // Win + D
+            Some("Bureau affiché.")
+        }
+        "ferme la fenetre" | "ferme la fenêtre" | "fermer fenetre" | "fermer fenêtre"
+        | "close window" | "cerrar ventana" | "fenster schliessen" | "fenster schließen"
+        | "chiudi finestra" | "fechar janela" | "закрыть окно"
+        | "关闭窗口" | "ウィンドウを閉じる" => {
+            #[cfg(windows)]
+            send_hotkey(&[VIRTUAL_KEY(0x12)], VIRTUAL_KEY(0x73)); // Alt + F4
+            Some("Fenêtre fermée.")
+        }
+        "ferme l onglet" | "fermer onglet" | "close tab" | "cerrar pestana"
+        | "tab schliessen" | "tab schließen" | "chiudi scheda" | "fechar aba"
+        | "закрыть вкладку" | "关闭标签页" | "タブを閉じる" => {
+            #[cfg(windows)]
+            send_hotkey(&[VIRTUAL_KEY(0x11)], VIRTUAL_KEY(0x57)); // Ctrl + W
+            Some("Onglet fermé.")
+        }
+        "agrandis" | "agrandir" | "maximise" | "maximiser" | "maximize"
+        | "maximizar" | "maximieren" | "massimizza" | "развернуть"
+        | "最大化" => {
+            #[cfg(windows)]
+            send_hotkey(&[VIRTUAL_KEY(0x5B)], VIRTUAL_KEY(0x26)); // Win + Up
+            Some("Fenêtre agrandie.")
+        }
+        "reduis" | "réduis" | "reduire" | "réduire" | "minimise" | "minimiser" | "minimize"
+        | "minimizar" | "minimieren" | "riduci" | "свернуть"
+        | "最小化" => {
+            #[cfg(windows)]
+            send_hotkey(&[VIRTUAL_KEY(0x5B)], VIRTUAL_KEY(0x28)); // Win + Down
+            Some("Fenêtre réduite.")
+        }
+        "loupe" | "zoom ecran" | "zoom écran" | "magnifier" | "lupa"
+        | "bildschirmlupe" | "ingrandimento" | "лупа"
+        | "放大镜" | "拡大鏡" => {
+            #[cfg(windows)]
+            send_hotkey(&[VIRTUAL_KEY(0x5B)], VIRTUAL_KEY(0xBB)); // Win + '+'
+            Some("Loupe activée.")
+        }
+        "efface tout" | "supprime tout" | "vider le texte" | "clear text" | "clear all"
+        | "borrar todo" | "alles loschen" | "alles löschen" | "cancella tutto"
+        | "limpar tudo" | "очистить все" | "очистить всё"
+        | "清空" | "すべて消去" => {
+            #[cfg(windows)]
+            {
+                send_hotkey(&[VIRTUAL_KEY(0x11)], VIRTUAL_KEY(0x41)); // Ctrl+A
+                std::thread::sleep(Duration::from_millis(30));
+                send_hotkey(&[], VIRTUAL_KEY(0x08)); // Backspace
+            }
+            Some("Texte effacé.")
         }
         "omnibox" | "l omnibox" | "omnibar" | "l omnibar" | "barre d adresse" | "barre adresse" | "barre de recherche" | "adresse" | "address bar"
         | "barra de direcciones" | "adressleiste" | "barra degli indirizzi"

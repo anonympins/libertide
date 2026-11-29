@@ -1437,6 +1437,8 @@ pub fn spawn_agent_backend(
                                             | local_llm::CommandTag::AgentIdentityAndCapabilities
                                             | local_llm::CommandTag::EmotionalSupportAndEmpathy
                                             | local_llm::CommandTag::ChattyAndEthicalCompanion
+                                            | local_llm::CommandTag::CrisisSupportAndSafety
+                                            | local_llm::CommandTag::ErgonomicBreakAndFatigue
                                     ))
                                     && !clean_prompt.to_lowercase().contains("page")
                                     && !clean_prompt.to_lowercase().contains("site")

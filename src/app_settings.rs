@@ -404,6 +404,9 @@ impl OverlayApp {
         crate::virtual_keyboard::set_aac_scanning_enabled(self.is_single_switch_mode());
 
         if has_mute || has_deaf {
+            if self.dictation_mode {
+                self.exit_dictation_mode();
+            }
             self.auto_read_agent_messages = false;
             self.auto_read_suggestions = false;
             self.mic_manually_disabled = true;
@@ -1410,6 +1413,39 @@ impl OverlayApp {
                                                 self.open_aac_card();
                                                 self.show_api_key_modal = false;
                                                 play_earcon(Earcon::Success);
+                                            }
+                                            if self.should_show_dictate_button() {
+                                                let dict_label = if self.dictation_mode {
+                                                    format!("🛑 {}", t!("commands.disable_dictation"))
+                                                } else {
+                                                    format!("🎙️ {}", t!("keybindings.bind_dictation"))
+                                                };
+                                                let dict_tooltip = if self.dictation_mode {
+                                                    t!("commands.disable_dictation").to_string()
+                                                } else {
+                                                    format!("{} (F8)", t!("keybindings.bind_dictation"))
+                                                };
+                                                let dict_btn = if self.dictation_mode {
+                                                    ui.add(
+                                                        egui::Button::new(
+                                                            egui::RichText::new(&dict_label)
+                                                                .color(egui::Color32::WHITE)
+                                                                .strong(),
+                                                        )
+                                                        .fill(egui::Color32::from_rgb(220, 50, 50))
+                                                        .small(),
+                                                    )
+                                                } else {
+                                                    ui.small_button(&dict_label)
+                                                }
+                                                .on_hover_text(dict_tooltip);
+                                                let dict_id = ui.make_persistent_id("dwell_toggle_dict_btn");
+                                                if make_widget_accessible_and_activated(ui, &dict_btn, theme.accent)
+                                                    || apply_dwell_to_response(ui, &mut self.dwell_state, dict_id, &dict_btn)
+                                                {
+                                                    self.toggle_dictation_mode();
+                                                    self.show_api_key_modal = false;
+                                                }
                                             }
                                         });
                                     });
