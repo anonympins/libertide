@@ -1,8 +1,8 @@
 use std::io::{Read, Write};
 use std::net::{TcpStream, UdpSocket};
-use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex};
+use std::sync::{atomic::{AtomicBool, Ordering}, Mutex};
 use std::sync::mpsc::Sender;
-use std::time::{Duration, Instant};
+use std::time::{Duration};
 use serde::{Deserialize, Serialize};
 use rust_i18n::t;
 

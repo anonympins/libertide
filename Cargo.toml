@@ -58,8 +58,10 @@ windows = { version = "0.58.0", features = [
 opt-level = 3
 
 [profile.dev]
-# Réduit la taille gigantesque du fichier .pdb généré par MSVC link.exe
-debug = 1
+# opt-level = 1 rend l'application fluide (egui, audio, LLM) sans détruire les variables locales
+opt-level = 1
+# debug = 2 est obligatoire pour inspecter les variables dans le débogueur
+debug = 2
 
 [profile.release]
 opt-level = 3

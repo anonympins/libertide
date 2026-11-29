@@ -3,7 +3,7 @@ use std::time::Duration;
 #[cfg(windows)]
 use windows::core::{w, Interface};
 #[cfg(windows)]
-use windows::Win32::Foundation::{BOOL, HWND, RECT};
+use windows::Win32::Foundation::{HWND, RECT};
 #[cfg(windows)]
 use windows::Win32::Media::Audio::{
     eMultimedia, eRender, IAudioSessionControl2, IAudioSessionManager2,
