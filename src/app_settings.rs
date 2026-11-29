@@ -3034,57 +3034,10 @@ impl OverlayApp {
                                     });
 
                                 ui.add_space(8.0);
-                                ui.horizontal(|ui| {
-                                    let close_dev_btn = ui.button(t!("ui.btn_close"));
-                                    let close_dev_id = ui.make_persistent_id("dwell_close_devices_tab");
-                                    if make_widget_accessible_and_activated(ui, &close_dev_btn, theme.accent)
-                                        || apply_dwell_to_response(ui, &mut self.dwell_state, close_dev_id, &close_dev_btn)
-                                    {
-                                        self.show_api_key_modal = false;
-                                    }
-                                });
-                            }
-                            SettingsTab::Keybindings => {
-                                ui.label(egui::RichText::new(t!("keybindings.desc")).size(11.5).color(theme.text_secondary));
-                                ui.add_space(6.0);
-
-                                // 1. Section Clavier Virtuel Adapté
-                                egui::Frame::new()
-                                    .fill(theme.control_bg)
-                                    .stroke(egui::Stroke::new(1.0, theme.accent))
-                                    .corner_radius(egui::CornerRadius::same(8))
-                                    .inner_margin(egui::Margin::symmetric(10, 8))
-                                    .show(ui, |ui| {
-                                        ui.horizontal_wrapped(|ui| {
-                                            ui.label(egui::RichText::new(t!("keybindings.kbd_header")).size(12.0).color(theme.accent).strong());
-                                            let is_kbd_open = self.is_keyboard_open();
-                                            let status_str = if is_kbd_open { t!("keybindings.kbd_status_connected") } else { t!("keybindings.kbd_status_idle") };
-                                            let status_color = if is_kbd_open { egui::Color32::from_rgb(0, 230, 118) } else { theme.text_secondary };
-                                            ui.label(egui::RichText::new(status_str).size(10.5).color(status_color));
-                                        });
-                                        ui.add_space(2.0);
-                                        ui.label(egui::RichText::new(t!("keybindings.kbd_desc")).size(10.5).color(theme.text_secondary));
-                                        ui.add_space(4.0);
-
-                                        let is_kbd_open = self.is_keyboard_open();
-                                        let btn_label = if is_kbd_open { t!("keybindings.btn_reconnect_kbd").to_string() } else { t!("keybindings.btn_open_kbd").to_string() };
-                                        let connect_btn = ui.add(egui::Button::new(egui::RichText::new(btn_label).strong().color(theme.control_bg)).fill(theme.accent));
-                                        let connect_id = ui.make_persistent_id("dwell_connect_virtual_kbd");
-                                        if make_widget_accessible_and_activated(ui, &connect_btn, theme.accent)
-                                            || apply_dwell_to_response(ui, &mut self.dwell_state, connect_id, &connect_btn)
-                                        {
-                                            if !is_kbd_open {
-                                                self.open_keyboard_card();
-                                            }
-                                            play_earcon(Earcon::Success);
-                                        }
-                                    });
-
-                                ui.add_space(8.0);
                                 ui.separator();
                                 ui.add_space(6.0);
 
-                                // 2. Section Passerelle Contacteur Déporté (BLE / Wi-Fi / Smartphone / ESP32)
+                                // Section Passerelle Contacteur Déporté (BLE / Wi-Fi / Smartphone / ESP32)
                                 egui::Frame::new()
                                     .fill(theme.control_bg)
                                     .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(0, 230, 118)))
@@ -3162,7 +3115,7 @@ impl OverlayApp {
                                 ui.separator();
                                 ui.add_space(6.0);
 
-                                // 2b. Section BCI / EEG / EMG via Lab Streaming Layer (LSL)
+                                // Section BCI / EEG / EMG via Lab Streaming Layer (LSL)
                                 egui::Frame::new()
                                     .fill(theme.control_bg)
                                     .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(180, 70, 240)))
@@ -3231,6 +3184,53 @@ impl OverlayApp {
                                                     ui.label(egui::RichText::new(t!("keybindings.bci_last_signal", name = desc, elapsed = elapsed).to_string()).size(10.5).color(egui::Color32::from_rgb(0, 230, 118)));
                                                 }
                                             }
+                                        }
+                                    });
+
+                                ui.add_space(8.0);
+                                ui.horizontal(|ui| {
+                                    let close_dev_btn = ui.button(t!("ui.btn_close"));
+                                    let close_dev_id = ui.make_persistent_id("dwell_close_devices_tab");
+                                    if make_widget_accessible_and_activated(ui, &close_dev_btn, theme.accent)
+                                        || apply_dwell_to_response(ui, &mut self.dwell_state, close_dev_id, &close_dev_btn)
+                                    {
+                                        self.show_api_key_modal = false;
+                                    }
+                                });
+                            }
+                            SettingsTab::Keybindings => {
+                                ui.label(egui::RichText::new(t!("keybindings.desc")).size(11.5).color(theme.text_secondary));
+                                ui.add_space(6.0);
+
+                                // 1. Section Clavier Virtuel Adapté
+                                egui::Frame::new()
+                                    .fill(theme.control_bg)
+                                    .stroke(egui::Stroke::new(1.0, theme.accent))
+                                    .corner_radius(egui::CornerRadius::same(8))
+                                    .inner_margin(egui::Margin::symmetric(10, 8))
+                                    .show(ui, |ui| {
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.label(egui::RichText::new(t!("keybindings.kbd_header")).size(12.0).color(theme.accent).strong());
+                                            let is_kbd_open = self.is_keyboard_open();
+                                            let status_str = if is_kbd_open { t!("keybindings.kbd_status_connected") } else { t!("keybindings.kbd_status_idle") };
+                                            let status_color = if is_kbd_open { egui::Color32::from_rgb(0, 230, 118) } else { theme.text_secondary };
+                                            ui.label(egui::RichText::new(status_str).size(10.5).color(status_color));
+                                        });
+                                        ui.add_space(2.0);
+                                        ui.label(egui::RichText::new(t!("keybindings.kbd_desc")).size(10.5).color(theme.text_secondary));
+                                        ui.add_space(4.0);
+
+                                        let is_kbd_open = self.is_keyboard_open();
+                                        let btn_label = if is_kbd_open { t!("keybindings.btn_reconnect_kbd").to_string() } else { t!("keybindings.btn_open_kbd").to_string() };
+                                        let connect_btn = ui.add(egui::Button::new(egui::RichText::new(btn_label).strong().color(theme.control_bg)).fill(theme.accent));
+                                        let connect_id = ui.make_persistent_id("dwell_connect_virtual_kbd");
+                                        if make_widget_accessible_and_activated(ui, &connect_btn, theme.accent)
+                                            || apply_dwell_to_response(ui, &mut self.dwell_state, connect_id, &connect_btn)
+                                        {
+                                            if !is_kbd_open {
+                                                self.open_keyboard_card();
+                                            }
+                                            play_earcon(Earcon::Success);
                                         }
                                     });
 
