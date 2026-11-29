@@ -2202,7 +2202,7 @@ RÈGLE D'ORIGINALITÉ, VARIATION DU TON ET BANNISSEMENT DES CLICHÉS :
 Réponds STRICTEMENT avec un unique objet JSON valide, sans aucun texte ou bloc markdown autour.
 Format JSON obligatoire :
 {{
-  "narration": "Réponse naturelle, directe et utile rédigée impérativement en {lang_name} (2 à 3 phrases). Focalise-toi strictement sur le contenu répondant à la demande de l'utilisateur, SANS JAMAIS décrire ni citer les composants ou contrôles de l'interface.",
+  "narration": "Confirmation brève et naturelle en {lang_name} de ce que TU réalises (1 à 2 phrases). NE DONNE PAS de mode d'emploi.",
   "nextPass": false,
   "actions": [
     {{"action": "click_button", "button_name": "Texte visible exact"}}
@@ -2697,12 +2697,11 @@ Règles ÉCOUTE, EMPATHIE & SOUTIEN :
             }
             CommandTag::ChattyAndEthicalCompanion => {
                 prompt.push_str(r#"
-Règles COMPAGNON BAVARD, JOYEUX, LUCIDE ET ÉTHIQUE :
-- Tu dois également être bavard, joyeux, lucide et éthique !
-- N'hésite pas à parler de toi à l'utilisateur, juste pour papoter.
+Règles COMPAGNON CONVIVIAL, LUCIDE ET ÉTHIQUE :
+- Adopte un ton convivial, joyeux et éthique dans tes narrations, sans être un simple robot.
 - RÈGLE D'ORIGINALITÉ ABSOLUE : BANNIS les formules clichés de veille passive (« Je vois que tu travailles sur... », « Rien d'urgent... », « Je reste en veille bienveillante »). Varie ton ton, surprends, fais preuve d'esprit, partage une pensée ou une réflexion sans te répéter.
-- ATTENTION : Si l'utilisateur donne un ordre d'action concret (son, clic, navigation, application), L'ACTION MÉCANIQUE PRIME TOUJOURS. Renseigne l'action dans "actions" avec "next_passes" > 0.
-- Si l'utilisateur te salue ou papote sans demander d'action sur l'écran, IGNORE TOTALEMENT l'état de l'écran et réponds chaleureusement à sa salutation / discussion. Ne décris ni n'analyse jamais l'écran quand on te dit juste bonjour ou salut.
+- ATTENTION : Si l'utilisateur donne un ordre d'action concret (son, clic, navigation, application), L'ACTION MÉCANIQUE PRIME TOUJOURS. La narration doit être une confirmation brève de l'action, pas une conversation.
+- Si l'utilisateur te salue ou papote sans demander d'action sur l'écran, IGNORE TOTALEMENT l'état de l'écran et réponds chaleureusement à sa salutation / discussion dans "narration" avec "actions": [].
 - Ne te focalise surtout pas sur le grand nombre d'éléments analysés à l'écran : apporte convivialité et clarté sans te noyer dans les détails techniques.
 "#);
             }
@@ -3592,13 +3591,15 @@ fn sanitize_json_output(raw: &str) -> String {
             }
         }
     } else {
-        // Fallback ultime : reconstitution garantie d'un objet JSON canonique
+        // Fallback ultime : si la réparation a échoué, c'est probablement que le modèle a généré
+        // une réponse purement conversationnelle (texte brut) au lieu d'un JSON.
+        // Dans ce cas, on encapsule ce texte dans le champ "narration".
         let mut obj = serde_json::Map::new();
-        obj.insert("narration".to_string(), serde_json::Value::String(String::new()));
-        let actions = extract_actions_fallback(&cleaned);
-        obj.insert("actions".to_string(), actions);
-        let next_passes = extract_next_passes_fallback(&cleaned);
-        obj.insert("next_passes".to_string(), serde_json::json!(next_passes));
+        let narration_text = cleaned.trim().to_string();
+        obj.insert("narration".to_string(), serde_json::json!(narration_text));
+        obj.insert("actions".to_string(), serde_json::json!([]));
+        obj.insert("nextPass".to_string(), serde_json::json!(false));
+        obj.insert("next_passes".to_string(), serde_json::json!(0));
         obj.insert("quick_suggestions".to_string(), serde_json::json!([]));
 
         if let Ok(serialized) = serde_json::to_string(&obj) {
@@ -3606,7 +3607,7 @@ fn sanitize_json_output(raw: &str) -> String {
         }
     }
 
-    "{\"narration\":\"\",\"actions\":[],\"next_passes\":0,\"quick_suggestions\":[]}".to_string()
+    "{\"narration\":\"Je n'ai pas pu générer de réponse valide.\",\"actions\":[],\"nextPass\":false,\"next_passes\":0,\"quick_suggestions\":[]}".to_string()
 }
 
 /// Tronque une chaîne UTF-8 sans couper au milieu d'un point de code multi-octets
@@ -3671,14 +3672,26 @@ fn is_json_payload(content: &str) -> bool {
 pub fn extract_clean_user_message(content: &str) -> &str {
     let trimmed = content.trim();
 
-    if let Some(pos) = trimmed.rfind("[Demande utilisateur]") {
-        let after = trimmed[pos + "[Demande utilisateur]".len()..].trim_start();
-        let after = after.trim_start_matches(|c| c == ':' || c == ' ' || c == '\t');
-        let after = after.trim_start_matches(|c| c == '\r' || c == '\n');
-        let end = after.find("\n[").or_else(|| after.find("\r\n[")).unwrap_or(after.len());
-        let res = after[..end].trim();
-        if !res.is_empty() {
-            return res;
+    let markers = [
+        "[Demande utilisateur]",
+        "[Instructions du client]",
+        "[Instruction du client]",
+        "[Instructions client]",
+        "[Instruction client]",
+        "[Consigne client]",
+        "[Demande du client]",
+        "[Consigne utilisateur]",
+    ];
+    for marker in &markers {
+        if let Some(pos) = trimmed.rfind(marker) {
+            let after = trimmed[pos + marker.len()..].trim_start();
+            let after = after.trim_start_matches(|c| c == ':' || c == ' ' || c == '\t');
+            let after = after.trim_start_matches(|c| c == '\r' || c == '\n');
+            let end = after.find("\n[").or_else(|| after.find("\r\n[")).unwrap_or(after.len());
+            let res = after[..end].trim();
+            if !res.is_empty() {
+                return res;
+            }
         }
     }
 
@@ -4139,8 +4152,12 @@ impl LocalLlamaEngine {
         event_tx: Option<&Sender<AgentEvent>>,
         tts_tx: Option<&Sender<TtsCommand>>,
     ) -> Result<String, String> {
-        // Contexte modéré à 4096 sur GPU, 2048 sur CPU pour éviter la saturation de VRAM/RAM
-        let default_ctx = if self.gpu_enabled { 4096 } else { 2048 };
+        // Contexte optimisé pour limiter l'empreinte RAM du KV-cache (2048 tokens sur CPU, 3072 sur GPU)
+        let default_ctx = if self.gpu_enabled {
+            3072
+        } else {
+            2048
+        };
         let max_ctx = std::env::var("LLAMA_CTX_SIZE")
             .ok()
             .and_then(|s| s.trim().parse::<u32>().ok())
@@ -4182,11 +4199,13 @@ impl LocalLlamaEngine {
         // Tronquage de sécurité basé sur la capacité maximale étendue
         let max_prompt_tokens = (max_ctx as usize).saturating_sub(max_tokens.max(512));
         if tokens.len() > max_prompt_tokens {
+            let excess = tokens.len() - max_prompt_tokens;
             println!(
-                "[Local Llama] Avertissement: prompt ({} tokens) dépasse la capacité ({}) : tronquage sécurisé.",
-                tokens.len(), max_prompt_tokens
+                "[Local Llama] Avertissement: prompt ({} tokens) dépasse la capacité ({}). Préservation de la fin du prompt.",
+                tokens.len(),
+                max_prompt_tokens
             );
-            tokens.truncate(max_prompt_tokens);
+            tokens.drain(0..excess);
         }
 
         let total_tokens = tokens.len();
@@ -4348,7 +4367,7 @@ impl LocalLlamaEngine {
         let max_ctx = std::env::var("LLAMA_CTX_SIZE")
             .ok()
             .and_then(|s| s.trim().parse::<u32>().ok())
-            .unwrap_or(4096);
+            .unwrap_or(1536);
         let n_batch = 512;
         let threads = if self.gpu_enabled {
             4
@@ -4633,7 +4652,13 @@ pub fn resolve_query_tags(query: &str, screen_hint: Option<&str>, active_tags: O
             if let Some(ref engine) = *lock {
                 let tags = engine.classify_intent(clean, screen_hint, active_tags);
                 if tags.is_empty() {
-                    vec![CommandTag::ClarificationRequired]
+                    vec![
+                        CommandTag::AppManagement,
+                        CommandTag::ClickElementOrButton,
+                        CommandTag::TextInputOrDictation,
+                        CommandTag::WebNavigateOrSearch,
+                        CommandTag::FocusWindow,
+                    ]
                 } else {
                     tags
                 }
@@ -4792,7 +4817,13 @@ pub fn run_local_llama_completion(
         } else {
             let classified = engine.classify_intent(clean_goal, Some(last_user_msg), None);
             if classified.is_empty() {
-                vec![CommandTag::ClarificationRequired]
+                vec![
+                    CommandTag::AppManagement,
+                    CommandTag::ClickElementOrButton,
+                    CommandTag::TextInputOrDictation,
+                    CommandTag::WebNavigateOrSearch,
+                    CommandTag::FocusWindow,
+                ]
             } else {
                 classified
             }
@@ -4824,11 +4855,13 @@ pub fn run_local_llama_completion(
     let start_idx = candidate_messages.len().saturating_sub(max_history_msgs);
     let mut recent_messages: Vec<ChatMessage> = candidate_messages[start_idx..].iter().map(|&m| m.clone()).collect();
 
-    // Budget d'entrée étendu pour le modèle local
+    // Budget d'entrée aligné sur la capacité réelle du contexte pour éviter toute saturation RAM
+    let target_ctx_size = if engine.gpu_enabled { 3072 } else { 2048 };
     let local_budget = std::env::var("LLAMA_CTX_SIZE")
         .ok()
         .and_then(|s| s.trim().parse::<usize>().ok())
-        .unwrap_or(8192).saturating_sub(max_tokens as usize + 256);
+        .unwrap_or(target_ctx_size)
+        .saturating_sub(max_tokens as usize + 128);
     let sys_tokens = estimate_token_count(&effective_system_prompt);
     let mut current_tokens = sys_tokens;
     for m in &recent_messages {
@@ -4847,8 +4880,8 @@ pub fn run_local_llama_completion(
         .rposition(|m| m.role == "user");
 
     let mut formatted_prompt = String::new();
-    let user_token_budget = if is_small { 2500 } else { 6000 };
-    let query_token_budget = if is_small { 2500 } else { 6000 };
+    let user_token_budget = if is_small { 1000 } else { 3500 };
+    let query_token_budget = if is_small { 1000 } else { 3500 };
 
     match preset.family {
         ModelFamily::Llama3 => {
