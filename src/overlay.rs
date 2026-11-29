@@ -2459,15 +2459,32 @@ pub fn render_accessible_icon_button(
 
     let has_focus = response.has_focus();
 
+    if response.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+
     let default_active = egui::Color32::from_rgb(0, 120, 215);
     let chosen_active = active_color.unwrap_or(default_active);
-    let default_hover = egui::Color32::from_gray(65);
+
+    // Couleur de fond au survol par défaut : éclaircie à partir d'active_color si définie,
+    // sinon teinte d'accentuation vive (bleu/cyan Libertide) au lieu d'un gris neutre terne.
+    let default_hover = if let Some(ac) = active_color {
+        egui::Color32::from_rgb(
+            (ac.r() as f32 + (255.0 - ac.r() as f32) * 0.18).round() as u8,
+            (ac.g() as f32 + (255.0 - ac.g() as f32) * 0.18).round() as u8,
+            (ac.b() as f32 + (255.0 - ac.b() as f32) * 0.18).round() as u8,
+        )
+    } else {
+        egui::Color32::from_rgb(0, 145, 235)
+    };
     let chosen_hover = hover_color.unwrap_or(default_hover);
 
     let bg_color = if active {
-        chosen_active
-    } else if has_focus || response.hovered() {
-        chosen_hover
+        if response.hovered() || has_focus {
+            chosen_hover
+        } else {
+            chosen_active
+        }
     } else if response.hovered() {
         chosen_hover
     } else {
@@ -2515,12 +2532,14 @@ pub fn render_accessible_icon_button(
         egui::pos2(rect.center().x, rect.center().y - 6.0)
     };
 
+    let is_highlighted = active || response.hovered() || has_focus;
+
     ui.painter().text(
         icon_pos,
         egui::Align2::CENTER_CENTER,
         icon,
         ACCESSIBILITY_ICON_FONT,
-        if active { egui::Color32::WHITE } else { egui::Color32::from_gray(235) },
+        if is_highlighted { egui::Color32::WHITE } else { egui::Color32::from_gray(235) },
     );
 
     if !sub_label.is_empty() {
@@ -2529,7 +2548,7 @@ pub fn render_accessible_icon_button(
             egui::Align2::CENTER_CENTER,
             sub_label,
             ACCESSIBILITY_SUB_FONT,
-            if active { egui::Color32::from_rgb(240, 240, 255) } else { egui::Color32::from_gray(180) },
+            if is_highlighted { egui::Color32::from_rgb(240, 240, 255) } else { egui::Color32::from_gray(180) },
         );
     }
 

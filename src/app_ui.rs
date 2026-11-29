@@ -2641,10 +2641,10 @@ impl OverlayApp {
                                 // 2. Micro
                                 let mic_id = ui.make_persistent_id("dwell_btn_mic");
                                 let mic_prog = self.dwell_state.get_progress(mic_id);
-                                let (mic_icon, mic_sub, mic_color) = if self.is_recording {
-                                    ("🔴", t!("ui.btn_mic_stop").to_string(), Some(egui::Color32::from_rgb(235, 60, 60)))
+                                let (mic_icon, mic_sub, mic_color, mic_hover) = if self.is_recording {
+                                    ("🔴", t!("ui.btn_mic_stop").to_string(), Some(egui::Color32::from_rgb(235, 60, 60)), Some(egui::Color32::from_rgb(255, 85, 85)))
                                 } else {
-                                    ("🎙", t!("ui.btn_mic").to_string(), None)
+                                    ("🎙", t!("ui.btn_mic").to_string(), Some(egui::Color32::from_rgb(215, 55, 55)), Some(egui::Color32::from_rgb(240, 75, 75)))
                                 };
                                 let mic_raw_tip = t!("ui.btn_mic_tooltip").to_string();
                                 let mic_tooltip = if mic_raw_tip.contains("[R]") || mic_raw_tip.contains("(R)") {
@@ -2660,7 +2660,7 @@ impl OverlayApp {
                                     self.is_recording,
                                     mic_prog,
                                     mic_color,
-                                    None,
+                                    mic_hover,
                                 );
                                 let (mic_dwell, _) = self.dwell_state.update(mic_id, mic_resp.hovered());
                                 let is_mic_key = mic_resp.has_focus() && ui.input(|i| {
@@ -2942,7 +2942,7 @@ impl OverlayApp {
                                         self.switch_access_mode,
                                         switch_prog,
                                         Some(egui::Color32::from_rgb(235, 115, 0)),
-                                        None,
+                                        Some(egui::Color32::from_rgb(255, 140, 20)),
                                     );
                                     let (switch_dwell, _) = self.dwell_state.update(switch_id, switch_resp.hovered());
                                     let is_switch_key = switch_resp.has_focus() && ui.input(|i| {
@@ -2960,6 +2960,11 @@ impl OverlayApp {
                                 // 7. Réglages
                                 let settings_id = ui.make_persistent_id("dwell_btn_settings");
                                 let settings_prog = self.dwell_state.get_progress(settings_id);
+                                let settings_hover = egui::Color32::from_rgb(
+                                    (theme.accent.r() as f32 + (255.0 - theme.accent.r() as f32) * 0.20).round() as u8,
+                                    (theme.accent.g() as f32 + (255.0 - theme.accent.g() as f32) * 0.20).round() as u8,
+                                    (theme.accent.b() as f32 + (255.0 - theme.accent.b() as f32) * 0.20).round() as u8,
+                                );
                                 let settings_resp = render_accessible_icon_button(
                                     ui,
                                     "⚙",
@@ -2968,7 +2973,7 @@ impl OverlayApp {
                                     self.show_api_key_modal,
                                     settings_prog,
                                     Some(theme.accent),
-                                    None,
+                                    Some(settings_hover),
                                 );
                                 let (settings_dwell, _) = self.dwell_state.update(settings_id, settings_resp.hovered());
                                 let is_settings_key = settings_resp.has_focus() && ui.input(|i| {
@@ -3001,8 +3006,8 @@ impl OverlayApp {
                                     &clear_tooltip,
                                     false,
                                     clear_prog,
-                                    None,
-                                    None,
+                                    Some(egui::Color32::from_rgb(195, 50, 50)),
+                                    Some(egui::Color32::from_rgb(225, 70, 70)),
                                 );
                                 let (clear_dwell, _) = self.dwell_state.update(clear_id, clear_resp.hovered());
                                 let is_clear_key = clear_resp.has_focus() && ui.input(|i| {
