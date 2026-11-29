@@ -3,7 +3,36 @@
 All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
-## [0.9.0] - 2026-12-02
+## [0.9.1] - 2026-11-29
+
+### 🔐 Native OS Keyring & Encrypted Secrets Management (`fs_util.rs`, `app_settings.rs`, `overlay.rs`, `home_automation.rs`, `local_llm.rs`, `ocr.rs`)
+- **OS Credential Vault Delegation (`store_in_keyring`, `read_from_keyring`, `get_secret`, `set_secret`)**:
+  - Replaced plain-text secret storage in `.env` with native OS encrypted keyrings using the `keyring` crate across Windows (Windows Credential Manager), macOS (Keychain), and Linux (Secret Service / KWallet via D-Bus).
+  - **Automatic Migration & Plain-Text Scrubbing**: Secrets existing in `.env` (API keys for DeepSeek, OpenAI, Anthropic, Mistral, GLM, Groq, Qwen2-VL, Hugging Face, and Home Assistant Long-Lived Access Tokens) are automatically migrated to the encrypted OS keyring on first access, and their plain-text counterparts are securely scrubbed from `.env`.
+  - **Resilient Fallback**: Memory-mapped environment lookup (`std::env::var`) and graceful degradation in headless or containerized environments lacking D-Bus Secret Service.
+
+### 🧠⚡ IIR Bandpass & Dual-Notch Filtering for BCI / EMG / EEG (`keyboard_hook.rs`)
+- **Biomechanical Signal Conditioning (`EmgBandpassNotchFilter`, `BiquadSection`)**:
+  - Implemented cascaded 2nd-order Direct Form II Transposed IIR biquad filtering for Lab Streaming Layer (LSL) packets and raw EMG muscle contraction streams.
+  - **Butterworth Bandpass (20–450 Hz)**: Isolates voluntary muscle activity while rejecting DC baseline drift and low-frequency motion artifacts.
+  - **Dual Notch Filters (50 Hz & 60 Hz, Q = 15.0)**: Attenuates European (50 Hz) and North American (60 Hz) electrical mains hum and wiring interference, preventing false triggers in high-sensitivity assistive switch setups.
+
+### 🔋 Adaptive Refresh Rate & Energy Saver (`main.rs`)
+- **Intelligent Repaint Throttling (`OverlayApp::ui`)**:
+- Dynamically switches between high-responsiveness 60 FPS (16 ms) during animations (avatar pulsing, equalizer, window drag, eye calibration, switch auto-scanning, active media recording/playback) and an energy-saving ~4 FPS (250 ms) during idle state (`AgentStatus::Idle`).
+  - Drastically lowers CPU and GPU power consumption on battery-powered laptops, tablets, and motorized wheelchair mounts.
+
+### 🏠🔒 Secure Home Assistant WebSocket TLS (`wss://`) & Event Bus (`home_automation.rs`)
+- **Encrypted WebSocket Protocol Support (`WsStream`, `parse_ha_connection_info`)**:
+  - Added transparent TLS encryption support (`native-tls`) for secure remote connections (`wss://` and `https://`), enabling secure communication with off-site or Cloudflare-tunneled Home Assistant instances.
+  - **Real-Time Event Subscription (`subscribe_events`, `run_event_listener_loop`)**: Background listener thread monitoring Home Assistant `state_changed` event buses with automatic reconnection, enabling Libertide to react proactively to critical health and safety alerts (fall detection, smoke/fire alarms, CO alerts, doorbells, caregiver call buttons).
+
+### 🛠️ Local LLM Pipeline Fixes & GGUF Inference Hardening (`local_llm.rs`, `agent_backend.rs`)
+- **Inference Stability & Prompt Context Budgeting**:
+  - Hardened local LLM text generation against token overflow and invalid unicode slice boundaries.
+  - Improved JSON sanitization and fallback parsing for quantized models, ensuring uninterrupted multi-turn tool planning and execution.
+
+## [0.9.0] - 2026-11-29
 
 ### 🔊 Dynamic Audio Ducking & Smooth Fading (`ui.rs`, `audio_player.rs`, `action_history.rs`)
 - **Gradual Media Fading instead of Hard Muting (`duck_other_audio_sessions`, `unduck_other_audio_sessions`)**:
