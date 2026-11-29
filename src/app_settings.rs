@@ -1265,6 +1265,29 @@ impl OverlayApp {
                                 );
                                 ui.add_space(6.0);
 
+                                // Détection automatique Plug and Play
+                                ui.horizontal(|ui| {
+                                    let pnp_btn = ui.button(
+                                        egui::RichText::new("⚡ Détection automatique PnP du système")
+                                            .size(11.5)
+                                            .color(theme.accent)
+                                            .strong(),
+                                    ).on_hover_text("Analyse le système et configure automatiquement les profils selon vos options d'accessibilité OS et périphériques connectés");
+                                    let pnp_id = ui.make_persistent_id("dwell_detect_pnp_accessibility");
+                                    if make_widget_accessible_and_activated(ui, &pnp_btn, theme.accent)
+                                        || apply_dwell_to_response(ui, &mut self.dwell_state, pnp_id, &pnp_btn)
+                                    {
+                                        let report = crate::devices::detect_system_accessibility_pnp();
+                                        self.active_disability_presets.clear();
+                                        for p in &report.recommended_presets {
+                                            self.active_disability_presets.insert(*p);
+                                        }
+                                        self.apply_active_disability_presets(ctx);
+                                        play_earcon(Earcon::Success);
+                                    }
+                                });
+                                ui.add_space(4.0);
+
                                 egui::Frame::new()
                                     .fill(theme.control_bg)
                                     .stroke(egui::Stroke::new(1.0, theme.border_subtle))

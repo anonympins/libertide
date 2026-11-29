@@ -4,6 +4,16 @@ use windows::core::Interface;
 #[cfg(windows)]
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, POINT, RECT};
 use std::time::Duration;
+#[cfg(windows)]
+use windows::Graphics::Imaging::{BitmapAlphaMode, BitmapPixelFormat, SoftwareBitmap};
+#[cfg(windows)]
+use windows::Media::Ocr::OcrEngine;
+#[cfg(windows)]
+use windows::Storage::Streams::DataWriter;
+#[cfg(windows)]
+use windows::Globalization::Language;
+#[cfg(windows)]
+use windows::core::HSTRING;
 
 #[cfg(windows)]
 use windows::Win32::Graphics::Gdi::{
@@ -678,77 +688,192 @@ pub fn recognize_texts_ocrs(
 }
 
 #[cfg(windows)]
+thread_local! {
+    static THREAD_OCR_ENGINE: std::cell::RefCell<Option<OcrEngine>> = const { std::cell::RefCell::new(None) };
+}
+
+#[cfg(windows)]
+fn get_thread_ocr_engine() -> Option<OcrEngine> {
+    THREAD_OCR_ENGINE.with(|cell| {
+        let mut borrow = cell.borrow_mut();
+        if let Some(ref engine) = *borrow {
+            return Some(engine.clone());
+        }
+        let engine = OcrEngine::TryCreateFromUserProfileLanguages()
+            .ok()
+            .or_else(|| {
+                let lang_tag = match rust_i18n::locale().split(['-', '_']).next().unwrap_or("fr") {
+                    "fr" => "fr-FR",
+                    "en" => "en-US",
+                    "de" => "de-DE",
+                    "es" => "es-ES",
+                    "it" => "it-IT",
+                    "zh" => "zh-CN",
+                    "ja" => "ja-JP",
+                    "ru" => "ru-RU",
+                    _ => "fr-FR",
+                };
+                Language::CreateLanguage(&HSTRING::from(lang_tag))
+                    .ok()
+                    .and_then(|lang| OcrEngine::TryCreateFromLanguage(&lang).ok())
+            })
+            .or_else(|| {
+                Language::CreateLanguage(&HSTRING::from("en-US"))
+                    .ok()
+                    .and_then(|lang| OcrEngine::TryCreateFromLanguage(&lang).ok())
+            })
+            .or_else(|| {
+                Language::CreateLanguage(&HSTRING::from("fr-FR"))
+                    .ok()
+                    .and_then(|lang| OcrEngine::TryCreateFromLanguage(&lang).ok())
+            });
+
+        if let Some(ref eng) = engine {
+            *borrow = Some(eng.clone());
+        }
+        engine
+    })
+}
+
+/// Reconnaissance de texte native Windows via Windows.Media.Ocr (WinRT direct en mémoire RAM, < 25 ms)
+#[cfg(windows)]
+pub fn recognize_texts_winrt(
+    pixels: &[u8],
+    w: u32,
+    h: u32,
+    window_rect: [i32; 4],
+) -> Vec<(String, [i32; 4])> {
+    if pixels.is_empty() || w < 8 || h < 8 {
+        return Vec::new();
+    }
+
+    let expected_len = (w as usize) * (h as usize) * 4;
+    if pixels.len() < expected_len {
+        return Vec::new();
+    }
+    let slice = &pixels[..expected_len];
+
+    unsafe {
+        let _ = CoInitializeEx(
+            None,
+            COINIT_MULTITHREADED,
+        );
+    }
+
+    let Ok(writer) = DataWriter::new() else {
+        return Vec::new();
+    };
+    if writer.WriteBytes(slice).is_err() {
+        return Vec::new();
+    }
+    let Ok(buffer) = writer.DetachBuffer() else {
+        return Vec::new();
+    };
+
+    let Ok(software_bitmap) = SoftwareBitmap::CreateCopyWithAlphaFromBuffer(
+        &buffer,
+        BitmapPixelFormat::Bgra8,
+        w as i32,
+        h as i32,
+        BitmapAlphaMode::Ignore,
+    ) else {
+        return Vec::new();
+    };
+
+    let Some(engine) = get_thread_ocr_engine() else {
+        return Vec::new();
+    };
+
+    let Ok(operation) = engine.RecognizeAsync(&software_bitmap) else {
+        return Vec::new();
+    };
+    let Ok(ocr_result) = operation.get() else {
+        return Vec::new();
+    };
+
+    let scale_x = if w > 0 { (window_rect[2] - window_rect[0]).max(1) as f32 / w as f32 } else { 1.0 };
+    let scale_y = if h > 0 { (window_rect[3] - window_rect[1]).max(1) as f32 / h as f32 } else { 1.0 };
+
+    let mut results = Vec::new();
+
+    if let Ok(lines) = ocr_result.Lines() {
+        for line in lines {
+            let line_text = line.Text().map(|s| s.to_string()).unwrap_or_default();
+            let trimmed = line_text.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+
+            let mut min_x = f32::MAX;
+            let mut min_y = f32::MAX;
+            let mut max_x = f32::MIN;
+            let mut max_y = f32::MIN;
+
+            if let Ok(words) = line.Words() {
+                for word in words {
+                    if let Ok(rect) = word.BoundingRect() {
+                        min_x = min_x.min(rect.X);
+                        min_y = min_y.min(rect.Y);
+                        max_x = max_x.max(rect.X + rect.Width);
+                        max_y = max_y.max(rect.Y + rect.Height);
+                    }
+                }
+            }
+
+            if min_x < max_x && min_y < max_y {
+                let bx0 = window_rect[0] + (min_x * scale_x).round() as i32;
+                let by0 = window_rect[1] + (min_y * scale_y).round() as i32;
+                let bx1 = window_rect[0] + (max_x * scale_x).round() as i32;
+                let by1 = window_rect[1] + (max_y * scale_y).round() as i32;
+                results.push((trimmed.to_string(), [bx0, by0, bx1, by1]));
+            }
+        }
+    }
+
+    results
+}
+
+#[cfg(windows)]
 fn extract_text_windows_media_ocr(pixels: &[u8], w: u32, h: u32) -> Option<String> {
     if pixels.is_empty() || w < 8 || h < 8 {
         return None;
     }
 
-    let bmp_bytes = rgba_to_bmp(pixels, w, h);
-    if bmp_bytes.is_empty() {
+    let expected_len = (w as usize) * (h as usize) * 4;
+    if pixels.len() < expected_len {
         return None;
     }
+    let slice = &pixels[..expected_len];
 
-    let temp_dir = std::env::temp_dir();
-    let file_id = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let temp_bmp = temp_dir.join(format!("libertide_ocr_{}_{}.bmp", std::process::id(), file_id));
-
-    if std::fs::write(&temp_bmp, &bmp_bytes).is_err() {
-        return None;
+    unsafe {
+        let _ = windows::Win32::System::Com::CoInitializeEx(
+            None,
+            windows::Win32::System::Com::COINIT_MULTITHREADED,
+        );
     }
 
-    let path_str = temp_bmp.to_string_lossy().replace('\'', "''");
-    let script = format!(
-        r#"[Windows.Media.Ocr.OcrEngine, Windows.Foundation.Metadata, ContentType = WindowsRuntime] | Out-Null
-[Windows.Graphics.Imaging.BitmapDecoder, Windows.Foundation.Metadata, ContentType = WindowsRuntime] | Out-Null
-[Windows.Storage.StorageFile, Windows.Foundation.Metadata, ContentType = WindowsRuntime] | Out-Null
-Add-Type -AssemblyName System.Runtime.WindowsRuntime
-$asTaskGeneric = ([System.WindowsRuntimeSystemExtensions].GetMethods() | Where-Object {{ $_.Name -eq 'AsTask' -and $_.GetParameters().Count -eq 1 -and $_.GetParameters()[0].ParameterType.Name -eq 'IAsyncOperation`1' }})[0]
-function Await($WinRtTask, $ResultType) {{
-    $asTask = $asTaskGeneric.MakeGenericMethod($ResultType)
-    $netTask = $asTask.Invoke($null, @($WinRtTask))
-    $netTask.Wait(4000) | Out-Null
-    $netTask.Result
-}}
-try {{
-    $file = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync('{}')) ([Windows.Storage.StorageFile])
-    $stream = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
-    $decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
-    $bitmap = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
-    $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromUserProfileLanguages()
-    if (-not $engine) {{ $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage([Windows.Globalization.Language]::new('en-US')) }}
-    $ocrResult = Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
-    [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
-    $ocrResult.Text
-}} catch {{}}
-"#,
-        path_str
-    );
+    let writer = DataWriter::new().ok()?;
+    writer.WriteBytes(slice).ok()?;
+    let buffer = writer.DetachBuffer().ok()?;
 
-    let mut cmd = std::process::Command::new("powershell.exe");
-    cmd.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", &script]);
+    let software_bitmap = SoftwareBitmap::CreateCopyWithAlphaFromBuffer(
+        &buffer,
+        BitmapPixelFormat::Bgra8,
+        w as i32,
+        h as i32,
+        BitmapAlphaMode::Ignore,
+    ).ok()?;
 
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        const CREATE_NO_WINDOW: u32 = 0x08000000;
-        cmd.creation_flags(CREATE_NO_WINDOW);
+    let engine = get_thread_ocr_engine()?;
+    let operation = engine.RecognizeAsync(&software_bitmap).ok()?;
+    let ocr_result = operation.get().ok()?;
+    let text = ocr_result.Text().ok()?.to_string();
+    let trimmed = text.trim();
+    if !trimmed.is_empty() {
+        Some(trimmed.to_string())
+    } else {
+        None
     }
-
-    let output = cmd.output().ok();
-    let _ = std::fs::remove_file(&temp_bmp);
-
-    if let Some(out) = output {
-        if out.status.success() {
-            let text = String::from_utf8_lossy(&out.stdout).trim().to_string();
-            if !text.is_empty() {
-                return Some(text);
-            }
-        }
-    }
-    None
 }
 
 /// Extrait le texte d'un tampon RGBA en mémoire via les moteurs OCR natifs
@@ -1060,7 +1185,7 @@ pub fn capture_window_rgba(_hwnd: HWND, _rect: [i32; 4]) -> Option<(Vec<u8>, u32
 fn resolve_visual_zone_content(
     uia: Option<&IUIAutomation>,
     hwnd: HWND,
-    _rect: [i32; 4],
+    rect: [i32; 4],
     click_x: i32,
     click_y: i32,
 ) -> Option<String> {
@@ -1100,6 +1225,15 @@ fn resolve_visual_zone_content(
             if len > 0 {
                 let s = String::from_utf16_lossy(&buf[..len as usize]);
                 let trimmed = s.trim();
+                if !trimmed.is_empty() {
+                    return Some(trimmed.to_string());
+                }
+            }
+        }
+
+        if let Some((pixels, w, h)) = capture_window_rgba(hwnd, rect) {
+            if let Some(text) = extract_text_windows_media_ocr(&pixels, w, h) {
+                let trimmed = text.trim();
                 if !trimmed.is_empty() {
                     return Some(trimmed.to_string());
                 }
@@ -1914,6 +2048,60 @@ pub fn enrich_targets_with_ocr(
                             rect: cand_rect,
                             name: text,
                             role: "texte (ocrs)".to_string(),
+                            shortcut: "Entrée".to_string(),
+                            value: visual_zone_color(next_index).to_string(),
+                            window_id: Some(hwnd.0 as isize),
+                        });
+                    }
+                }
+                return;
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    {
+        if let Some((pixels, w, h)) = capture_window_rgba(hwnd, window_rect) {
+            let winrt_items = recognize_texts_winrt(&pixels, w, h, window_rect);
+            if !winrt_items.is_empty() {
+                for (text, cand_rect) in winrt_items {
+                    let overlaps = existing_targets.iter().any(|t| {
+                        let is_container = t.role == "fenêtre"
+                            || t.role == "window"
+                            || t.role == "pane"
+                            || t.role == "group"
+                            || t.role == "groupe"
+                            || t.role == "client"
+                            || t.role == "panneau";
+                        if is_container {
+                            return false;
+                        }
+                        if t.name.trim().is_empty() {
+                            return false;
+                        }
+                        let inter_x0 = cand_rect[0].max(t.rect[0]);
+                        let inter_y0 = cand_rect[1].max(t.rect[1]);
+                        let inter_x1 = cand_rect[2].min(t.rect[2]);
+                        let inter_y1 = cand_rect[3].min(t.rect[3]);
+                        if inter_x1 > inter_x0 && inter_y1 > inter_y0 {
+                            let inter_area = ((inter_x1 - inter_x0) * (inter_y1 - inter_y0)) as f64;
+                            let cand_area = ((cand_rect[2] - cand_rect[0]).max(1) * (cand_rect[3] - cand_rect[1]).max(1)) as f64;
+                            inter_area / cand_area > 0.50
+                        } else {
+                            false
+                        }
+                    });
+                    if !overlaps {
+                        let click_x = (cand_rect[0] + cand_rect[2]) / 2;
+                        let click_y = (cand_rect[1] + cand_rect[3]) / 2;
+                        let next_index = existing_targets.len() + 1;
+                        existing_targets.push(NumberedElementTarget {
+                            index: next_index,
+                            click_x,
+                            click_y,
+                            rect: cand_rect,
+                            name: text,
+                            role: "texte (Windows OCR)".to_string(),
                             shortcut: "Entrée".to_string(),
                             value: visual_zone_color(next_index).to_string(),
                             window_id: Some(hwnd.0 as isize),

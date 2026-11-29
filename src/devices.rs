@@ -1,10 +1,173 @@
 use cpal::traits::HostTrait;
+use crate::types::DisabilityPreset;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PointingDevice {
     pub name: String,
     pub kind: String,
     pub details: String,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct SystemAccessibilityPnpReport {
+    pub screen_reader_active: bool,
+    pub high_contrast_active: bool,
+    pub filter_keys_active: bool,
+    pub sticky_keys_active: bool,
+    pub has_trackball: bool,
+    pub is_touch_only: bool,
+    pub detected_features_desc: Vec<String>,
+    pub recommended_presets: Vec<DisabilityPreset>,
+}
+
+/// Analyse le système d'exploitation et le matériel pour détecter automatiquement les besoins d'accessibilité (Plug and Play)
+pub fn detect_system_accessibility_pnp() -> SystemAccessibilityPnpReport {
+    let mut report = SystemAccessibilityPnpReport::default();
+
+    #[cfg(windows)]
+    unsafe {
+        use windows::Win32::Foundation::BOOL;
+        use windows::Win32::UI::WindowsAndMessaging::{
+            SystemParametersInfoW, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS,
+            SPI_GETFILTERKEYS, SPI_GETHIGHCONTRAST, SPI_GETSCREENREADER,
+        };
+
+        // 1. Détection du lecteur d'écran (Narrateur, NVDA, JAWS, etc.)
+        let mut screen_reader_on = BOOL(0);
+        if SystemParametersInfoW(
+            SPI_GETSCREENREADER,
+            0,
+            Some(&mut screen_reader_on as *mut _ as *mut std::ffi::c_void),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        ).is_ok() && screen_reader_on.as_bool() {
+            report.screen_reader_active = true;
+            report.detected_features_desc.push("Lecteur d'écran système (Narrateur/NVDA)".to_string());
+        }
+
+        // 2. Détection du contraste élevé Windows (High Contrast)
+        #[repr(C)]
+        struct HIGHCONTRASTW {
+            cb_size: u32,
+            dw_flags: u32,
+            lpsz_default_scheme: *mut u16,
+        }
+        let mut hc = HIGHCONTRASTW {
+            cb_size: std::mem::size_of::<HIGHCONTRASTW>() as u32,
+            dw_flags: 0,
+            lpsz_default_scheme: std::ptr::null_mut(),
+        };
+        if SystemParametersInfoW(
+            SPI_GETHIGHCONTRAST,
+            hc.cb_size,
+            Some(&mut hc as *mut _ as *mut std::ffi::c_void),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        ).is_ok() && (hc.dw_flags & 0x00000001 /* HCF_HIGHCONTRASTON */) != 0 {
+            report.high_contrast_active = true;
+            report.detected_features_desc.push("Mode Contraste Élevé Windows".to_string());
+        }
+
+        // 3. Détection des touches filtres / anti-rebond (FilterKeys)
+        #[repr(C)]
+        struct FILTERKEYSW {
+            cb_size: u32,
+            dw_flags: u32,
+            i_wait_ms: u32,
+            i_delay_ms: u32,
+            i_repeat_ms: u32,
+            i_bounce_ms: u32,
+        }
+        let mut fk = FILTERKEYSW {
+            cb_size: std::mem::size_of::<FILTERKEYSW>() as u32,
+            dw_flags: 0,
+            i_wait_ms: 0,
+            i_delay_ms: 0,
+            i_repeat_ms: 0,
+            i_bounce_ms: 0,
+        };
+        if SystemParametersInfoW(
+            SPI_GETFILTERKEYS,
+            fk.cb_size,
+            Some(&mut fk as *mut _ as *mut std::ffi::c_void),
+            SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS(0),
+        ).is_ok() && (fk.dw_flags & 0x00000001 /* FKF_FILTERKEYSON */) != 0 {
+            report.filter_keys_active = true;
+            report.detected_features_desc.push("Touches filtres / anti-rebond Windows (FilterKeys)".to_string());
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        // Détection de VoiceOver sur macOS
+        if let Ok(out) = std::process::Command::new("defaults")
+            .args(["read", "com.apple.universalaccess", "voiceOverOnOffKey"])
+            .output()
+        {
+            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if s == "1" || s.eq_ignore_ascii_case("true") {
+                report.screen_reader_active = true;
+                report.detected_features_desc.push("Lecteur d'écran Apple VoiceOver".to_string());
+            }
+        }
+        // Détection du contraste renforcé macOS
+        if let Ok(out) = std::process::Command::new("defaults")
+            .args(["read", "com.apple.universalaccess", "increaseContrast"])
+            .output()
+        {
+            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if s == "1" || s.eq_ignore_ascii_case("true") {
+                report.high_contrast_active = true;
+                report.detected_features_desc.push("Contraste renforcé macOS".to_string());
+            }
+        }
+    }
+
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        // Détection d'Orca / Lecteur d'écran sous Linux
+        if let Ok(out) = std::process::Command::new("gsettings")
+            .args(["get", "org.gnome.desktop.a11y.applications", "screen-reader-enabled"])
+            .output()
+        {
+            let s = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if s.eq_ignore_ascii_case("true") {
+                report.screen_reader_active = true;
+                report.detected_features_desc.push("Lecteur d'écran Orca / GNOME".to_string());
+            }
+        }
+        // Détection du thème HighContrast sous Linux
+        if let Ok(out) = std::process::Command::new("gsettings")
+            .args(["get", "org.gnome.desktop.interface", "gtk-theme"])
+            .output()
+        {
+            let s = String::from_utf8_lossy(&out.stdout).to_lowercase();
+            if s.contains("highcontrast") || s.contains("high-contrast") {
+                report.high_contrast_active = true;
+                report.detected_features_desc.push("Thème Contraste Élevé Linux".to_string());
+            }
+        }
+    }
+
+    // 4. Détection matérielle des dispositifs de pointage (Trackball / Écran tactile seul)
+    let devices = list_pointing_devices();
+    report.has_trackball = devices.iter().any(|d| d.kind.contains("Trackball") || d.name.to_lowercase().contains("trackball"));
+    report.is_touch_only = devices.iter().all(|d| d.kind.contains("Tactile") || d.kind.contains("Stylet"));
+
+    if report.has_trackball {
+        report.detected_features_desc.push("Trackball ergonomique".to_string());
+    }
+
+    // Synthèse des profils recommandés
+    if report.screen_reader_active || report.high_contrast_active {
+        report.recommended_presets.push(DisabilityPreset::Visual);
+    }
+    if report.filter_keys_active || report.has_trackball {
+        report.recommended_presets.push(DisabilityPreset::Tremor);
+    }
+    if report.is_touch_only && !report.screen_reader_active {
+        report.recommended_presets.push(DisabilityPreset::MotorSwitch);
+    }
+
+    report
 }
 
 /// Liste l'ensemble des microphones d'entrée audio détectés par le système

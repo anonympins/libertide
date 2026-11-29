@@ -238,7 +238,7 @@ impl OverlayApp {
         cc.egui_ctx.set_zoom_factor(initial_zoom);
 
         let llm_config = resolve_llm_config();
-        let theme = AppTheme::resolve_theme();
+        let mut theme = AppTheme::resolve_theme();
         let is_local_ep = llm_config.provider.is_local_or_custom_endpoint(&llm_config.endpoint);
         let has_no_key = llm_config.provider != LlmProvider::Local && llm_config.api_key.is_empty() && !is_local_ep;
         let hover_asked = is_hover_nav_asked();
@@ -259,7 +259,43 @@ impl OverlayApp {
         };
         rust_i18n::set_locale(&active_locale);
 
-        let (initial_subtitle, initial_suggestions) = if !hover_asked {
+        let has_explicit_presets = std::env::var("DISABILITY_PRESETS").is_ok()
+            || read_env_var_from_file(".env", "DISABILITY_PRESETS").is_some()
+            || std::env::var("DISABILITY_PRESET").is_ok()
+            || read_env_var_from_file(".env", "DISABILITY_PRESET").is_some();
+
+        let is_first_run = !has_explicit_presets && !hover_asked;
+        let pnp_report = crate::devices::detect_system_accessibility_pnp();
+
+        if is_first_run && pnp_report.high_contrast_active {
+            theme = AppTheme::HighContrastYellow;
+            let _ = write_env_var_to_file(".env", "THEME", theme.key());
+            std::env::set_var("THEME", theme.key());
+        }
+
+        let (initial_subtitle, initial_suggestions) = if is_first_run && !pnp_report.detected_features_desc.is_empty() {
+            mark_hover_nav_asked();
+            let features_str = pnp_report.detected_features_desc.join(", ");
+            let welcome_msg = format!(
+                "👋 Bienvenue sur Libertide ! Prise en charge automatique activée : {}.",
+                features_str
+            );
+            (
+                welcome_msg,
+                vec![
+                    QuickSuggestionItem::Text(if active_locale == "fr" {
+                        "Comment ça marche ?".to_string()
+                    } else {
+                        "How does it work?".to_string()
+                    }),
+                    QuickSuggestionItem::Text(if active_locale == "fr" {
+                        "Lancer la recherche web".to_string()
+                    } else {
+                        "Search web".to_string()
+                    }),
+                ],
+            )
+        } else if !hover_asked {
             let question = t!("speech.ask_hover_nav").to_string();
             let btn_hover = t!("speech.hover_mode_btn").to_string();
             let btn_no = t!("speech.no_thanks_btn").to_string();
@@ -326,17 +362,31 @@ impl OverlayApp {
         let hass_token_input = crate::home_automation::get_home_assistant_token();
         let knx_gateway_input = crate::home_automation::get_knx_gateway_ip();
 
-        let active_disability_presets: std::collections::BTreeSet<DisabilityPreset> = std::env::var("DISABILITY_PRESETS")
-            .ok()
-            .or_else(|| read_env_var_from_file(".env", "DISABILITY_PRESETS"))
-            .or_else(|| std::env::var("DISABILITY_PRESET").ok())
-            .or_else(|| read_env_var_from_file(".env", "DISABILITY_PRESET"))
-            .map(|s| {
-                s.split([',', ';', ' '])
-                    .filter_map(DisabilityPreset::from_key)
-                    .collect()
-            })
-            .unwrap_or_default();
+        let active_disability_presets: std::collections::BTreeSet<DisabilityPreset> = if !has_explicit_presets {
+            let mut presets = std::collections::BTreeSet::new();
+            for p in &pnp_report.recommended_presets {
+                presets.insert(*p);
+            }
+            if !presets.is_empty() {
+                let keys_str = presets.iter().map(|p| p.key()).collect::<Vec<_>>().join(",");
+                let _ = write_env_var_to_file(".env", "DISABILITY_PRESETS", &keys_str);
+                std::env::set_var("DISABILITY_PRESETS", &keys_str);
+                println!("[Plug and Play] Profils d'accessibilité système détectés et activés : {:?}", keys_str);
+            }
+            presets
+        } else {
+            std::env::var("DISABILITY_PRESETS")
+                .ok()
+                .or_else(|| read_env_var_from_file(".env", "DISABILITY_PRESETS"))
+                .or_else(|| std::env::var("DISABILITY_PRESET").ok())
+                .or_else(|| read_env_var_from_file(".env", "DISABILITY_PRESET"))
+                .map(|s| {
+                    s.split([',', ';', ' '])
+                        .filter_map(DisabilityPreset::from_key)
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
 
         let switch_auto_scroll = std::env::var("SWITCH_AUTO_SCROLL")
             .ok()
