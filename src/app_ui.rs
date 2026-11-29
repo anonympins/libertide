@@ -129,6 +129,7 @@ impl OverlayApp {
     /// Dépouillement des événements asynchrones de l'agent
     pub fn process_agent_events(&mut self, ctx: &egui::Context) {
         while let Ok(event) = self.event_receiver.try_recv() {
+            ctx.request_repaint();
             match event {
                 AgentEvent::DownloadProgress { label, percent, downloaded_mb, total_mb, speed_mb_s } => {
                     if percent >= 100.0 {

@@ -1,6 +1,6 @@
 [package]
 name = "libertide"
-version = "0.9.0"
+version = "0.9.1"
 edition = "2021"
 
 [features]
@@ -23,6 +23,8 @@ rust-i18n = "4.2.4"
 llama-cpp-2 = { version = "0.1" }
 sherpa-rs = { version = "0.6.8", optional = true, features = ["tts"] }
 rdev = "0.5.3"
+keyring = "4.2.0"
+
 nokhwa = { version = "0.10.11", features = ["input-msmf", "nokhwa-bindings-macos", "nokhwa-bindings-linux", "nokhwa-bindings-windows"]}
 ort = "2.0.0-rc.9"
 
@@ -56,8 +58,10 @@ windows = { version = "0.58.0", features = [
 opt-level = 3
 
 [profile.dev]
-# Réduit la taille gigantesque du fichier .pdb généré par MSVC link.exe
-debug = 1
+# opt-level = 1 rend l'application fluide (egui, audio, LLM) sans détruire les variables locales
+opt-level = 1
+# debug = 2 est obligatoire pour inspecter les variables dans le débogueur
+debug = 2
 
 [profile.release]
 opt-level = 3

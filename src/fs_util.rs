@@ -7,6 +7,112 @@ use std::os::windows::process::CommandExt;
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
+pub const KEYRING_SERVICE_NAME: &str = "libertide";
+
+/// Stocke un secret ou une clé API dans le trousseau natif de l'OS (Credential Manager / Keychain / Secret Service).
+pub fn store_in_keyring(key: &str, secret: &str) -> Result<(), String> {
+    let entry = keyring::Entry::new(KEYRING_SERVICE_NAME, key)
+        .map_err(|e| format!("Erreur création entrée keyring: {e}"))?;
+    entry.set_password(secret)
+        .map_err(|e| format!("Erreur écriture keyring: {e}"))
+}
+
+/// Lit un secret depuis le trousseau natif de l'OS.
+pub fn read_from_keyring(key: &str) -> Option<String> {
+    let entry = keyring::Entry::new(KEYRING_SERVICE_NAME, key).ok()?;
+    let password = entry.get_password().ok()?;
+    let trimmed = password.trim();
+    if !trimmed.is_empty() {
+        Some(trimmed.to_string())
+    } else {
+        None
+    }
+}
+
+/// Supprime un secret du trousseau natif de l'OS.
+pub fn delete_from_keyring(key: &str) -> Result<(), String> {
+    if let Ok(entry) = keyring::Entry::new(KEYRING_SERVICE_NAME, key) {
+        let _ = entry.delete_credential();
+    }
+    Ok(())
+}
+
+/// Récupère un secret (clé API, token) de manière sécurisée et hiérarchisée :
+/// 1. Trousseau sécurisé natif de l'OS (keyring)
+/// 2. Variable d'environnement en mémoire (std::env::var)
+/// 3. Fichier .env sur disque (avec migration automatique vers le trousseau OS)
+pub fn get_secret(key: &str) -> Option<String> {
+    let clean_key = key.trim();
+    if clean_key.is_empty() {
+        return None;
+    }
+
+    // 1. Consultation prioritaire du trousseau chiffré de l'OS
+    if let Some(secret) = read_from_keyring(clean_key) {
+        return Some(secret);
+    }
+
+    // 2. Repli sur les variables d'environnement de processus
+    if let Ok(val) = std::env::var(clean_key) {
+        let trimmed = val.trim();
+        if !trimmed.is_empty() {
+            let _ = store_in_keyring(clean_key, trimmed);
+            return Some(trimmed.to_string());
+        }
+    }
+
+    // 3. Repli sur le fichier .env sur disque avec migration automatique
+    if let Some(val) = read_env_var_from_file(".env", clean_key) {
+        let trimmed = val.trim();
+        if !trimmed.is_empty() {
+            if store_in_keyring(clean_key, trimmed).is_ok() {
+                let _ = remove_env_var_from_file(".env", clean_key);
+                println!("[Security] Clé '{clean_key}' migrée depuis .env vers le coffre sécurisé de l'OS.");
+            }
+            return Some(trimmed.to_string());
+        }
+    }
+
+    None
+}
+
+/// Enregistre un secret de manière sécurisée :
+/// - Stocke de façon chiffrée dans le coffre natif de l'OS.
+/// - Définit la variable dans l'environnement du processus actif.
+/// - Supprime la valeur en clair du fichier .env pour éviter toute fuite sur le disque.
+/// - Si le trousseau de l'OS est indisponible, repli de secours averti sur .env.
+pub fn set_secret(key: &str, secret: &str) -> Result<(), String> {
+    let clean_key = key.trim();
+    let clean_secret = secret.trim();
+
+    if clean_secret.is_empty() {
+        return delete_secret(clean_key);
+    }
+
+    std::env::set_var(clean_key, clean_secret);
+
+    match store_in_keyring(clean_key, clean_secret) {
+        Ok(()) => {
+            let _ = remove_env_var_from_file(".env", clean_key);
+            println!("[Security] Clé '{clean_key}' enregistrée de manière chiffrée dans le trousseau de l'OS.");
+            Ok(())
+        }
+        Err(e) => {
+            eprintln!("[Security] Trousseau OS indisponible ({e}). Repli de secours sur le fichier .env.");
+            write_env_var_to_file(".env", clean_key, clean_secret).map_err(|err| err.to_string())
+        }
+    }
+}
+
+/// Supprime un secret du trousseau OS, de l'environnement et du fichier .env
+pub fn delete_secret(key: &str) -> Result<(), String> {
+    let clean_key = key.trim();
+    let _ = delete_from_keyring(clean_key);
+    std::env::remove_var(clean_key);
+    let _ = remove_env_var_from_file(".env", clean_key);
+    Ok(())
+}
+
 /// Résout l'emplacement réel du fichier .env sur le disque
 pub fn find_env_file() -> PathBuf {
     let manifest_path = Path::new(env!("CARGO_MANIFEST_DIR")).join(".env");
@@ -726,6 +832,36 @@ pub fn write_env_var_to_file(file_path: &str, key: &str, value: &str) -> std::io
         out.push('\n');
     }
     std::fs::write(&resolved_path, out)
+}
+
+/// Supprime une variable d'un fichier texte (ex: `.env`).
+pub fn remove_env_var_from_file(file_path: &str, key: &str) -> std::io::Result<()> {
+    let resolved_path = if file_path == ".env" { find_env_file() } else { PathBuf::from(file_path) };
+    if !resolved_path.is_file() {
+        return Ok(());
+    }
+    let prefix = format!("{key}=");
+    let content = std::fs::read_to_string(&resolved_path)?;
+    let mut new_lines = Vec::new();
+    let mut changed = false;
+
+    for line in content.lines() {
+        let trimmed = line.trim();
+        if !trimmed.starts_with('#') && (trimmed.starts_with(&prefix) || trimmed == key) {
+            changed = true;
+            continue;
+        }
+        new_lines.push(line.to_string());
+    }
+
+    if changed {
+        let mut out = new_lines.join("\n");
+        if !out.is_empty() && !out.ends_with('\n') {
+            out.push('\n');
+        }
+        std::fs::write(&resolved_path, out)?;
+    }
+    Ok(())
 }
 
 #[cfg(windows)]

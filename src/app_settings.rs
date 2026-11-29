@@ -178,9 +178,7 @@ impl OverlayApp {
     pub fn sync_modal_inputs_for_provider(&mut self, provider: LlmProvider) {
         self.selected_provider_modal = provider;
         let key_name = provider.env_key_name();
-        self.api_key_input = std::env::var(key_name)
-            .or_else(|_| read_env_var_from_file(".env", key_name).ok_or(()))
-            .unwrap_or_default();
+        self.api_key_input = crate::fs_util::get_secret(key_name).unwrap_or_default();
 
         let model_var = provider.env_model_name();
         self.model_input = std::env::var(model_var)
@@ -1240,7 +1238,7 @@ impl OverlayApp {
                                                 std::env::set_var("LOCAL_LLAMA_MODEL", active_filename);
                                                 local_llm::init_local_llm();
                                             });
-                                        } else if let Err(e) = write_env_var_to_file(".env", env_var_target, key) {
+                                        } else if let Err(e) = crate::fs_util::set_secret(env_var_target, key) {
                                             self.api_key_error = Some(t!("ui.api_key_write_err", err = e).to_string());
                                         } else if let Err(e) = write_env_var_to_file(".env", env_model_target, model) {
                                             self.api_key_error = Some(t!("ui.model_write_err", err = e).to_string());
@@ -3209,6 +3207,8 @@ impl OverlayApp {
                                         });
                                         ui.add_space(2.0);
                                         ui.label(egui::RichText::new(t!("keybindings.bci_desc")).size(10.5).color(theme.text_secondary));
+                                        ui.add_space(4.0);
+                                        ui.label(egui::RichText::new("⚡ Filtre IIR actif : Passe-bande Butterworth (20–450 Hz) + Notch 50/60 Hz anti-secteur").size(10.0).color(egui::Color32::from_rgb(0, 230, 118)));
                                         ui.add_space(4.0);
 
                                         // Seuil de sensibilité EMG

@@ -1524,9 +1524,7 @@ pub fn resolve_llm_config() -> LlmConfig {
     if let Some(forced) = forced_provider {
         chosen_provider = forced;
         let key_name = forced.env_key_name();
-        found_key = std::env::var(key_name)
-            .or_else(|_| read_env_var_from_file(".env", key_name).ok_or(()))
-            .unwrap_or_default()
+        found_key = crate::fs_util::get_secret(key_name).unwrap_or_default()
             .trim()
             .to_string();
     } else {
@@ -1550,15 +1548,7 @@ pub fn resolve_llm_config() -> LlmConfig {
             }
 
             for &k in *keys {
-                if let Ok(val) = std::env::var(k) {
-                    let t = val.trim();
-                    if !t.is_empty() {
-                        found_key = t.to_string();
-                        chosen_provider = *prov;
-                        break;
-                    }
-                }
-                if let Some(val) = read_env_var_from_file(".env", k) {
+                if let Some(val) = crate::fs_util::get_secret(k) {
                     let t = val.trim();
                     if !t.is_empty() {
                         found_key = t.to_string();

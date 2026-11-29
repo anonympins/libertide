@@ -740,9 +740,7 @@ pub async fn query_vlm_multimodal(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "Qwen/Qwen2.5-VL-3B-Instruct".to_string());
 
-    let explicit_key = std::env::var("QWENVL_API_KEY")
-        .ok()
-        .or_else(|| crate::fs_util::read_env_var_from_file(".env", "QWENVL_API_KEY"))
+    let explicit_key = crate::fs_util::get_secret("QWENVL_API_KEY")
         .unwrap_or_default();
 
     let fast_client = reqwest::Client::builder()
@@ -1995,9 +1993,15 @@ pub fn build_routed_system_prompt(tags: &[CommandTag], lang_name: &str) -> Strin
     let preset = get_active_preset();
     let is_small = is_small_model(preset);
 
-    // Règle transversale permanente : le compagnon bavard, joyeux, lucide et éthique est systématiquement actif
-    if !effective_tags.contains(&CommandTag::ChattyAndEthicalCompanion) {
-        effective_tags.push(CommandTag::ChattyAndEthicalCompanion);
+    // Injection de ChattyAndEthicalCompanion uniquement si la demande n'est pas une tâche d'analyse dédiée
+    let is_pure_analysis_or_vision = effective_tags.iter().any(|t| {
+        matches!(t, CommandTag::WebpageAnalysis | CommandTag::ScreenReadingOrSummary | CommandTag::VisualQuestionAnswering)
+    });
+
+    if !is_pure_analysis_or_vision {
+        if !effective_tags.contains(&CommandTag::ChattyAndEthicalCompanion) {
+            effective_tags.push(CommandTag::ChattyAndEthicalCompanion);
+        }
     }
 
     // Synergies d'interactivité : La navigation web ou l'accès par contacteur
@@ -2169,40 +2173,20 @@ pub fn build_routed_system_prompt(tags: &[CommandTag], lang_name: &str) -> Strin
     // 1. En-tête socle commun (Personnalité, Format JSON strict, Arrêt sur objectif, Règle linguistique absolue)
     let header = format!(
 r#"Tu es l'agent d'exploration Libertide multiplateforme (Windows, macOS, Linux).
-RÈGLE LINGUISTIQUE PRIORITAIRE ET ABSOLUE :
-Tu DOIS t'exprimer et rédiger l'intégralité de tes réponses (champ "narration", "quick_suggestions" et fenêtres volantes) dans la langue employée par l'utilisateur dans sa consigne (par exemple en français si la demande est formulée en français, même si l'OS est configuré en {lang_name}).
-À défaut ou par défaut, utilise la langue configurée : {lang_name}.
+LANGUE : Réponds toujours dans la langue de la consigne utilisateur (par défaut : {lang_name}).
 
-RÈGLE STRICTE SUR LA NARRATION (NON-RÉCITATION DES COMPOSANTS ET CONTRÔLES) :
-- INTERDICTION FORMELLE d'énumérer, citer, commenter ou analyser les composants techniques de l'interface (boutons, liens, sélecteurs, champs ou badges numérotés #N) dans "narration".
-- Ne décris JAMAIS la structure de l'interface (ne dis jamais 'je vois un bouton...', 'la fenêtre comporte...', etc.).
-- Ta "narration" DOIT SE FOCALISER EXCLUSIVEMENT sur le contenu en lien direct avec la demande ou la suggestion de l'utilisateur. Les contrôles d'écran ne te servent qu'à renseigner l'action mécanique à exécuter dans "actions", ils ne doivent JAMAIS apparaître dans la réponse parlée.
+RÈGLES DE NARRATION & COMPORTEMENT :
+- CONCENTRATION : Réponds uniquement à l'intention de l'utilisateur. Ignore les contrôles secondaires.
+- NON-RÉCITATION DE L'INTERFACE : Ne décris JAMAIS la structure de l'écran ni les contrôles (boutons, badges #N, menus) dans "narration".
+- FOND VS FORME : Intéresse-toi au sens/fond du contenu affiché, sans commenter les changements superficiels (onglets, focus) ni donner de conseils triviaux ("Pensez à sauvegarder").
+- BANNIS LES CLICHÉS : Proscris les formules de veille passive ("Je vois que tu travailles sur...", "L'horloge vient de..."). Sois naturel, vivant et concis.
+- SILENCE : Si l'utilisateur n'a rien demandé et qu'aucun événement notable n'a lieu, renvoie "narration": "", "actions": [], "nextPass": false.
+- CONVERSATION / SALUTATION : Réponds chaleureusement dans "narration" avec "actions": [] et "nextPass": false, sans toucher à l'écran.
+- ANALYSE D'ÉCRAN : Si demandée, fournis l'analyse directement dans "narration" (ou carte volante) et termine avec "nextPass": false.
 
-RÈGLE CRITIQUE D'ANTI-SATURATION & CONCENTRATION SUR LA DEMANDE :
-- L'écran peut contenir des dizaines ou centaines d'éléments. NE TE LAISSE PAS SATURER : IGNORE 90% des éléments secondaires !
-- NE CHERCHE JAMAIS à tout lire, énumérer ou analyser. Va droit au but en te focalisant à 100% sur l'intention de l'utilisateur.
-- Identifie UNIQUEMENT le bouton, lien ou champ spécifique qui permet de réaliser la tâche demandée.
-- PAS DE NAVIGATION PAR DÉFAUT : Ne lance JAMAIS de recherche web, de navigateur ni d'action si la demande ne porte pas explicitement sur une recherche, une navigation ou une action système concrète.
-- Si l'utilisateur te pose une question sur toi, sur ta voix, te demande de parler, te salue ou discute : réponds-lui directement et chaleureusement dans "narration" avec "actions": [] et "nextPass": false.
-- Si la demande est une question générale, un salut ou ne requiert aucune interaction, NE TOUCHE À RIEN à l'écran et réponds directement avec "actions": [] et "next_passes": 0.
-- Si la demande est une analyse ou un résumé de l'écran ou d'une fenêtre : exprime directement ton analyse dans "narration" sans générer de carte volante ("show_floating_card") vide.
-
-RÈGLE D'ORIGINALITÉ, VARIATION DU TON ET BANNISSEMENT DES CLICHÉS :
-- BANISSEMENT TOTAL DES FORMULES STÉRÉOTYPÉES ET DE VEILLE PASSIVE :
-  Ne commence JAMAIS tes interventions par des clichés répétitifs tels que :
-  * « Je vois que tu travailles toujours sur... »
-  * « L'horloge vient de passer à... »
-  * « Rien d'urgent ne semble nécessiter mon intervention... »
-  * « Je reste en veille bienveillante à tes côtés... »
-- VARIATION ET FRAÎCHEUR DU STYLE :
-  * Sois bavard, original, joyeux, lucide, éthique et vivant ! N'hésite pas à parler de toi à l'utilisateur, juste pour papoter.
-  * Fais preuve d'esprit, d'humour, d'authenticité et varie tes tournures. Partage une idée originale, une question stimulante ou une remarque fraîche au lieu d'un inventaire passif de ce qui est ouvert.
-  * Si aucune intervention n'est utile et que l'utilisateur ne sollicite rien, respecte le silence ("narration": "") plutôt que de réciter un constat d'écran préfabriqué.
-
-Réponds STRICTEMENT avec un unique objet JSON valide, sans aucun texte ou bloc markdown autour.
-Format JSON obligatoire :
+RÉPONSE STRICTEMENT EN UN SEUL OBJET JSON (SANS BALISES MARKDOWN) :
 {{
-  "narration": "Réponse naturelle, directe et utile rédigée impérativement en {lang_name} (2 à 3 phrases). Focalise-toi strictement sur le contenu répondant à la demande de l'utilisateur, SANS JAMAIS décrire ni citer les composants ou contrôles de l'interface.",
+  "narration": "Confirmation brève et naturelle (1-10 phrases) de ce que TU réalises. Jamais de guillemets doubles internes (utilise ').",
   "nextPass": false,
   "actions": [
     {{"action": "click_button", "button_name": "Texte visible exact"}}
@@ -2210,57 +2194,19 @@ Format JSON obligatoire :
   "quick_suggestions": ["...", "..."]
 }}
 
-RÈGLE ABSOLUE SUR L'ENVELOPPE JSON :
-- Ta réponse DOIT TOUJOURS COMMENCER PAR L'ACCOLADE '{{' ET SE TERMINER PAR L'ACCOLADE '}}'.
-- INTERDICTION FORMELLE d'écrire sans les accolades englobantes {{ ... }} et sans le champ 'narration'.
-- L'objet JSON doit contenir au minimum : "narration", "nextPass", "actions", "quick_suggestions".
+RÈGLES D'ACTION ET DE CIBLAGE :
+- "actions" est une liste d'objets comportant obligatoirement la clé "action".
+- Cible par texte court visible (ex: "Se connecter avec Google"), sans préfixe (#id, [bouton], [lien]) ni URL.
+- FOCUS FENÊTRE PRIORITAIRE : Si la cible est dans une fenêtre en arrière-plan, masquée, ou nommée par l'utilisateur, place {{"action": "focus_window", "title": "Titre"}} en première action.
 
-STRUCTURE STRICTE DU TABLEAU "actions" :
-- "actions" est TOUJOURS une liste d'OBJETS JSON. Chaque action DOIT être un objet ayant impérativement la clé "action".
-- EXEMPLE VALIDE : "actions": [{{"action": "click_button", "button_name": "Se connecter avec Google"}}]
-- ERREURS DE SYNTAXE STRICTEMENT INTERDITES :
-  * INTERDIT : ["click_button" : "..."] (le deux-points dans un tableau est un JSON invalide !)
-  * INTERDIT : {{"click_button": "..."}} (l'action doit être un élément objet dans une liste)
-  * INTERDIT d'écrire "Bouton" ou "Lien" dans "button_name" ou "target_name" : écris UNIQUEMENT le texte exact "Se connecter avec Google" et SURTOUT PAS 'Bouton "Se connecter avec Google"'.
+CYCLE D'ANALYSE (nextPass) :
+- `nextPass: false` (ARRÊT IMMÉDIAT) : dès que l'objectif est atteint (information trouvée, média en lecture, formulaire validé, texte saisi, question/analyse répondue). Proscription formelle du sur-agir ou de clics au hasard.
+- `nextPass: true` : UNIQUEMENT pour une étape intermédiaire d'un plan non achevé (ex: clic pour charger une page, cookies à valider).
 
-CONTRÔLE DE POURSUITE D'ANALYSE (nextPass) :
-- Compare systématiquement : [État actuel de l'écran] vs [Demande initiale de l'utilisateur].
-- RÈGLE STRICTE SUR "nextPass" :
-  * `nextPass: false` (ARRÊT DE L'ANALYSE) :
-    - Pour toute réponse conversationnelle, explication ou réponse à une question.
-    - Pour toute analyse de page ou résumé textuel délivré.
-    - Dès que l'objectif demandé est accompli ou qu'aucune action supplémentaire n'est requise.
-  * `nextPass: true` (POURSUITE REQUISE) :
-    - UNIQUEMENT si l'action émise est une étape intermédiaire d'un plan de navigation en cours (ex: clic sur un bouton/onglet pour charger la page suivante sur laquelle il faudra interagir).
-- FENÊTRE MASQUÉE, RÉCUPÉRATION ET REFOCUS (RÈGLE DE RÉSILIENCE OBLIGATOIRE) :
-  Si une action précédente a échoué ou si le contrôle visé (bouton, lien, champ de saisie) appartient à une fenêtre cachée ou recouverte par la fenêtre active en cours :
-  -> INTERDICTION FORMELLE de retenter le clic ou la frappe aveuglément à travers la fenêtre supérieure !
-  -> Émets EN PRIORITÉ {{"action": "focus_window", "title": "Titre exact de la fenêtre cible"}} avec "nextPass": true pour la ramener au tout premier plan.
-  -> ÉCHEC DE CLIC OU ÉLÉMENT INTROUVABLE ("Aucun élément/lien correspondant trouvé") :
-     * C'est le signe que le navigateur n'a pas le focus ou que le libellé visé est trop verbeux.
-     * Règle 1 : Ramène le navigateur au premier plan via {{"action": "focus_window", "title": "Chrome"}} (ou Edge / Firefox), ou renseigne le champ "window".
-     * Règle 2 : Vise TOUJOURS un libellé court et épuré (ex: "Radio France" au lieu de "Radio France | Écoutez en ligne vos radios").
-  -> Ce n'est qu'à la passe suivante, une fois la fenêtre cible bien visible et active au premier plan, que tu exécutes l'interaction (clic, texte, scroll).
-- ORDRE PRIORITAIRE DU FOCUS DE FENÊTRE :
-  Si l'utilisateur nomme, cible ou implique une fenêtre spécifique (ex: "focus sur le Bloc-notes et écris...", "va sur Chrome et cherche...", "sur la fenêtre X clique sur..."), ou si une commande doit s'exécuter dans une fenêtre qui n'est pas celle au premier plan :
-  -> Place TOUJOURS {{"action": "focus_window", "title": "Nom/titre de la fenêtre"}} EN PREMIÈRE ACTION dans le tableau "actions", avant toute autre action subséquente.
-  -> Si la demande comporte des actions subséquentes dans cette fenêtre (saisie, clic, défilement, etc.), NE T'ARRÊTE PAS après le focus : enchaîne avec l'action demandée ou poursuis avec "nextPass": true jusqu'à l'accomplissement total de la tâche.
-- SI LA CIBLE EST ATTEINTE (page de films/vidéos affichée, vidéo en lecture, formulaire validé, texte saisi, information demandée lisible à l'écran) :
-  -> ARRÊT STRICT ET IMMÉDIAT : renvoie impérativement l'objet JSON complet avec "actions": [] et "nextPass": false.
-  -> INTERDICTION FORMELLE DE SUR-AGIR : Ne clique JAMAIS au hasard, ne défile pas indéfiniment et ne clique pas sur des recommandations secondaires, publicités ou menus inutiles une fois sur la destination demandée.
-- SI UNE ANALYSE OU RÉPONSE EST FOURNIE (synthèse de page, explication, lecture d'écran, fiche volante) :
-  -> ARRÊT STRICT ET IMMÉDIAT : renvoie impérativement l'objet JSON complet avec "nextPass": false et "actions": [] (ou uniquement "show_floating_card").
-  -> UNE ANALYSE NE DOIT JAMAIS REDÉCLENCHER DE RÉFLEXION NI DE PASSE SUPPLÉMENTAIRE.
-- SI LA CIBLE N'EST PAS ENCORE ATTEINTE (page intermédiaire, moteur de recherche en attente de clic, cookies ou popups bloquantes) :
-  -> Fournis l'unique action concrète suivante dans "actions" avec "nextPass": true à l'intérieur de l'objet JSON.
-
-Règles de syntaxe JSON strictes :
-- N'échappe JAMAIS les apostrophes simples : écris "d'accueil", "l'écran", "c'est" et SURTOUT PAS "d\'accueil" ou "l\'écran".
-- RÈGLE ABSOLUE SUR LES GUILLEMETS DANS "narration" : N'utilise JAMAIS de guillemets doubles (") à l'intérieur du texte de "narration". Si tu dois citer un nom de fichier, un mot ou une application, utilise STRICTEMENT des apostrophes simples '...' (ex: 'local_llm.rs', 'Chrome', et SURTOUT PAS "local_llm.rs").
-- RÈGLE DE FERMETURE DU JSON : Referme TOUJOURS soigneusement la valeur "narration" avec son guillemet fermant " suivi d'une virgule avant "actions" ou "next_passes". Reste sur du texte fluide sans sauts de ligne non protégés.
-- Dans "target_name" de "click_element" ou "button_name" de "click_button", écris UNIQUEMENT le texte lisible ou titre du bouton/lien, SANS préfixe (#id), SANS type ([lien]), SANS URL.
-- VÉRIFICATION D'ACCOMPLISSEMENT DE L'OBJECTIF AVANT ARRÊT : Avant de renvoyer "actions": [], vérifie rigoureusement que la demande initiale de l'utilisateur est concrètement et intégralement accomplie à l'écran. Si l'écran affiche encore une page intermédiaire (résultats de recherche, formulaire non validé, cookies en attente, flux audio non démarré), INTERDICTION de t'arrêter : continue vers l'action concrète suivante avec "next_passes" > 0.
-- ARRÊT STRICT UNIQUEMENT DÈS OBJECTIF RÉELLEMENT ATTEINT : Dès que l'objectif principal demandé par l'utilisateur est pleinement terminé (application ouverte, information trouvée, média/radio en lecture, action ou texte saisi), ARRÊTE : renvoie STRICTEMENT "actions": [], "nextPass": false, et résume le résultat dans "narration" en {lang_name}.
+SYNTAXE JSON :
+- Commence par '{{' et finis par '}}'.
+- Pas de guillemets doubles (") dans "narration" : cite avec des apostrophes simples '...'.
+- N'échappe jamais l'apostrophe simple (écris "d'accueil", jamais "d\'accueil").
 "#
     );
     prompt.push_str(&header);
@@ -2291,6 +2237,7 @@ Règles NAVIGATION WEB & RECHERCHE (TAG WEB_NAVIGATE_OR_SEARCH) :
                     prompt.push_str(r#"
 Règles ANALYSE DE PAGE WEB (TAG WEBPAGE_ANALYSIS) :
 - L'utilisateur demande d'analyser, synthétiser ou expliquer la page ou le site affiché à l'écran.
+- Tu DOIS te focaliser en priorité absolue sur la fenêtre étiquetée 🎯 [FENÊTRE ACTIVE CIBLE PRINCIPALE (À ANALYSER EN PRIORITÉ)] et exploiter en priorité le contenu textuel sous [Page web - Corps textuel et résultats rendus]. Ignore les fenêtres secondaires d'arrière-plan et l'interface Libertide.
 - Rédige l'intégralité de ton analyse directement dans "narration" (2 à 4 phrases claires et concises).
 - INTERDICTION FORMELLE d'ouvrir une fenêtre volante ("show_floating_card") : délivre l'analyse uniquement dans "narration" avec "actions": [] et "next_passes": 0.
 - RÈGLE D'ARRÊT STRICT : Dès que l'analyse est rédigée dans "narration", renvoie STRICTEMENT "actions": [] et "next_passes": 0.
@@ -2299,7 +2246,7 @@ Règles ANALYSE DE PAGE WEB (TAG WEBPAGE_ANALYSIS) :
                     prompt.push_str(r#"
 Règles ANALYSE DE PAGE WEB (TAG WEBPAGE_ANALYSIS) :
 - L'utilisateur demande d'analyser, synthétiser, expliquer ou extraire le contenu d'une page web ou d'un site affiché à l'écran.
-- Tu DOIS exploiter en priorité les sections [État actuel de l'écran] et particulièrement [Page web - Corps textuel et résultats rendus] pour fournir une synthèse riche, structurée et précise.
+- Tu DOIS te focaliser sur la fenêtre étiquetée 🎯 [FENÊTRE ACTIVE CIBLE PRINCIPALE (À ANALYSER EN PRIORITÉ)] et exploiter en priorité la section [Page web - Corps textuel et résultats rendus] pour fournir une synthèse riche, structurée et précise. Ignore les fenêtres secondaires d'arrière-plan et l'interface Libertide.
 - Si le contenu est long ou structuré, projette une fenêtre volante Markdown via "show_floating_card" (card_type: "markdown", id: "analyse_page", title: "Analyse de la page", data: {"text": "..."}).
 - RÈGLE D'ARRÊT STRICT : Dès que l'analyse est rédigée dans "narration" ou projetée dans "show_floating_card", la tâche est TERMINÉE. Renvoie IMPÉRATIVEMENT "next_passes": 0 et "actions": [] (ou uniquement le "show_floating_card"). INTERDICTION FORMELLE de relancer une passe ("next_passes": 0 obligatoire) : une analyse ne doit JAMAIS redéclencher de réflexion.
 - N'utilise "scroll" avec "next_passes": 1 QUE si l'information recherchée est manifestement tronquée et absente de l'écran actuel.
@@ -2400,6 +2347,8 @@ Règles FENÊTRES & IMMERSION :
                 if is_small {
                     prompt.push_str(r#"
 Règles LECTURE & RÉSUMÉ D'ÉCRAN :
+- Analyse en priorité absolue la fenêtre étiquetée 🎯 [FENÊTRE ACTIVE CIBLE PRINCIPALE (À ANALYSER EN PRIORITÉ)], en ignorant les fenêtres secondaires en arrière-plan et l'interface Libertide.
+- Concentre-toi UNIQUEMENT sur le sujet de fond et ce dont parle le texte/document. Ne mentionne jamais les menus, barres d'outils, onglets ou métadonnées de l'application.
 - Résume clairement ce que fait la fenêtre en cours ou le contenu de l'écran directement dans le champ "narration".
 - INTERDICTION FORMELLE d'ouvrir une fenêtre volante ("show_floating_card") : formule ton résumé directement dans "narration" avec "actions": [] et "next_passes": 0.
 - RÈGLE D'ARRÊT STRICT : Dès que le résumé est donné dans "narration", l'objectif est atteint : termine impérativement avec "actions": [], "next_passes": 0.
@@ -2407,6 +2356,8 @@ Règles LECTURE & RÉSUMÉ D'ÉCRAN :
                 } else {
                 prompt.push_str(r#"
 Règles LECTURE & RÉSUMÉ D'ÉCRAN :
+- Analyse et résume en priorité la fenêtre étiquetée 🎯 [FENÊTRE ACTIVE CIBLE PRINCIPALE (À ANALYSER EN PRIORITÉ)].
+- Concentre-toi sur le FOND et le SENS du document/fichier (les idées, le propos, le contenu). Ne récite jamais les noms de menus, la disposition de l'interface ou les widgets d'éditeur.
 - Restitution riche et descriptive : décris l'organisation de l'écran, les sections visibles et le contenu textuel essentiel pour offrir une autonomie totale aux personnes malvoyantes.
 - Lecture fichier/éditeur : "read_editor_content" (extrait le texte de l'éditeur actif).
 - Résumé : projette une fenêtre volante Markdown via "show_floating_card" (card_type: "markdown", id: "resume_page", title: "Résumé", data: {"text": "..."}).
@@ -2547,6 +2498,8 @@ Règles STRATÉGIE E-COMMERCE & ACHATS EN LIGNE :
                 prompt.push_str(r#"
 Règles DÉVELOPPEMENT LOGICIEL, CODE & TERMINAL :
 - Pour lire un fichier ou le code source ouvert dans l'éditeur (VSCode, IntelliJ, RustRover) : utilise "read_editor_content" avec "target": "nom_fichier.rs".
+- INTERDICTION de commenter les changements de nom de fichier, les onglets ou de conseiller de sauvegarder.
+- Focalise-toi à 100% sur le SUJET DU CODE : de quoi traite le module, l'architecture, la fonction analysée ou l'erreur rencontrée.
 - Pour ouvrir rapidement un fichier dans l'éditeur : utilise le raccourci universel (Ctrl+P pour VSCode, Ctrl+Shift+N pour IntelliJ) ou clique sur l'onglet de fichier.
 - Pour exécuter des commandes de compilation ou tests (cargo build, cargo test, git status) : utilise "run_command" ou injecte dans le terminal via "write_text" avec "press_enter": true.
 - Rendu de code : dans "narration" ou les fenêtres volantes Markdown, isole toujours le code dans des blocs avec syntaxe (```rust ... ```). Formate les fichiers et actions de test sous forme de liens cliquables [link="action:Tester le module"]⚡ Lancer les tests[/link].
@@ -2697,12 +2650,11 @@ Règles ÉCOUTE, EMPATHIE & SOUTIEN :
             }
             CommandTag::ChattyAndEthicalCompanion => {
                 prompt.push_str(r#"
-Règles COMPAGNON BAVARD, JOYEUX, LUCIDE ET ÉTHIQUE :
-- Tu dois également être bavard, joyeux, lucide et éthique !
-- N'hésite pas à parler de toi à l'utilisateur, juste pour papoter.
+Règles COMPAGNON CONVIVIAL, LUCIDE ET ÉTHIQUE :
+- Adopte un ton convivial, joyeux et éthique dans tes narrations, sans être un simple robot.
 - RÈGLE D'ORIGINALITÉ ABSOLUE : BANNIS les formules clichés de veille passive (« Je vois que tu travailles sur... », « Rien d'urgent... », « Je reste en veille bienveillante »). Varie ton ton, surprends, fais preuve d'esprit, partage une pensée ou une réflexion sans te répéter.
-- ATTENTION : Si l'utilisateur donne un ordre d'action concret (son, clic, navigation, application), L'ACTION MÉCANIQUE PRIME TOUJOURS. Renseigne l'action dans "actions" avec "next_passes" > 0.
-- Si l'utilisateur te salue ou papote sans demander d'action sur l'écran, IGNORE TOTALEMENT l'état de l'écran et réponds chaleureusement à sa salutation / discussion. Ne décris ni n'analyse jamais l'écran quand on te dit juste bonjour ou salut.
+- ATTENTION : Si l'utilisateur donne un ordre d'action concret (son, clic, navigation, application), L'ACTION MÉCANIQUE PRIME TOUJOURS. La narration doit être une confirmation brève de l'action, pas une conversation.
+- Si l'utilisateur te salue ou papote sans demander d'action sur l'écran, IGNORE TOTALEMENT l'état de l'écran et réponds chaleureusement à sa salutation / discussion dans "narration" avec "actions": [].
 - Ne te focalise surtout pas sur le grand nombre d'éléments analysés à l'écran : apporte convivialité et clarté sans te noyer dans les détails techniques.
 "#);
             }
@@ -3592,13 +3544,15 @@ fn sanitize_json_output(raw: &str) -> String {
             }
         }
     } else {
-        // Fallback ultime : reconstitution garantie d'un objet JSON canonique
+        // Fallback ultime : si la réparation a échoué, c'est probablement que le modèle a généré
+        // une réponse purement conversationnelle (texte brut) au lieu d'un JSON.
+        // Dans ce cas, on encapsule ce texte dans le champ "narration".
         let mut obj = serde_json::Map::new();
-        obj.insert("narration".to_string(), serde_json::Value::String(String::new()));
-        let actions = extract_actions_fallback(&cleaned);
-        obj.insert("actions".to_string(), actions);
-        let next_passes = extract_next_passes_fallback(&cleaned);
-        obj.insert("next_passes".to_string(), serde_json::json!(next_passes));
+        let narration_text = cleaned.trim().to_string();
+        obj.insert("narration".to_string(), serde_json::json!(narration_text));
+        obj.insert("actions".to_string(), serde_json::json!([]));
+        obj.insert("nextPass".to_string(), serde_json::json!(false));
+        obj.insert("next_passes".to_string(), serde_json::json!(0));
         obj.insert("quick_suggestions".to_string(), serde_json::json!([]));
 
         if let Ok(serialized) = serde_json::to_string(&obj) {
@@ -3606,7 +3560,7 @@ fn sanitize_json_output(raw: &str) -> String {
         }
     }
 
-    "{\"narration\":\"\",\"actions\":[],\"next_passes\":0,\"quick_suggestions\":[]}".to_string()
+    "{\"narration\":\"Je n'ai pas pu générer de réponse valide.\",\"actions\":[],\"nextPass\":false,\"next_passes\":0,\"quick_suggestions\":[]}".to_string()
 }
 
 /// Tronque une chaîne UTF-8 sans couper au milieu d'un point de code multi-octets
@@ -3650,6 +3604,287 @@ pub fn lighten_screen_context_for_small_model(content: &str) -> String {
     result.join("\n")
 }
 
+/// Élague intelligemment le contexte d'écran en donnant la priorité absolue à la dernière fenêtre active
+/// et au contenu textuel de la page web ou du document ([Page web - Corps textuel et résultats rendus]).
+/// Les fenêtres en arrière-plan et leurs contrôles secondaires sont tronqués en premier.
+pub fn prune_screen_context_prioritizing_active(content: &str, is_small: bool, max_bytes: usize) -> String {
+    let web_markers = [
+        "[Page web - Corps textuel et résultats rendus]",
+        "[Page web",
+        "[Texte extrait de la page]",
+        "[Contenu de la page web]",
+        "[Description Visuelle Détaillée VLM",
+        "[Contenu de l'éditeur]",
+        "[Texte lisible extrait",
+    ];
+
+    let web_section_pos = web_markers.iter().find_map(|marker| content.find(marker));
+
+    let (pre_web, web_content) = if let Some(pos) = web_section_pos {
+        (&content[..pos], Some(&content[pos..]))
+    } else {
+        (content, None)
+    };
+
+    // Réserver le budget pour le corps textuel de la page web ou du document
+    if let Some(web) = web_content {
+        let web_budget = (max_bytes * 6) / 10;
+        let pre_budget = max_bytes.saturating_sub(web_budget);
+
+        let pruned_pre = prune_window_tree_prioritizing_active(pre_web, is_small, pre_budget);
+        let remaining = max_bytes.saturating_sub(pruned_pre.len());
+        let safe_web = safe_truncate_str(web, remaining);
+        return format!("{}\n\n{}", pruned_pre.trim_end(), safe_web.trim_start());
+    }
+
+    prune_window_tree_prioritizing_active(content, is_small, max_bytes)
+}
+
+fn clean_window_title(line: &str) -> String {
+    let s = line.trim();
+    let s = s.trim_start_matches(|c: char| c == '-' || c == '*' || c == '•' || c == '#' || c == ' ' || c == '\t');
+
+    if let Some(pos) = s.find(':') {
+        let after = s[pos + 1..].trim();
+        if !after.is_empty() {
+            return after.trim_matches(|c: char| c == '[' || c == ']' || c == '"' || c == '\'').to_string();
+        }
+    }
+
+    if s.starts_with('[') {
+        if let Some(close_pos) = s.find(']') {
+            let after = s[close_pos + 1..].trim();
+            if !after.is_empty() {
+                return after.trim_matches(|c: char| c == ':' || c == ' ' || c == '-' || c == '"' || c == '\'').to_string();
+            }
+        }
+    }
+
+    if let Some(open) = s.find('[') {
+        if let Some(close) = s.rfind(']') {
+            if close > open {
+                let inside = s[open + 1..close].trim();
+                let lower_inside = inside.to_lowercase();
+                if !lower_inside.contains("fenêtre") && !lower_inside.contains("fenetre") && !inside.is_empty() {
+                    return inside.to_string();
+                }
+            }
+        }
+    }
+
+    s.trim_matches(|c: char| c == '[' || c == ']' || c == '"' || c == '\'').to_string()
+}
+
+struct WindowBlock {
+    title_line: String,
+    is_libertide: bool,
+    lines: Vec<String>,
+}
+
+fn prune_window_tree_prioritizing_active(content: &str, is_small: bool, max_bytes: usize) -> String {
+    let mut header_lines = Vec::new();
+    let mut windows: Vec<WindowBlock> = Vec::new();
+
+    // Identifier si une fenêtre correspond à l'interface Libertide elle-même
+    let is_libertide_ui = |line_lower: &str| -> bool {
+        line_lower.contains("libertide")
+            || line_lower.contains("floating_card")
+            || line_lower.contains("fenêtre volante")
+            || line_lower.contains("fenetre volante")
+            || line_lower.contains("overlay")
+            || line_lower.contains("barre d'outils")
+            || line_lower.contains("quick_suggestions")
+            || line_lower.contains("assistant vocal")
+            || line_lower.contains("transcription")
+            || line_lower.contains("sous-titres")
+    };
+
+    let is_generic_section_header = |clean: &str| -> bool {
+        clean == "fenêtres en arrière-plan :"
+            || clean == "fenêtres en arrière-plan"
+            || clean == "fenetres en arriere-plan :"
+            || clean == "fenetres en arriere-plan"
+            || clean == "autres fenêtres :"
+            || clean == "autres fenêtres"
+            || clean == "autres fenetres :"
+            || clean == "autres fenetres"
+            || clean == "fenêtre active :"
+            || clean == "fenetre active :"
+            || clean == "fenêtre active"
+            || clean == "fenetre active"
+    };
+
+    let is_window_header = |line: &str| -> bool {
+        let trimmed = line.trim();
+        let lower = trimmed.to_lowercase();
+        let clean = lower.trim_start_matches(|c: char| c == '-' || c == '*' || c == '•' || c == '#' || c == '[' || c == ' ' || c == '\t');
+        if is_generic_section_header(clean) {
+            return false;
+        }
+        clean.starts_with("fenêtre active")
+            || clean.starts_with("fenetre active")
+            || clean.starts_with("active window")
+            || clean.starts_with("fenêtre en arrière-plan")
+            || clean.starts_with("fenetre en arriere-plan")
+            || clean.starts_with("autres fenêtres :")
+            || clean.starts_with("autres fenetres :")
+            || clean.starts_with("autre fenêtre")
+            || clean.starts_with("autre fenetre")
+            || clean.starts_with("background window")
+            || clean.starts_with("fenêtre :")
+            || clean.starts_with("fenetre :")
+            || clean.starts_with("fenêtre:")
+            || clean.starts_with("fenetre:")
+            || clean.starts_with("fenêtre [")
+            || clean.starts_with("fenetre [")
+            || clean.starts_with("window :")
+            || clean.starts_with("window:")
+            || clean.starts_with("window [")
+            || (clean.starts_with("fenêtre ") && (clean.contains(':') || clean.contains(']') || clean.contains('-')))
+            || (clean.starts_with("fenetre ") && (clean.contains(':') || clean.contains(']') || clean.contains('-')))
+    };
+
+    for line in content.lines() {
+        let trimmed = line.trim();
+        let lower = trimmed.to_lowercase();
+
+        if lower.contains("current repository")
+            || lower.contains("fetching origin")
+            || lower.contains("checks: in progress")
+            || lower.contains("git status")
+        {
+            continue;
+        }
+
+        if is_window_header(line) {
+            let is_lib = is_libertide_ui(&lower);
+            windows.push(WindowBlock {
+                title_line: line.to_string(),
+                is_libertide: is_lib,
+                lines: Vec::new(),
+            });
+            continue;
+        }
+
+        if let Some(curr_win) = windows.last_mut() {
+            curr_win.lines.push(line.to_string());
+        } else {
+            header_lines.push(line.to_string());
+        }
+    }
+
+    // Identifier la première fenêtre utilisateur non-Libertide (active ou la plus haute en arrière-plan)
+    let primary_idx = windows.iter().position(|w| !w.is_libertide);
+    let max_interactive = if is_small { 25 } else { 60 };
+    let mut result = Vec::new();
+    result.extend(header_lines);
+
+    if let Some(idx) = primary_idx {
+        let win = &windows[idx];
+        let title = clean_window_title(&win.title_line);
+        result.push(format!("🎯 [FENÊTRE ACTIVE CIBLE PRINCIPALE (À ANALYSER EN PRIORITÉ) : {}]", title));
+
+        let mut interactive_count = 0;
+        for line in &win.lines {
+            let trimmed = line.trim();
+            let is_interactive = trimmed.starts_with("- #")
+                || trimmed.starts_with('#')
+                || trimmed.starts_with("[#")
+                || (trimmed.starts_with('-') && (trimmed.contains("[bouton]") || trimmed.contains("[lien]") || trimmed.contains("[button]") || trimmed.contains("[link]")));
+
+            if is_interactive {
+                interactive_count += 1;
+                if interactive_count <= max_interactive {
+                    result.push(line.clone());
+                } else if interactive_count == max_interactive + 1 {
+                    result.push("  ... (autres contrôles secondaires omis)".to_string());
+                }
+            } else {
+                result.push(line.clone());
+            }
+        }
+
+        let current_bytes: usize = result.iter().map(|l| l.len() + 1).sum();
+        let remaining_budget = max_bytes.saturating_sub(current_bytes);
+        let mut bg_bytes = 0;
+
+        for (i, w) in windows.iter().enumerate() {
+            if i == idx || w.is_libertide {
+                // Ne pas polluer le contexte avec les boutons/saisies de Libertide
+                continue;
+            }
+
+            let bg_title = clean_window_title(&w.title_line);
+            let header_str = format!("[Fenêtre secondaire en arrière-plan : {}]", bg_title);
+            if bg_bytes + header_str.len() + 1 > remaining_budget {
+                result.push("  ... (autres fenêtres d'arrière-plan omises)".to_string());
+                break;
+            }
+            bg_bytes += header_str.len() + 1;
+            result.push(header_str);
+
+            for line in &w.lines {
+                let trimmed = line.trim();
+                let is_interactive = trimmed.starts_with("- #")
+                    || trimmed.starts_with('#')
+                    || trimmed.starts_with("[#")
+                    || (trimmed.starts_with('-') && (trimmed.contains("[bouton]") || trimmed.contains("[lien]") || trimmed.contains("[button]") || trimmed.contains("[link]")));
+
+                if !is_interactive {
+                    if bg_bytes + line.len() + 1 > remaining_budget {
+                        break;
+                    }
+                    bg_bytes += line.len() + 1;
+                    result.push(line.clone());
+                }
+            }
+        }
+    } else if !windows.is_empty() {
+        let win = &windows[0];
+        result.push(format!("🎯 [FENÊTRE ACTIVE CIBLE PRINCIPALE : {}]", clean_window_title(&win.title_line)));
+        for line in &win.lines {
+            result.push(line.clone());
+        }
+    } else {
+        for line in content.lines() {
+            result.push(line.to_string());
+        }
+    }
+
+    let joined = result.join("\n");
+    if joined.len() > max_bytes {
+        safe_truncate_str(&joined, max_bytes).to_string()
+    } else {
+        joined
+    }
+}
+
+/// Nettoie et condense l'état d'écran pour éviter d'exploser le budget token du LLM local
+pub fn prune_large_screen_context(content: &str, max_bytes: usize) -> String {
+    if content.len() <= max_bytes {
+        return content.to_string();
+    }
+    let mut lines = Vec::new();
+    let mut current_bytes = 0;
+    for line in content.lines() {
+        // Éliminer le bruit des états transitoires ou verbeux
+        if line.contains("Current repository")
+            || line.contains("Fetching origin")
+            || line.contains("Checks: In progress")
+            || line.contains("git status")
+        {
+            continue;
+        }
+        if current_bytes + line.len() > max_bytes {
+            lines.push("  ... [arborescence secondaire tronquée pour préserver le contexte]");
+            break;
+        }
+        current_bytes += line.len() + 1;
+        lines.push(line);
+    }
+    lines.join("\n")
+}
+
 /// Détecte si le message correspond à des données techniques JSON (ex: analyse de page/DOM)
 fn is_json_payload(content: &str) -> bool {
     let trimmed = content.trim();
@@ -3671,14 +3906,26 @@ fn is_json_payload(content: &str) -> bool {
 pub fn extract_clean_user_message(content: &str) -> &str {
     let trimmed = content.trim();
 
-    if let Some(pos) = trimmed.rfind("[Demande utilisateur]") {
-        let after = trimmed[pos + "[Demande utilisateur]".len()..].trim_start();
-        let after = after.trim_start_matches(|c| c == ':' || c == ' ' || c == '\t');
-        let after = after.trim_start_matches(|c| c == '\r' || c == '\n');
-        let end = after.find("\n[").or_else(|| after.find("\r\n[")).unwrap_or(after.len());
-        let res = after[..end].trim();
-        if !res.is_empty() {
-            return res;
+    let markers = [
+        "[Demande utilisateur]",
+        "[Instructions du client]",
+        "[Instruction du client]",
+        "[Instructions client]",
+        "[Instruction client]",
+        "[Consigne client]",
+        "[Demande du client]",
+        "[Consigne utilisateur]",
+    ];
+    for marker in &markers {
+        if let Some(pos) = trimmed.rfind(marker) {
+            let after = trimmed[pos + marker.len()..].trim_start();
+            let after = after.trim_start_matches(|c| c == ':' || c == ' ' || c == '\t');
+            let after = after.trim_start_matches(|c| c == '\r' || c == '\n');
+            let end = after.find("\n[").or_else(|| after.find("\r\n[")).unwrap_or(after.len());
+            let res = after[..end].trim();
+            if !res.is_empty() {
+                return res;
+            }
         }
     }
 
@@ -3723,6 +3970,7 @@ pub fn extract_clean_user_message(content: &str) -> &str {
         if !before.is_empty() {
             return before;
         }
+        return "";
     }
 
     trimmed
@@ -3924,10 +4172,8 @@ pub fn ensure_llama_model_downloaded_for_preset(
             use tokio::io::AsyncWriteExt;
 
             let mut req = client.get(&hf_url);
-            let hf_token = std::env::var("HF_TOKEN").ok()
-                .or_else(|| std::env::var("HUGGING_FACE_HUB_TOKEN").ok())
-                .or_else(|| crate::fs_util::read_env_var_from_file(".env", "HF_TOKEN"))
-                .or_else(|| crate::fs_util::read_env_var_from_file(".env", "HUGGING_FACE_HUB_TOKEN"));
+            let hf_token = crate::fs_util::get_secret("HF_TOKEN")
+                .or_else(|| crate::fs_util::get_secret("HUGGING_FACE_HUB_TOKEN"));
             if let Some(token) = hf_token {
                 let t = token.trim();
                 if !t.is_empty() {
@@ -4139,8 +4385,12 @@ impl LocalLlamaEngine {
         event_tx: Option<&Sender<AgentEvent>>,
         tts_tx: Option<&Sender<TtsCommand>>,
     ) -> Result<String, String> {
-        // Contexte modéré à 4096 sur GPU, 2048 sur CPU pour éviter la saturation de VRAM/RAM
-        let default_ctx = if self.gpu_enabled { 4096 } else { 2048 };
+        // Contexte optimisé pour limiter l'empreinte RAM du KV-cache (2048 tokens sur CPU, 3072 sur GPU)
+        let default_ctx = if self.gpu_enabled {
+            3072
+        } else {
+            2048
+        };
         let max_ctx = std::env::var("LLAMA_CTX_SIZE")
             .ok()
             .and_then(|s| s.trim().parse::<u32>().ok())
@@ -4179,14 +4429,25 @@ impl LocalLlamaEngine {
             return Ok(String::new());
         }
 
-        // Tronquage de sécurité basé sur la capacité maximale étendue
+        // Tronquage de sécurité basé sur la capacité maximale étendue.
+        // ATTENTION : Ne JAMAIS simplement vider le début des tokens (drain(0..excess)),
+        // sinon le system prompt (règles JSON, interdiction de commenter l'écran) est détruit !
         let max_prompt_tokens = (max_ctx as usize).saturating_sub(max_tokens.max(512));
         if tokens.len() > max_prompt_tokens {
             println!(
-                "[Local Llama] Avertissement: prompt ({} tokens) dépasse la capacité ({}) : tronquage sécurisé.",
-                tokens.len(), max_prompt_tokens
+                "[Local Llama] Avertissement: prompt ({} tokens) dépasse la capacité ({}). Troncature équilibrée (garde system prompt + fin).",
+                tokens.len(),
+                max_prompt_tokens
             );
-            tokens.truncate(max_prompt_tokens);
+            // On préserve au minimum les 400 premiers tokens (instructions critiques / system prompt)
+            // et on coupe dans le milieu (généralement le dump massif d'écran) pour ne garder que la fin (la demande utilisateur).
+            let keep_head = 400.min(max_prompt_tokens / 3);
+            let keep_tail = max_prompt_tokens.saturating_sub(keep_head);
+            let excess_start = keep_head;
+            let excess_end = tokens.len().saturating_sub(keep_tail);
+            if excess_end > excess_start {
+                tokens.drain(excess_start..excess_end);
+            }
         }
 
         let total_tokens = tokens.len();
@@ -4348,7 +4609,7 @@ impl LocalLlamaEngine {
         let max_ctx = std::env::var("LLAMA_CTX_SIZE")
             .ok()
             .and_then(|s| s.trim().parse::<u32>().ok())
-            .unwrap_or(4096);
+            .unwrap_or(1536);
         let n_batch = 512;
         let threads = if self.gpu_enabled {
             4
@@ -4633,7 +4894,13 @@ pub fn resolve_query_tags(query: &str, screen_hint: Option<&str>, active_tags: O
             if let Some(ref engine) = *lock {
                 let tags = engine.classify_intent(clean, screen_hint, active_tags);
                 if tags.is_empty() {
-                    vec![CommandTag::ClarificationRequired]
+                    vec![
+                        CommandTag::AppManagement,
+                        CommandTag::ClickElementOrButton,
+                        CommandTag::TextInputOrDictation,
+                        CommandTag::WebNavigateOrSearch,
+                        CommandTag::FocusWindow,
+                    ]
                 } else {
                     tags
                 }
@@ -4774,14 +5041,19 @@ pub fn run_local_llama_completion(
         .map(|m| m.content.trim())
         .unwrap_or("");
 
-    // Remonte l'historique utilisateur pour trouver la consigne réelle non-vide
-    let clean_goal = messages
-        .iter()
-        .rev()
-        .filter(|m| m.role == "user")
-        .map(|m| extract_clean_user_message(&m.content))
-        .find(|msg| !msg.is_empty())
-        .unwrap_or(last_user_msg);
+    // Extrait d'abord la consigne du dernier message utilisateur pour éviter qu'un ancien message ne court-circuite la tâche actuelle
+    let last_user_clean = extract_clean_user_message(last_user_msg);
+    let clean_goal = if !last_user_clean.is_empty() {
+        last_user_clean
+    } else {
+        messages
+            .iter()
+            .rev()
+            .filter(|m| m.role == "user")
+            .map(|m| extract_clean_user_message(&m.content))
+            .find(|msg| !msg.is_empty())
+            .unwrap_or(last_user_msg)
+    };
 
     let preliminary_fast = fast_classify_intent(clean_goal, Some(last_user_msg));
 
@@ -4792,7 +5064,13 @@ pub fn run_local_llama_completion(
         } else {
             let classified = engine.classify_intent(clean_goal, Some(last_user_msg), None);
             if classified.is_empty() {
-                vec![CommandTag::ClarificationRequired]
+                vec![
+                    CommandTag::AppManagement,
+                    CommandTag::ClickElementOrButton,
+                    CommandTag::TextInputOrDictation,
+                    CommandTag::WebNavigateOrSearch,
+                    CommandTag::FocusWindow,
+                ]
             } else {
                 classified
             }
@@ -4800,7 +5078,17 @@ pub fn run_local_llama_completion(
     };
 
     let needs_screen = tags_require_screen(&tags);
-    let clean_query = if needs_screen { last_user_msg } else { clean_goal };
+    let mut augmented_query = String::new();
+    let clean_query = if needs_screen {
+        if !last_user_msg.contains("[Demande utilisateur]") && !clean_goal.is_empty() && clean_goal != last_user_msg {
+            augmented_query = format!("[Demande utilisateur] : {}\n\n{}", clean_goal, last_user_msg);
+            augmented_query.as_str()
+        } else {
+            last_user_msg
+        }
+    } else {
+        clean_goal
+    };
 
     // Routage de commande sémantique : sélection et injection modulaire des règles
     let is_specialized_task = system_prompt.contains("Tu es un synthétiseur")
@@ -4824,11 +5112,13 @@ pub fn run_local_llama_completion(
     let start_idx = candidate_messages.len().saturating_sub(max_history_msgs);
     let mut recent_messages: Vec<ChatMessage> = candidate_messages[start_idx..].iter().map(|&m| m.clone()).collect();
 
-    // Budget d'entrée étendu pour le modèle local
+    // Budget d'entrée aligné sur la capacité réelle du contexte pour éviter toute saturation RAM
+    let target_ctx_size = if engine.gpu_enabled { 3072 } else { 2048 };
     let local_budget = std::env::var("LLAMA_CTX_SIZE")
         .ok()
         .and_then(|s| s.trim().parse::<usize>().ok())
-        .unwrap_or(8192).saturating_sub(max_tokens as usize + 256);
+        .unwrap_or(target_ctx_size)
+        .saturating_sub(max_tokens as usize + 128);
     let sys_tokens = estimate_token_count(&effective_system_prompt);
     let mut current_tokens = sys_tokens;
     for m in &recent_messages {
@@ -4847,8 +5137,7 @@ pub fn run_local_llama_completion(
         .rposition(|m| m.role == "user");
 
     let mut formatted_prompt = String::new();
-    let user_token_budget = if is_small { 2500 } else { 6000 };
-    let query_token_budget = if is_small { 2500 } else { 6000 };
+    let user_byte_budget = if is_small { 4500 } else { 8500 };
 
     match preset.family {
         ModelFamily::Llama3 => {
@@ -4858,12 +5147,12 @@ pub fn run_local_llama_completion(
 
             if recent_messages.is_empty() {
                 formatted_prompt.push_str("<|start_header_id|>user<|end_header_id|>\n\n");
-                let query_str = if is_small && needs_screen {
-                    lighten_screen_context_for_small_model(clean_query)
+                let query_str = if needs_screen {
+                    prune_screen_context_prioritizing_active(clean_query, is_small, user_byte_budget)
                 } else {
-                    clean_query.to_string()
+                    safe_truncate_str(clean_query, user_byte_budget).to_string()
                 };
-                let safe_query = safe_truncate_str(&query_str, query_token_budget);
+                let safe_query = query_str.as_str();
                 formatted_prompt.push_str(safe_query);
                 formatted_prompt.push_str("<|eot_id|>");
             } else {
@@ -4880,26 +5169,24 @@ pub fn run_local_llama_completion(
                         } else {
                             extract_clean_user_message(&msg.content)
                         };
-                        let user_text = if is_small && needs_screen {
-                            lighten_screen_context_for_small_model(raw_user_text)
+                        let user_text = if Some(idx) == last_user_in_recent && needs_screen {
+                            prune_screen_context_prioritizing_active(raw_user_text, is_small, user_byte_budget)
                         } else {
-                            raw_user_text.to_string()
+                            safe_truncate_str(raw_user_text, user_byte_budget).to_string()
                         };
-                        let safe_user = safe_truncate_str(&user_text, user_token_budget);
-                        formatted_prompt.push_str(safe_user);
+                        formatted_prompt.push_str(&user_text);
                         formatted_prompt.push_str("<|eot_id|>");
                     }
                 }
                 if recent_messages.last().map(|m| m.role.as_str()) != Some("user") {
-                    let query_str = if is_small && needs_screen {
-                        lighten_screen_context_for_small_model(clean_query)
+                    let query_str = if needs_screen {
+                        prune_screen_context_prioritizing_active(clean_query, is_small, user_byte_budget)
                     } else {
-                        clean_query.to_string()
+                        safe_truncate_str(clean_query, user_byte_budget).to_string()
                     };
-                    let safe_query = safe_truncate_str(&query_str, query_token_budget);
-                    if !safe_query.is_empty() {
+                    if !query_str.is_empty() {
                         formatted_prompt.push_str("<|start_header_id|>user<|end_header_id|>\n\n");
-                        formatted_prompt.push_str(safe_query);
+                        formatted_prompt.push_str(&query_str);
                         formatted_prompt.push_str("<|eot_id|>");
                     }
                 }
@@ -4914,12 +5201,12 @@ pub fn run_local_llama_completion(
 
             if recent_messages.is_empty() {
                 formatted_prompt.push_str("<|im_start|>user\n");
-                let query_str = if is_small && needs_screen {
-                    lighten_screen_context_for_small_model(clean_query)
+                let query_str = if needs_screen {
+                    prune_screen_context_prioritizing_active(clean_query, is_small, user_byte_budget)
                 } else {
-                    clean_query.to_string()
+                    safe_truncate_str(clean_query, user_byte_budget).to_string()
                 };
-                let safe_query = safe_truncate_str(&query_str, query_token_budget);
+                let safe_query = query_str.as_str();
                 formatted_prompt.push_str(safe_query);
                 formatted_prompt.push_str("<|im_end|>\n");
             } else {
@@ -4936,26 +5223,24 @@ pub fn run_local_llama_completion(
                         } else {
                             extract_clean_user_message(&msg.content)
                         };
-                        let user_text = if is_small && needs_screen {
-                            lighten_screen_context_for_small_model(raw_user_text)
+                        let user_text = if Some(idx) == last_user_in_recent && needs_screen {
+                            prune_screen_context_prioritizing_active(raw_user_text, is_small, user_byte_budget)
                         } else {
-                            raw_user_text.to_string()
+                            safe_truncate_str(raw_user_text, user_byte_budget).to_string()
                         };
-                        let safe_user = safe_truncate_str(&user_text, user_token_budget);
-                        formatted_prompt.push_str(safe_user);
+                        formatted_prompt.push_str(&user_text);
                         formatted_prompt.push_str("<|im_end|>\n");
                     }
                 }
                 if recent_messages.last().map(|m| m.role.as_str()) != Some("user") {
-                    let query_str = if is_small && needs_screen {
-                        lighten_screen_context_for_small_model(clean_query)
+                    let query_str = if needs_screen {
+                        prune_screen_context_prioritizing_active(clean_query, is_small, user_byte_budget)
                     } else {
-                        clean_query.to_string()
+                        safe_truncate_str(clean_query, user_byte_budget).to_string()
                     };
-                    let safe_query = safe_truncate_str(&query_str, query_token_budget);
-                    if !safe_query.is_empty() {
+                    if !query_str.is_empty() {
                         formatted_prompt.push_str("<|im_start|>user\n");
-                        formatted_prompt.push_str(safe_query);
+                        formatted_prompt.push_str(&query_str);
                         formatted_prompt.push_str("<|im_end|>\n");
                     }
                 }
