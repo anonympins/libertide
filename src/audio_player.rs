@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use std::thread;
-use crate::fs_util::{read_env_var_from_file, write_env_var_to_file};
+use crate::fs_util::{write_env_var_to_file};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum AudioPlaybackMode {

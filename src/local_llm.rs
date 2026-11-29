@@ -1285,6 +1285,7 @@ pub enum CommandTag {
     EmotionalSupportAndEmpathy,
     ChattyAndEthicalCompanion,
     HomeAutomation,
+    AutostartManagement,
     VisualQuestionAnswering,
 }
 
@@ -1333,6 +1334,7 @@ impl CommandTag {
         Self::EmotionalSupportAndEmpathy,
         Self::ChattyAndEthicalCompanion,
         Self::HomeAutomation,
+        Self::AutostartManagement,
         Self::VisualQuestionAnswering,
     ];
 
@@ -1381,6 +1383,7 @@ impl CommandTag {
             Self::EmotionalSupportAndEmpathy => "EMOTIONAL_SUPPORT_AND_EMPATHY",
             Self::ChattyAndEthicalCompanion => "CHATTY_AND_ETHICAL_COMPANION",
             Self::HomeAutomation => "HOME_AUTOMATION",
+            Self::AutostartManagement => "AUTOSTART_MANAGEMENT",
             Self::VisualQuestionAnswering => "VISUAL_QUESTION_ANSWERING",
         }
     }
@@ -1430,6 +1433,7 @@ impl CommandTag {
             Self::EmotionalSupportAndEmpathy => "Soutien moral et écoute active : réconfort face à la fatigue, l'isolement, le découragement ou gratitude de l'utilisateur.",
             Self::ChattyAndEthicalCompanion => "Compagnon pour des conversations éthiques",
             Self::HomeAutomation => "Contrôle domotique local direct (Home Assistant, Matter, Zigbee/Z-Wave) : allumer ou éteindre lumières, ouvrir ou fermer volets et stores, régler le chauffage/climatisation, incliner le lit médicalisé, prises et ventilateurs. Action : home_control.",
+            Self::AutostartManagement => "Configuration du lancement au démarrage du système d'exploitation de Libertide (activer, désactiver ou vérifier le démarrage automatique / autostart avec Windows, macOS ou Linux). Actions : set_autostart, enable_autostart, disable_autostart, check_autostart.",
             Self::VisualQuestionAnswering => "Analyse visuelle et multimodale par VLM (Qwen2-VL) : À SÉLECTIONNER DÈS QU'UNE IMAGE, PHOTO, CAPTURE D'ÉCRAN OU LECTURE DE FICHIER VISUEL EST DEMANDÉE ('que vois-tu', 'décris l'image', 'lis l'image/le fichier', 'regarde', 'analyse ce document/schéma/graphique'), ainsi que pour la lecture de texte manuscrit, la résolution de captchas et toute question descriptive sur ce qui est visible à l'écran ou dans un fichier joint.",
         }
     }
@@ -1541,6 +1545,26 @@ pub fn fast_classify_intent(query: &str, screen_hint: Option<&str>) -> Vec<Comma
 
     if is_visual_vlm_query {
         return vec![CommandTag::VisualQuestionAnswering, CommandTag::ScreenReadingOrSummary];
+    }
+
+    // Détection immédiate du démarrage automatique / autostart
+    if lower.contains("démarrage auto")
+        || lower.contains("demarrage auto")
+        || lower.contains("démarrage de windows")
+        || lower.contains("demarrage de windows")
+        || lower.contains("démarrage du pc")
+        || lower.contains("demarrage du pc")
+        || lower.contains("lancer au démarrage")
+        || lower.contains("lancer au demarrage")
+        || lower.contains("lance au démarrage")
+        || lower.contains("lance au demarrage")
+        || lower.contains("lancement au démarrage")
+        || lower.contains("lancement au demarrage")
+        || lower.contains("autostart")
+        || lower.contains("startup")
+        || lower.contains("start with windows")
+    {
+        return vec![CommandTag::AutostartManagement];
     }
 
     // Détection domotique multilingue (FR, EN, DE, ES, IT, PT, RU, JA, ZH)
@@ -2709,6 +2733,16 @@ Règles DOMOTIQUE LOCALE, HOME ASSISTANT, KNX & BACNET (TAG HOME_AUTOMATION) :
   * Relever le lit médicalisé : {"action": "home_control", "domain": "switch", "service": "turn_on", "entity_id": "switch.lit_medicalise_tete"}
 "#);
             }
+            CommandTag::AutostartManagement => {
+                prompt.push_str(r#"
+Règles DÉMARRAGE AUTOMATIQUE DU SYSTÈME (TAG AUTOSTART_MANAGEMENT) :
+- Permet de configurer le lancement de Libertide au démarrage de l'ordinateur / de Windows / de l'OS.
+- Pour activer le démarrage automatique : {"action": "enable_autostart"} ou {"action": "set_autostart", "enabled": true}.
+- Pour désactiver le démarrage automatique : {"action": "disable_autostart"} ou {"action": "set_autostart", "enabled": false}.
+- Pour vérifier le statut actuel du démarrage automatique : {"action": "check_autostart"}.
+- Conclus dans "narration" en confirmant à l'utilisateur la prise en compte de la configuration du démarrage.
+"#);
+            }
             CommandTag::VisualQuestionAnswering => {
                 prompt.push_str(r#"
 Règles ANALYSE VISUELLE CONVERSATIONNELLE & VLM (TAG VISUAL_QUESTION_ANSWERING) :
@@ -2893,6 +2927,12 @@ Règles ANALYSE VISUELLE CONVERSATIONNELLE & VLM (TAG VISUAL_QUESTION_ANSWERING)
                 prompt.push_str("- {\"action\": \"home_control\", \"domain\": \"climate\", \"service\": \"set_temperature\", \"entity_id\": \"climate.chambre\", \"data\": {\"temperature\": 21.0}}\n");
                 prompt.push_str("- {\"action\": \"home_control\", \"domain\": \"knx\", \"service\": \"send\", \"address\": \"1/2/3\", \"data\": {\"payload\": 1}}\n");
                 prompt.push_str("- {\"action\": \"home_scene\", \"scene\": \"sleep\"|\"meal_work\"|\"relax\"}\n");
+            }
+            CommandTag::AutostartManagement => {
+                prompt.push_str("- {\"action\": \"enable_autostart\"}\n");
+                prompt.push_str("- {\"action\": \"disable_autostart\"}\n");
+                prompt.push_str("- {\"action\": \"check_autostart\"}\n");
+                prompt.push_str("- {\"action\": \"set_autostart\", \"enabled\": true|false}\n");
             }
         }
     }
@@ -4620,6 +4660,11 @@ pub fn resolve_query_tags(query: &str, screen_hint: Option<&str>, active_tags: O
                 vec![CommandTag::RadioAndMusicStream, CommandTag::WebNavigateOrSearch]
         } else if clean.to_lowercase().contains("minuteur") || clean.to_lowercase().contains("rappel") || clean.to_lowercase().contains("timer") || clean.to_lowercase().contains("alarme") {
             vec![CommandTag::ScheduleTask]
+        } else if clean.to_lowercase().contains("démarrage")
+            || clean.to_lowercase().contains("demarrage")
+            || clean.to_lowercase().contains("autostart")
+        {
+            vec![CommandTag::AutostartManagement]
             } else if clean.ends_with('?') {
                 vec![CommandTag::KnowledgeAndQuestions]
             } else {
