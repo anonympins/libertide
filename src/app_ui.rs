@@ -2048,15 +2048,19 @@ impl OverlayApp {
                             let zone_title = parent_zone.map(|z| z.title.as_str());
                             let is_same_zone = self.hover_last_announced_zone.as_deref() == zone_title;
 
-                            let announcement = build_targeted_hover_speech(
-                                zone_title,
-                                parent_zone.map_or(&self.numbered_targets, |z| &z.targets),
-                                cur_target.index,
-                                &cur_target.name,
-                                &cur_target.role,
-                                &cur_target.shortcut,
-                                is_same_zone,
-                            );
+                            let announcement = if crate::app_switch::is_auditory_scanning_enabled() {
+                                Self::build_auditory_scan_announcement(cur_target)
+                            } else {
+                                build_targeted_hover_speech(
+                                    zone_title,
+                                    parent_zone.map_or(&self.numbered_targets, |z| &z.targets),
+                                    cur_target.index,
+                                    &cur_target.name,
+                                    &cur_target.role,
+                                    &cur_target.shortcut,
+                                    is_same_zone,
+                                )
+                            };
 
                             let _ = self.tts_sender.send(TtsCommand::Stop);
                             let _ = self.tts_sender.send(TtsCommand::Speak(announcement));

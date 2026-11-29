@@ -450,6 +450,13 @@ impl OverlayApp {
             .unwrap_or(true);
         crate::audio_player::set_auditory_beacon_map_enabled(beacon_map_enabled);
 
+        let auditory_scanning = std::env::var("AUDITORY_SCANNING_ENABLED")
+            .ok()
+            .or_else(|| read_env_var_from_file(".env", "AUDITORY_SCANNING_ENABLED"))
+            .map(|s| !s.trim().eq_ignore_ascii_case("false") && s.trim() != "0")
+            .unwrap_or(true);
+        crate::app_switch::set_auditory_scanning_enabled(auditory_scanning);
+
         let mut app = Self {
             status: AgentStatus::Idle,
             chat_history: vec![ChatEntry {

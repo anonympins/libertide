@@ -226,6 +226,7 @@ impl OverlayApp {
         self.auto_read_agent_messages = true;
         self.auto_read_suggestions = true;
         self.earcons_enabled = true;
+        crate::app_switch::set_auditory_scanning_enabled(false);
         crate::overlay::set_earcons_enabled(true);
         crate::audio_player::set_auditory_beacon_map_enabled(true);
         self.dwell_state.dwell_duration = Duration::ZERO;
@@ -315,6 +316,7 @@ impl OverlayApp {
         if has_visual {
             self.auto_read_agent_messages = true;
             self.auto_read_suggestions = true;
+            crate::app_switch::set_auditory_scanning_enabled(true);
             self.earcons_enabled = true;
             crate::overlay::set_earcons_enabled(true);
             crate::audio_player::set_auditory_beacon_map_enabled(true);
@@ -349,6 +351,8 @@ impl OverlayApp {
                 self.floating_cards.retain(|c| c.id != "instrument_toy");
                 crate::floating_window::update_open_floating_cards(&self.floating_cards);
             }
+        } else if has_switch {
+            crate::app_switch::set_auditory_scanning_enabled(true);
         } else if has_cognitive || has_tremor {
             self.auto_read_agent_messages = true;
             self.auto_read_suggestions = false;
@@ -1710,6 +1714,22 @@ impl OverlayApp {
                                         ui.separator();
                                         ui.add_space(4.0);
 
+                                        let mut auditory_scan = crate::app_switch::is_auditory_scanning_enabled();
+                                        let resp_auditory = ui.checkbox(
+                                            &mut auditory_scan,
+                                            egui::RichText::new("👂 Balayage auditif discret (Auditory Scanning / Whispering)")
+                                                .size(11.5)
+                                                .color(theme.text_primary),
+                                        ).on_hover_text("Énonce discrètement le nom et le rôle du contrôle sous focus lors du défilement au contacteur, idéal pour naviguer sans regarder l'écran");
+                                        let id_auditory = ui.make_persistent_id("dwell_auditory_scanning_enabled");
+                                        if resp_auditory.changed() || apply_dwell_to_response(ui, &mut self.dwell_state, id_auditory, &resp_auditory) {
+                                            let new_val = if resp_auditory.changed() { auditory_scan } else { !auditory_scan };
+                                            crate::app_switch::set_auditory_scanning_enabled(new_val);
+                                            play_earcon(Earcon::Success);
+                                        }
+
+                                        ui.add_space(4.0);
+
                                         let mut auto_scan = self.switch_auto_scroll;
                                         let resp_auto_scan = ui.checkbox(
                                             &mut auto_scan,
@@ -3031,29 +3051,6 @@ impl OverlayApp {
                                                 }
                                             });
                                         }
-
-                                        ui.add_space(6.0);
-                                        ui.horizontal(|ui| {
-                                            let btn_calib9 = ui.button(t!("eyetracking.calibration_9_btn")).on_hover_text(t!("eyetracking.calibration_9_tooltip"));
-                                            let calib9_id = ui.make_persistent_id("dwell_eye_start_calib9");
-                                            if btn_calib9.clicked() || apply_dwell_to_response(ui, &mut self.dwell_state, calib9_id, &btn_calib9) {
-                                                self.eye_tracker.start_calibration();
-                                                crate::eyetracking::ensure_camera_worker_running();
-                                                self.show_api_key_modal = false;
-                                                play_earcon(Earcon::Success);
-                                            }
-
-                                            let (screen_w, screen_h) = {
-                                                let wa = crate::overlay::get_desktop_work_area_scaled(ui.ctx());
-                                                (wa.w, wa.h)
-                                            };
-                                            let btn_calib1 = ui.button(t!("eyetracking.recenter_1_btn")).on_hover_text(t!("eyetracking.recenter_1_tooltip"));
-                                            let calib1_id = ui.make_persistent_id("dwell_eye_recenter_1");
-                                            if btn_calib1.clicked() || apply_dwell_to_response(ui, &mut self.dwell_state, calib1_id, &btn_calib1) {
-                                                self.eye_tracker.recenter_center_gaze(screen_w, screen_h);
-                                                self.show_api_key_modal = false;
-                                            }
-                                        });
                                     });
 
                                 ui.add_space(8.0);
