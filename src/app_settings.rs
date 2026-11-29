@@ -1793,6 +1793,49 @@ impl OverlayApp {
                                     });
 
                                 ui.add_space(8.0);
+                                ui.separator();
+                                ui.add_space(6.0);
+
+                                // 5. Démarrage automatique avec le système (Autostart)
+                                ui.label(
+                                    egui::RichText::new(t!("ui.autostart_title"))
+                                        .size(12.0)
+                                        .color(theme.accent)
+                                        .strong(),
+                                );
+                                ui.add_space(2.0);
+                                ui.label(
+                                    egui::RichText::new(t!("ui.autostart_desc"))
+                                        .size(10.5)
+                                        .color(theme.text_secondary),
+                                );
+                                ui.add_space(4.0);
+
+                                egui::Frame::new()
+                                    .fill(theme.control_bg)
+                                    .stroke(egui::Stroke::new(1.0, theme.border_subtle))
+                                    .corner_radius(egui::CornerRadius::same(8))
+                                    .inner_margin(egui::Margin::symmetric(10, 8))
+                                    .show(ui, |ui| {
+                                        let mut autostart_on = crate::autostart::is_autostart_enabled();
+                                        let resp_autostart = ui.checkbox(
+                                            &mut autostart_on,
+                                            egui::RichText::new(t!("ui.autostart_checkbox"))
+                                                .size(11.5)
+                                                .color(theme.text_primary),
+                                        ).on_hover_text(t!("ui.autostart_tooltip"));
+                                        let id_autostart = ui.make_persistent_id("dwell_autostart_enabled");
+                                        let is_autostart_key = make_toggle_accessible(ui, &resp_autostart, theme.accent);
+                                        if resp_autostart.changed() || apply_dwell_to_response(ui, &mut self.dwell_state, id_autostart, &resp_autostart) || is_autostart_key {
+                                            let new_val = if resp_autostart.changed() { autostart_on } else { !autostart_on };
+                                            match crate::autostart::set_autostart(new_val) {
+                                                Ok(_) => play_earcon(Earcon::Success),
+                                                Err(_) => play_earcon(Earcon::Error),
+                                            }
+                                        }
+                                    });
+
+                                ui.add_space(8.0);
                                 ui.horizontal(|ui| {
                                     let close_a11y_btn = ui.button(t!("ui.btn_close"));
                                     let close_a11y_id = ui.make_persistent_id("dwell_close_a11y_tab");
