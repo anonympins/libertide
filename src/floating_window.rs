@@ -34,6 +34,16 @@ pub fn get_timber_color(speaker_id: usize) -> egui::Color32 {
     TIMBER_PALETTE[idx]
 }
 
+/// Interpole linéairement entre deux couleurs RGBA
+fn interpolate_color(c1: egui::Color32, c2: egui::Color32, factor: f32) -> egui::Color32 {
+    let f = factor.clamp(0.0, 1.0);
+    let r = (c1.r() as f32 + (c2.r() as f32 - c1.r() as f32) * f).round() as u8;
+    let g = (c1.g() as f32 + (c2.g() as f32 - c1.g() as f32) * f).round() as u8;
+    let b = (c1.b() as f32 + (c2.b() as f32 - c1.b() as f32) * f).round() as u8;
+    let a = (c1.a() as f32 + (c2.a() as f32 - c1.a() as f32) * f).round() as u8;
+    egui::Color32::from_rgba_unmultiplied(r, g, b, a)
+}
+
 pub struct ParsedSubtitleLine<'a> {
     pub speaker: Option<(usize, String)>,
     pub text: &'a str,
@@ -1333,16 +1343,73 @@ impl FloatingCard {
                                             let by = spec_rect.bottom() - bar_h;
                                             let bar_r = egui::Rect::from_min_max(egui::pos2(bx, by), egui::pos2(bx + bar_w, spec_rect.bottom()));
 
-                                            // Dégradé de couleurs en fonction des fréquences
-                                            let bar_color = if b < 5 {
-                                                egui::Color32::from_rgb(0, 210, 255) // Basses / Cyan
-                                            } else if b < 11 {
-                                                egui::Color32::from_rgb(40, 230, 150) // Médiums / Émeraude
+                                            // Emplacement fantôme en arrière-plan (silhouette des barres)
+                                            let ghost_r = egui::Rect::from_min_max(egui::pos2(bx, spec_rect.top()), egui::pos2(bx + bar_w, spec_rect.bottom()));
+                                            painter.rect_filled(ghost_r, egui::CornerRadius::same(2), egui::Color32::from_rgba_unmultiplied(255, 255, 255, 8));
+
+                                            // 1. Dégradé horizontal continu selon la fréquence (Basses -> Aigus)
+                                            let freq_t = (b as f32 / (num_bars as f32 - 1.0).max(1.0)).clamp(0.0, 1.0);
+                                            let base_color = if freq_t < 0.35 {
+                                                let f = freq_t / 0.35;
+                                                interpolate_color(egui::Color32::from_rgb(0, 210, 255), egui::Color32::from_rgb(0, 235, 135), f)
+                                            } else if freq_t < 0.70 {
+                                                let f = (freq_t - 0.35) / 0.35;
+                                                interpolate_color(egui::Color32::from_rgb(0, 235, 135), egui::Color32::from_rgb(255, 215, 30), f)
                                             } else {
-                                                egui::Color32::from_rgb(255, 195, 50) // Aigus / Doré
+                                                let f = (freq_t - 0.70) / 0.30;
+                                                interpolate_color(egui::Color32::from_rgb(255, 215, 30), egui::Color32::from_rgb(255, 60, 130), f)
                                             };
 
-                                            painter.rect_filled(bar_r, egui::CornerRadius::same(2), bar_color);
+                                            // 2. Dégradé vertical d'intensité (du bas de l'écran vers le pic sonore)
+                                            if bar_h <= 4.0 {
+                                                let low_color = egui::Color32::from_rgba_unmultiplied(
+                                                    (base_color.r() as f32 * 0.7) as u8,
+                                                    (base_color.g() as f32 * 0.7) as u8,
+                                                    (base_color.b() as f32 * 0.7) as u8,
+                                                    180,
+                                                );
+                                                painter.rect_filled(bar_r, egui::CornerRadius::same(2), low_color);
+                                            } else {
+                                                let num_slices = ((bar_h / 3.0).ceil() as usize).clamp(2, 10);
+                                                let slice_h = bar_h / num_slices as f32;
+                                                for s in 0..num_slices {
+                                                    let sy0 = (spec_rect.bottom() - (s + 1) as f32 * slice_h).max(by);
+                                                    let sy1 = spec_rect.bottom() - (s as f32 * slice_h);
+                                                    let slice_r = egui::Rect::from_min_max(egui::pos2(bx, sy0), egui::pos2(bx + bar_w, sy1));
+
+                                                    let height_t = (s as f32 / (num_slices - 1) as f32).clamp(0.0, 1.0);
+                                                    let lum = 0.55 + 0.55 * height_t;
+                                                    let r = ((base_color.r() as f32 * lum).min(255.0) + 20.0 * height_t).min(255.0) as u8;
+                                                    let g = ((base_color.g() as f32 * lum).min(255.0) + 20.0 * height_t).min(255.0) as u8;
+                                                    let b_col = ((base_color.b() as f32 * lum).min(255.0) + 20.0 * height_t).min(255.0) as u8;
+                                                    let alpha = (175.0 + 80.0 * height_t).min(255.0) as u8;
+                                                    let slice_color = egui::Color32::from_rgba_unmultiplied(r, g, b_col, alpha);
+
+                                                    let corner_radius = if s == num_slices - 1 {
+                                                        egui::CornerRadius { nw: 2, ne: 2, sw: 0, se: 0 }
+                                                    } else if s == 0 {
+                                                        egui::CornerRadius { nw: 0, ne: 0, sw: 1, se: 1 }
+                                                    } else {
+                                                        egui::CornerRadius::same(0)
+                                                    };
+                                                    painter.rect_filled(slice_r, corner_radius, slice_color);
+                                                }
+                                            }
+
+                                            // 3. Indicateur de crête lumineux au sommet
+                                            if bar_h > 5.0 {
+                                                let cap_r = egui::Rect::from_min_max(
+                                                    egui::pos2(bx, (by - 1.5).max(spec_rect.top())),
+                                                    egui::pos2(bx + bar_w, by + 0.5),
+                                                );
+                                                let cap_color = egui::Color32::from_rgba_unmultiplied(
+                                                    base_color.r().saturating_add(45),
+                                                    base_color.g().saturating_add(45),
+                                                    base_color.b().saturating_add(45),
+                                                    240,
+                                                );
+                                                painter.rect_filled(cap_r, egui::CornerRadius::same(1), cap_color);
+                                            }
                                         }
 
                                         ui.add_space(8.0);

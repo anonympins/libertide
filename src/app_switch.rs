@@ -9,7 +9,7 @@ use crate::ui;
 use crate::window_util::*;
 use crate::overlay::play_earcon_spatial;
 use crate::OverlayApp;
-use crate::fs_util::{read_env_var_from_file, write_env_var_to_file};
+use crate::fs_util::{write_env_var_to_file};
 
 pub static AUDITORY_SCANNING_ENABLED: AtomicBool = AtomicBool::new(true);
 
