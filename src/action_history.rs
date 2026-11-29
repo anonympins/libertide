@@ -11,8 +11,6 @@ use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 #[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_CLOSE};
 #[cfg(windows)]
-use crate::ui::mute_other_audio_sessions;
-#[cfg(windows)]
 use crate::window_util::is_window_hung;
 
 /// Opérations de compensation inversibles (Undo / Redo)

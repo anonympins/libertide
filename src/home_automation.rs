@@ -36,11 +36,8 @@ pub fn get_home_assistant_url() -> String {
 
 /// Récupère le jeton d'accès longue durée (Long-Lived Access Token) Home Assistant
 pub fn get_home_assistant_token() -> String {
-    std::env::var("HASS_TOKEN")
-        .ok()
-        .or_else(|| read_env_var_from_file(".env", "HASS_TOKEN"))
-        .or_else(|| std::env::var("HOME_ASSISTANT_TOKEN").ok())
-        .or_else(|| read_env_var_from_file(".env", "HOME_ASSISTANT_TOKEN"))
+    crate::fs_util::get_secret("HASS_TOKEN")
+        .or_else(|| crate::fs_util::get_secret("HOME_ASSISTANT_TOKEN"))
         .map(|s| s.trim().to_string())
         .unwrap_or_default()
 }
@@ -51,8 +48,9 @@ pub fn set_home_assistant_config(url: &str, token: &str) -> std::io::Result<()> 
     let clean_token = token.trim();
     std::env::set_var("HASS_URL", clean_url);
     write_env_var_to_file(".env", "HASS_URL", clean_url)?;
-    std::env::set_var("HASS_TOKEN", clean_token);
-    write_env_var_to_file(".env", "HASS_TOKEN", clean_token)?;
+    if let Err(e) = crate::fs_util::set_secret("HASS_TOKEN", clean_token) {
+        eprintln!("[Home Automation] Erreur sauvegarde token dans le trousseau: {e}");
+    }
     Ok(())
 }
 

@@ -740,9 +740,7 @@ pub async fn query_vlm_multimodal(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "Qwen/Qwen2.5-VL-3B-Instruct".to_string());
 
-    let explicit_key = std::env::var("QWENVL_API_KEY")
-        .ok()
-        .or_else(|| crate::fs_util::read_env_var_from_file(".env", "QWENVL_API_KEY"))
+    let explicit_key = crate::fs_util::get_secret("QWENVL_API_KEY")
         .unwrap_or_default();
 
     let fast_client = reqwest::Client::builder()
@@ -3937,10 +3935,8 @@ pub fn ensure_llama_model_downloaded_for_preset(
             use tokio::io::AsyncWriteExt;
 
             let mut req = client.get(&hf_url);
-            let hf_token = std::env::var("HF_TOKEN").ok()
-                .or_else(|| std::env::var("HUGGING_FACE_HUB_TOKEN").ok())
-                .or_else(|| crate::fs_util::read_env_var_from_file(".env", "HF_TOKEN"))
-                .or_else(|| crate::fs_util::read_env_var_from_file(".env", "HUGGING_FACE_HUB_TOKEN"));
+            let hf_token = crate::fs_util::get_secret("HF_TOKEN")
+                .or_else(|| crate::fs_util::get_secret("HUGGING_FACE_HUB_TOKEN"));
             if let Some(token) = hf_token {
                 let t = token.trim();
                 if !t.is_empty() {

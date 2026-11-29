@@ -1801,9 +1801,7 @@ pub fn detect_vlm_grounding_targets(
         .or_else(|| crate::fs_util::read_env_var_from_file(".env", "QWENVL_MODEL"))
         .unwrap_or_else(|| "Qwen/Qwen2.5-VL-3B-Instruct".to_string());
 
-    let api_key = std::env::var("QWENVL_API_KEY")
-        .ok()
-        .or_else(|| crate::fs_util::read_env_var_from_file(".env", "QWENVL_API_KEY"))
+    let api_key = crate::fs_util::get_secret("QWENVL_API_KEY")
         .unwrap_or_default();
 
     let handle = std::thread::spawn(move || {
