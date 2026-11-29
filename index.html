@@ -672,10 +672,9 @@
 
             <div class="card">
                 <div class="card-icon">🔘</div>
-                <h3 data-i18n="feat3Title">Contacteur Unique & Passerelle Mobile</h3>
+                <h3 data-i18n="feat3Title">Contacteur Unique, Mode 2 Contacteurs & BCI</h3>
                 <p data-i18n="feat3Desc">
-                    Parcours par balayage hiérarchique (Fenêtre ➔ Zone ➔ Bouton). Transformez n'importe quel smartphone,
-                    tablette ou carte ESP32 en contacteur sans fil avec retour haptique.
+                    Navigation au contacteur unique ou balayage pas-à-pas à deux contacteurs (Step / Select), balayage auditif chuchoté et récepteur BCI/LSL. Transformez n'importe quel smartphone, tablette ou ESP32 en contacteur sans fil.
                 </p>
             </div>
 
@@ -819,6 +818,7 @@
                         <li>« <em>Mode contacteur</em> » ou « <em>Mode survol</em> »</li>
                         <li>« <em>Active la dictée vocale</em> » ➔ « <em>À la ligne</em> », « <em>Efface le mot</em> »</li>
                         <li>« <em>Ouvre le clavier virtuel</em> » ou « <em>Affiche la grille CAA</em> »</li>
+                        <li>« <em>Active le démarrage automatique</em> » ou « <em>Vérifie l'autostart</em> »</li>
                         <li>« <em>Focus sur le Bloc-notes et écris bonjour</em> »</li>
                     </ul>
                 </div>
@@ -900,7 +900,7 @@
     <div id="lightbox-modal" class="lightbox-modal" role="dialog" aria-modal="true" aria-hidden="true" onclick="if(event.target === this) closeLightbox()">
         <button id="lightbox-close-btn" class="lightbox-btn lightbox-close" aria-label="Fermer" onclick="closeLightbox()">&times;</button>
         <button class="lightbox-btn lightbox-prev" aria-label="Précédent" onclick="prevLightbox()">&#10094;</button>
-        
+
         <div class="lightbox-content">
             <img id="lightbox-img" src="" alt="">
             <div id="lightbox-caption" class="lightbox-caption"></div>
@@ -924,8 +924,8 @@
             feat1Desc: "Contrôlez le pointeur avec votre simple webcam via notre réseau neuronal local (L2CS-Net ONNX), ou connectez vos eye-trackers dédiés (Tobii, GazePoint GP3) en OpenGaze et OpenTrack.",
             feat2Title: "Ciblage Anti-Tremblement & Badges",
             feat2Desc: "Des badges dorés numérotés se superposent sur chaque contrôle. Dites \"clique 3\" ou tapez le chiffre pour valider sans effort de précision millimétrique.",
-            feat3Title: "Contacteur Unique & Passerelle Mobile",
-            feat3Desc: "Parcours par balayage hiérarchique (Fenêtre ➔ Zone ➔ Bouton). Transformez n'importe quel smartphone, tablette ou carte ESP32 en contacteur sans fil avec retour haptique.",
+            feat3Title: "Contacteur Unique, Mode 2 Contacteurs & BCI",
+            feat3Desc: "Navigation au contacteur unique ou balayage pas-à-pas à deux contacteurs (Step / Select), balayage auditif chuchoté et récepteur BCI/LSL. Transformez n'importe quel smartphone, tablette ou ESP32 en contacteur sans fil.",
             feat4Title: "Dictée Vocale 100% Locale (Whisper)",
             feat4Desc: "Dictez vos textes, courriels et documents sans latence. Aucune donnée vocale ou médicale ne transite par le cloud.",
             feat5Title: "Domotique & Chambre Médicale",
@@ -967,7 +967,7 @@
             cmdA11yTitle: "Pilotage Numéroté, Dictée & Contacteur",
             cmdBadgeA11y: "Zéro Précision Requise",
             cmdA11yDesc: "Contrôle total au contacteur unique, à la voix ou avec des tremblements sévères.",
-            cmdA11yList: "<li>« <em>Clique 4</em> » ou « <em>Clique sur Connexion</em> »</li><li>« <em>Mode contacteur</em> » ou « <em>Mode survol</em> »</li><li>« <em>Active la dictée vocale</em> » ➔ « <em>À la ligne</em> », « <em>Efface le mot</em> »</li><li>« <em>Ouvre le clavier virtuel</em> » ou « <em>Affiche la grille CAA</em> »</li><li>« <em>Focus sur le Bloc-notes et écris bonjour</em> »</li>",
+            cmdA11yList: "<li>« <em>Clique 4</em> » ou « <em>Clique sur Connexion</em> »</li><li>« <em>Mode contacteur</em> » ou « <em>Mode survol</em> »</li><li>« <em>Active la dictée vocale</em> » ➔ « <em>À la ligne</em> », « <em>Efface le mot</em> »</li><li>« <em>Ouvre le clavier virtuel</em> » ou « <em>Affiche la grille CAA</em> »</li><li>« <em>Active le démarrage automatique</em> » ou « <em>Vérifie l'autostart</em> »</li><li>« <em>Focus sur le Bloc-notes et écris bonjour</em> »</li>",
             cmdTwitchTitle: "Twitch Chat & Espace de Travail",
             cmdBadgeTwitch: "Social & Fenêtres",
             cmdTwitchDesc: "Suivi du chat vocal Twitch en direct et organisation ergonomique des fenêtres d'écran.",
@@ -1000,8 +1000,8 @@
             feat1Desc: "Control your mouse pointer using an ordinary webcam with our local neural network (L2CS-Net ONNX), or plug in dedicated eye-trackers (Tobii, GazePoint GP3) via OpenGaze & OpenTrack.",
             feat2Title: "Anti-Tremor Targeting & Numbered Badges",
             feat2Desc: "Gold numbered badges automatically overlay all UI controls. Say \"click 3\" or type the number to activate targets effortlessly without pixel-perfect precision.",
-            feat3Title: "Single-Switch & Mobile Gateway",
-            feat3Desc: "Hierarchical scanning navigation (Window ➔ Zone ➔ Button). Turn any smartphone, tablet, or ESP32 board into a wireless switch with haptic feedback.",
+            feat3Title: "Single-Switch, Two-Switch Step Scanning & BCI",
+            feat3Desc: "Single-switch navigation, stress-free two-switch step scanning (Step / Select), auditory whispering, and BCI/LSL stream ingestion. Turn any phone or ESP32 into a wireless switch.",
             feat4Title: "100% Local Voice Dictation (Whisper)",
             feat4Desc: "Dictate emails, documents, and messages with zero cloud latency. No audio or medical data ever leaves your device.",
             feat5Title: "Smart Home & Hospital Bed Automation",
@@ -1043,7 +1043,7 @@
             cmdA11yTitle: "Numbered Badges, Dictation & Switch",
             cmdBadgeA11y: "Zero Precision Needed",
             cmdA11yDesc: "Full control using single switches, voice triggers, or severe tremor compensation.",
-            cmdA11yList: "<li>“<em>Click 4</em>” or “<em>Click Login</em>”</li><li>“<em>Switch access mode</em>” or “<em>Dwell click mode</em>”</li><li>“<em>Start voice dictation</em>” ➔ “<em>New line</em>”, “<em>Delete word</em>”</li><li>“<em>Open virtual keyboard</em>” or “<em>Show AAC grid</em>”</li><li>“<em>Focus Notepad and type hello</em>”</li>",
+            cmdA11yList: "<li>“<em>Click 4</em>” or “<em>Click Login</em>”</li><li>“<em>Switch access mode</em>” or “<em>Dwell click mode</em>”</li><li>“<em>Start voice dictation</em>” ➔ “<em>New line</em>”, “<em>Delete word</em>”</li><li>“<em>Open virtual keyboard</em>” or “<em>Show AAC grid</em>”</li><li>“<em>Enable autostart</em>” or “<em>Check autostart</em>”</li><li>“<em>Focus Notepad and type hello</em>”</li>",
             cmdTwitchTitle: "Twitch Chat & Window Management",
             cmdBadgeTwitch: "Social & Layout",
             cmdTwitchDesc: "Real-time Twitch audio chat synthesis and adaptive on-screen window management.",
@@ -1119,7 +1119,7 @@
             cmdA11yTitle: "Nummeriertes Zielen, Diktat & Taster",
             cmdBadgeA11y: "Keine Präzision Erforderlich",
             cmdA11yDesc: "Volle Kontrolle per Einzeltaster, Stimme oder bei starkem Tremor.",
-            cmdA11yList: "<li>„<em>Klick 4</em>“ oder „<em>Klicke auf Anmelden</em>“</li><li>„<em>Taster-Modus aktivieren</em>“ oder „<em>Verweilklick-Modus</em>“</li><li>„<em>Sprachdiktat starten</em>“ ➔ „<em>Neue Zeile</em>“, „<em>Wort löschen</em>“</li><li>„<em>Virtuelle Tastatur öffnen</em>“ oder „<em>UK-Tafel anzeigen</em>“</li><li>„<em>Fokus auf Editor und Hallo schreiben</em>“</li>",
+            cmdA11yList: "<li>„<em>Klick 4</em>“ oder „<em>Klicke auf Anmelden</em>“</li><li>„<em>Taster-Modus aktivieren</em>“ oder „<em>Verweilklick-Modus</em>“</li><li>„<em>Sprachdiktat starten</em>“ ➔ „<em>Neue Zeile</em>“, „<em>Wort löschen</em>“</li><li>„<em>Virtuelle Tastatur öffnen</em>“ oder „<em>UK-Tafel anzeigen</em>“</li><li>„<em>Autostart aktivieren</em>“ oder „<em>Autostart prüfen</em>“</li><li>„<em>Fokus auf Editor und Hallo schreiben</em>“</li>",
             cmdTwitchTitle: "Twitch-Chat & Fensterverwaltung",
             cmdBadgeTwitch: "Social & Fenster",
             cmdTwitchDesc: "Echtzeit-Sprachwiedergabe des Twitch-Chats und ergonomische Fensteranordnung.",
@@ -1195,7 +1195,7 @@
             cmdA11yTitle: "Control Numerado, Dictado y Conmutador",
             cmdBadgeA11y: "Cero Precisión Requerida",
             cmdA11yDesc: "Control absoluto con un solo pulsador, por voz o con temblores intensos.",
-            cmdA11yList: "<li>«<em>Haz clic en 4</em>» o «<em>Haz clic en Iniciar sesión</em>»</li><li>«<em>Modo conmutador</em>» o «<em>Modo fijación</em>»</li><li>«<em>Activa el dictado de voz</em>» ➔ «<em>Punto y aparte</em>», «<em>Borra la palabra</em>»</li><li>«<em>Abre el teclado virtual</em>» o «<em>Muestra el tablero CAA</em>»</li><li>«<em>Ve al Bloc de notas y escribe hola</em>»</li>",
+            cmdA11yList: "<li>«<em>Haz clic en 4</em>» o «<em>Haz clic en Iniciar sesión</em>»</li><li>«<em>Modo conmutador</em>» o «<em>Modo fijación</em>»</li><li>«<em>Activa el dictado de voz</em>» ➔ «<em>Punto y aparte</em>», «<em>Borra la palabra</em>»</li><li>«<em>Abre el teclado virtual</em>» o «<em>Muestra el tablero CAA</em>»</li><li>«<em>Activar inicio automático</em>» o «<em>Comprobar inicio automático</em>»</li><li>«<em>Ve al Bloc de notas y escribe hola</em>»</li>",
             cmdTwitchTitle: "Chat de Twitch y Organización de Ventanas",
             cmdBadgeTwitch: "Social y Ventanas",
             cmdTwitchDesc: "Lectura oral del chat de Twitch en vivo y distribución ágil de las ventanas en pantalla.",
@@ -1271,7 +1271,7 @@
             cmdA11yTitle: "Puntamento Numerato, Dettatura e Sensore",
             cmdBadgeA11y: "Zero Precisione Richiesta",
             cmdA11yDesc: "Controllo totale a sensore singolo, con la voce o in presenza di forti tremori.",
-            cmdA11yList: "<li>«<em>Clicca 4</em>» o «<em>Clicca su Accedi</em>»</li><li>«<em>Modalità sensore</em>» o «<em>Modalità sosta</em>»</li><li>«<em>Attiva la dettatura vocale</em>» ➔ «<em>A capo</em>», «<em>Cancella parola</em>»</li><li>«<em>Apri la tastiera virtuale</em>» o «<em>Mostra tabella CAA</em>»</li><li>«<em>Vai sul Blocco note e scrivi ciao</em>»</li>",
+            cmdA11yList: "<li>«<em>Clicca 4</em>» o «<em>Clicca su Accedi</em>»</li><li>«<em>Modalità sensore</em>» o «<em>Modalità sosta</em>»</li><li>«<em>Attiva la dettatura vocale</em>» ➔ «<em>A capo</em>», «<em>Cancella parola</em>»</li><li>«<em>Apri la tastiera virtuale</em>» o «<em>Mostra tabella CAA</em>»</li><li>«<em>Attiva avvio automatico</em>» o «<em>Verifica avvio automatico</em>»</li><li>«<em>Vai sul Blocco note e scrivi ciao</em>»</li>",
             cmdTwitchTitle: "Chat Twitch e Gestione Finestre",
             cmdBadgeTwitch: "Social e Finestre",
             cmdTwitchDesc: "Sintesi vocale in tempo reale della chat di Twitch e organizzazione ordinata delle finestre.",
@@ -1347,7 +1347,7 @@
             cmdA11yTitle: "番号指定クリック・音声入力・スイッチ",
             cmdBadgeA11y: "精密操作不要",
             cmdA11yDesc: "手元の震えや四肢麻痺があっても、ワンボタンスイッチや声だけで確実に入力。",
-            cmdA11yList: "<li>「<em>4番をクリック</em>」または「<em>ログインを押して</em>」</li><li>「<em>スイッチモード</em>」または「<em>滞留クリックモード</em>」</li><li>「<em>音声入力を開始</em>」 ➔ 「<em>改行</em>」「<em>一語削除</em>」</li><li>「<em>仮想キーボードを開いて</em>」または「<em>AACボードを表示</em>」</li><li>「<em>メモ帳を開いてこんにちはと入力</em>」</li>",
+            cmdA11yList: "<li>「<em>4番をクリック</em>」または「<em>ログインを押して</em>」</li><li>「<em>スイッチモード</em>」または「<em>滞留クリックモード</em>」</li><li>「<em>音声入力を開始</em>」 ➔ 「<em>改行</em>」「<em>一語削除</em>」</li><li>「<em>仮想キーボードを開いて</em>」または「<em>AACボードを表示</em>」</li><li>「<em>自動起動を有効にして</em>」または「<em>自動起動の確認</em>」</li><li>「<em>メモ帳を開いてこんにちはと入力</em>」</li>",
             cmdTwitchTitle: "Twitchチャット読上＆ウィンドウ配置",
             cmdBadgeTwitch: "配信チャット＆ウィンドウ",
             cmdTwitchDesc: "Twitchチャットのリアルタイム音声読み上げや、画面上のウィンドウ整列をアシスト。",
@@ -1423,7 +1423,7 @@
             cmdA11yTitle: "Controle Numerado, Ditado e Acionador",
             cmdBadgeA11y: "Sem Precisão Milimétrica",
             cmdA11yDesc: "Navegação por botão único, fala ou em situações de tremores intensos.",
-            cmdA11yList: "<li>«<em>Clica no 4</em>» ou «<em>Clica em Entrar</em>»</li><li>«<em>Modo acionador</em>» ou «<em>Modo de fixação</em>»</li><li>«<em>Ativa o ditado por voz</em>» ➔ «<em>Nova linha</em>», «<em>Apaga a palavra</em>»</li><li>«<em>Abre o teclado virtual</em>» ou «<em>Mostra a prancha CAA</em>»</li><li>«<em>Abre o Bloco de Notas e escreve olá</em>»</li>",
+            cmdA11yList: "<li>«<em>Clica no 4</em>» ou «<em>Clica em Entrar</em>»</li><li>«<em>Modo acionador</em>» ou «<em>Modo de fixação</em>»</li><li>«<em>Ativa o ditado por voz</em>» ➔ «<em>Nova linha</em>», «<em>Apaga a palavra</em>»</li><li>«<em>Abre o teclado virtual</em>» ou «<em>Mostra a prancha CAA</em>»</li><li>«<em>Ativar inicialização automática</em>» ou «<em>Verificar inicialização</em>»</li><li>«<em>Abre o Bloco de Notas e escreve olá</em>»</li>",
             cmdTwitchTitle: "Chat da Twitch e Organização de Janelas",
             cmdBadgeTwitch: "Social e Janelas",
             cmdTwitchDesc: "Leitura sintetizada do chat da Twitch e disposição organizada das janelas no monitor.",
@@ -1499,7 +1499,7 @@
             cmdA11yTitle: "Управление по номерам, диктовка и кнопка",
             cmdBadgeA11y: "Точность не требуется",
             cmdA11yDesc: "Полный контроль через одну кнопку-переключатель, голосом или при сильном треморе.",
-            cmdA11yList: "<li>«<em>Нажми 4</em>» или «<em>Нажми кнопку Войти</em>»</li><li>«<em>Режим переключателя</em>» или «<em>Режим фиксации взгляда</em>»</li><li>«<em>Включи диктовку</em>» ➔ «<em>С новой строки</em>», «<em>Удали слово</em>»</li><li>«<em>Открой экранную клавиатуру</em>» или «<em>Покажи сетку ААК</em>»</li><li>«<em>Перейди в Блокнот и напиши привет</em>»</li>",
+            cmdA11yList: "<li>«<em>Нажми 4</em>» или «<em>Нажми кнопку Войти</em>»</li><li>«<em>Режим переключателя</em>» или «<em>Режим фиксации взгляда</em>»</li><li>«<em>Включи диктовку</em>» ➔ «<em>С новой строки</em>», «<em>Удали слово</em>»</li><li>«<em>Открой экранную клавиатуру</em>» или «<em>Покажи сетку ААК</em>»</li><li>«<em>Включи автозагрузку</em>» или «<em>Проверь автозапуск</em>»</li><li>«<em>Перейди в Блокнот и напиши привет</em>»</li>",
             cmdTwitchTitle: "Чат Twitch и окна",
             cmdBadgeTwitch: "Общение и экраны",
             cmdTwitchDesc: "Голосовое воспроизведение чата Twitch в реальном времени и эргономичная раскладка окон.",
@@ -1575,7 +1575,7 @@
             cmdA11yTitle: "编号点击、语音听写与单按键开关",
             cmdBadgeA11y: "零精度要求",
             cmdA11yDesc: "专为单开关按键、语音控制或严重手部震颤设计的全方位无障碍交互。",
-            cmdA11yList: "<li>“<em>点击 4</em>” 或 “<em>点击登录按钮</em>”</li><li>“<em>切换到开关控制模式</em>” 或 “<em>悬停点击模式</em>”</li><li>“<em>开启语音听写</em>” ➔ “<em>换行</em>”、“<em>删除刚才的词</em>”</li><li>“<em>打开虚拟键盘</em>” 或 “<em>显示 AAC 辅助沟通板</em>”</li><li>“<em>聚焦到记事本并输入你好</em>”</li>",
+            cmdA11yList: "<li>“<em>点击 4</em>” 或 “<em>点击登录按钮</em>”</li><li>“<em>切换到开关控制模式</em>” 或 “<em>悬停点击模式</em>”</li><li>“<em>开启语音听写</em>” ➔ “<em>换行</em>”、“<em>删除刚才的词</em>”</li><li>“<em>打开虚拟键盘</em>” 或 “<em>显示 AAC 辅助沟通板</em>”</li><li>“<em>启用开机自启</em>” 或 “<em>检查开机启动状态</em>”</li><li>“<em>聚焦到记事本并输入你好</em>”</li>",
             cmdTwitchTitle: "Twitch 弹幕朗读与窗口布局",
             cmdBadgeTwitch: "社交与窗口管理",
             cmdTwitchDesc: "实时将 Twitch 弹幕朗读为语音，并智能整理与排列屏幕窗口。",
