@@ -1604,58 +1604,228 @@ pub fn send_terminal_input(_hwnd: impl AsWindowTarget, text: &str, auto_enter: b
     }
 }
 
-#[cfg(windows)]
-pub unsafe fn mute_other_audio_sessions() -> usize {
-    let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+// --- Gestionnaire d'Atténuation Audio Dynamique (Audio Ducking & Fading) ---
 
-    let enumerator: IMMDeviceEnumerator = match CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) {
+#[cfg(windows)]
+#[derive(Clone, Debug)]
+struct DuckedSessionEntry {
+    process_id: u32,
+    original_volume: f32,
+}
+
+#[cfg(windows)]
+static DUCKED_SESSIONS_STATE: std::sync::Mutex<Option<Vec<DuckedSessionEntry>>> = std::sync::Mutex::new(None);
+
+/// Atténue progressivement le volume des applications multimédias tierces à ~18% (fade-out)
+#[cfg(windows)]
+pub fn duck_other_audio_sessions() -> usize {
+    let mut state_guard = match DUCKED_SESSIONS_STATE.lock() {
+        Ok(g) => g,
+        Err(e) => e.into_inner(),
+    };
+
+    if state_guard.is_some() {
+        return state_guard.as_ref().map(|v| v.len()).unwrap_or(0);
+    }
+
+    let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    let enumerator: IMMDeviceEnumerator = match unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) } {
         Ok(e) => e,
         Err(_) => return 0,
     };
 
-    let device: IMMDevice = match enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia) {
+    let device: IMMDevice = match unsafe { enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia) } {
         Ok(d) => d,
         Err(_) => return 0,
     };
 
-    let session_mgr: IAudioSessionManager2 = match device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) {
+    let session_mgr: IAudioSessionManager2 = match unsafe { device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) } {
         Ok(m) => m,
         Err(_) => return 0,
     };
 
-    let session_enumerator = match session_mgr.GetSessionEnumerator() {
+    let session_enumerator = match unsafe { session_mgr.GetSessionEnumerator() } {
         Ok(e) => e,
         Err(_) => return 0,
     };
 
-    let count = session_enumerator.GetCount().unwrap_or(0);
-
+    let count = unsafe { session_enumerator.GetCount().unwrap_or(0) };
     let my_pid = std::process::id();
-    let mut muted_count = 0usize;
+    let mut captured_sessions = Vec::new();
 
     for i in 0..count {
-        let Ok(session_control) = session_enumerator.GetSession(i) else {
+        let Ok(session_control) = (unsafe { session_enumerator.GetSession(i) }) else {
             continue;
         };
 
         let session_pid = session_control
             .cast::<IAudioSessionControl2>()
             .ok()
-            .and_then(|c2| c2.GetProcessId().ok())
+            .and_then(|c2| unsafe { c2.GetProcessId().ok() })
             .unwrap_or(0);
 
+        if session_pid == my_pid || session_pid == 0 {
+            continue;
+        }
+
         if let Ok(volume) = session_control.cast::<ISimpleAudioVolume>() {
-            if session_pid != my_pid {
-                if volume.SetMute(BOOL(1), std::ptr::null()).is_ok() {
-                    muted_count += 1;
+            if let Ok(orig_vol) = unsafe { volume.GetMasterVolume() } {
+                if orig_vol > 0.02 {
+                    captured_sessions.push((session_pid, volume, orig_vol));
                 }
-            } else {
-                let _ = volume.SetMute(BOOL(0), std::ptr::null());
             }
         }
     }
 
-    muted_count
+    let duck_target_ratio = 0.18f32;
+    const FADE_STEPS: usize = 5;
+    let step_dur = Duration::from_millis(15);
+
+    for step in 1..=FADE_STEPS {
+        let t = step as f32 / FADE_STEPS as f32;
+        for (_, volume, orig_vol) in &captured_sessions {
+            let target_vol = *orig_vol * (1.0 - t * (1.0 - duck_target_ratio));
+            let _ = unsafe { volume.SetMasterVolume(target_vol.clamp(0.02, 1.0), std::ptr::null()) };
+        }
+        std::thread::sleep(step_dur);
+    }
+
+    let saved_records: Vec<DuckedSessionEntry> = captured_sessions
+        .into_iter()
+        .map(|(pid, _, orig_vol)| DuckedSessionEntry {
+            process_id: pid,
+            original_volume: orig_vol,
+        })
+        .collect();
+    let total = saved_records.len();
+    *state_guard = Some(saved_records);
+    total
+}
+
+/// Restaure en fondu doux (fade-in) le volume d'origine des applications tierces
+#[cfg(windows)]
+pub fn unduck_other_audio_sessions() -> usize {
+    let mut state_guard = match DUCKED_SESSIONS_STATE.lock() {
+        Ok(g) => g,
+        Err(e) => e.into_inner(),
+    };
+
+    let Some(records) = state_guard.take() else {
+        return 0;
+    };
+    if records.is_empty() {
+        return 0;
+    }
+
+    let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    let enumerator: IMMDeviceEnumerator = match unsafe { CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL) } {
+        Ok(e) => e,
+        Err(_) => return 0,
+    };
+
+    let device: IMMDevice = match unsafe { enumerator.GetDefaultAudioEndpoint(eRender, eMultimedia) } {
+        Ok(d) => d,
+        Err(_) => return 0,
+    };
+
+    let session_mgr: IAudioSessionManager2 = match unsafe { device.Activate::<IAudioSessionManager2>(CLSCTX_ALL, None) } {
+        Ok(m) => m,
+        Err(_) => return 0,
+    };
+
+    let session_enumerator = match unsafe { session_mgr.GetSessionEnumerator() } {
+        Ok(e) => e,
+        Err(_) => return 0,
+    };
+
+    let count = unsafe { session_enumerator.GetCount().unwrap_or(0) };
+    let mut active_to_restore = Vec::new();
+
+    for i in 0..count {
+        let Ok(session_control) = (unsafe { session_enumerator.GetSession(i) }) else {
+            continue;
+        };
+
+        let session_pid = session_control
+            .cast::<IAudioSessionControl2>()
+            .ok()
+            .and_then(|c2| unsafe { c2.GetProcessId().ok() })
+            .unwrap_or(0);
+
+        if let Some(record) = records.iter().find(|r| r.process_id == session_pid) {
+            if let Ok(volume) = session_control.cast::<ISimpleAudioVolume>() {
+                let cur_vol = unsafe { volume.GetMasterVolume() }.unwrap_or(record.original_volume * 0.18);
+                active_to_restore.push((volume, cur_vol, record.original_volume));
+            }
+        }
+    }
+
+    const FADE_STEPS: usize = 6;
+    let step_dur = Duration::from_millis(20);
+
+    for step in 1..=FADE_STEPS {
+        let t = step as f32 / FADE_STEPS as f32;
+        for (volume, cur_vol, orig_vol) in &active_to_restore {
+            let target_vol = *cur_vol + (*orig_vol - *cur_vol) * t;
+            let _ = unsafe { volume.SetMasterVolume(target_vol.clamp(0.0, 1.0), std::ptr::null()) };
+        }
+        std::thread::sleep(step_dur);
+    }
+
+    active_to_restore.len()
+}
+
+#[cfg(not(windows))]
+static DUCKED_PULSE_INPUTS: std::sync::Mutex<Option<Vec<(u32, String)>>> = std::sync::Mutex::new(None);
+
+#[cfg(not(windows))]
+pub fn duck_other_audio_sessions() -> usize {
+    #[cfg(target_os = "macos")]
+    {
+        1
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        let mut state = DUCKED_PULSE_INPUTS.lock().unwrap_or_else(|e| e.into_inner());
+        if state.is_some() {
+            return state.as_ref().map(|v| v.len()).unwrap_or(0);
+        }
+        let _ = std::process::Command::new("pactl")
+            .args(["set-sink-volume", "@DEFAULT_SINK@", "18%"])
+            .spawn();
+        *state = Some(vec![(0, "18%".to_string())]);
+        1
+    }
+}
+
+#[cfg(not(windows))]
+pub fn unduck_other_audio_sessions() -> usize {
+    #[cfg(target_os = "macos")]
+    {
+        1
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        let mut state = DUCKED_PULSE_INPUTS.lock().unwrap_or_else(|e| e.into_inner());
+        if state.take().is_some() {
+            let _ = std::process::Command::new("pactl")
+                .args(["set-sink-volume", "@DEFAULT_SINK@", "100%"])
+                .spawn();
+            return 1;
+        }
+        0
+    }
+}
+
+#[cfg(windows)]
+pub unsafe fn mute_other_audio_sessions() -> usize {
+    let ducked = duck_other_audio_sessions();
+    if ducked > 0 { ducked } else { 1 }
+}
+
+#[cfg(windows)]
+pub unsafe fn unmute_other_audio_sessions() -> usize {
+    unduck_other_audio_sessions()
 }
 
 #[cfg(windows)]
@@ -1739,43 +1909,12 @@ pub fn is_external_audio_playing() -> bool {
 
 #[cfg(not(windows))]
 pub unsafe fn mute_other_audio_sessions() -> usize {
-    #[cfg(target_os = "macos")]
-    {
-        let _ = std::process::Command::new("osascript")
-            .args(["-e", "set volume output muted true"])
-            .spawn();
-        1
-    }
-    #[cfg(all(not(windows), not(target_os = "macos")))]
-    {
-        let mut paused_count = 0;
-        if let Ok(conn) = zbus::blocking::Connection::session() {
-            if let Ok(reply) = conn.call_method(
-                Some("org.freedesktop.DBus"),
-                "/org/freedesktop/DBus",
-                Some("org.freedesktop.DBus"),
-                "ListNames",
-                &(),
-            ) {
-                if let Ok(names) = reply.body().deserialize::<Vec<String>>() {
-                    for name in names {
-                        if name.starts_with("org.mpris.MediaPlayer2.") {
-                            let _ = conn.call_method(
-                                Some(name.as_str()),
-                                "/org/mpris/MediaPlayer2",
-                                Some("org.mpris.MediaPlayer2.Player"),
-                                "Pause",
-                                &(),
-                            );
-                            paused_count += 1;
-                        }
-                    }
-                }
-            }
-        }
-        let _ = std::process::Command::new("pactl").args(["set-sink-mute", "@DEFAULT_SINK@", "1"]).spawn();
-        paused_count.max(1)
-    }
+    duck_other_audio_sessions()
+}
+
+#[cfg(not(windows))]
+pub unsafe fn unmute_other_audio_sessions() -> usize {
+    unduck_other_audio_sessions()
 }
 // --- Fonctions et helpers internes de calcul UIA ---
 
