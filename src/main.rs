@@ -201,6 +201,10 @@ pub struct OverlayApp {
     hass_token_input: String,
     knx_gateway_input: String,
     hass_status_feedback: Option<String>,
+    knx_aliases: Vec<(String, String)>,
+    knx_alias_name_input: String,
+    knx_alias_addr_input: String,
+    knx_alias_error: Option<String>,
 
     // Options d'accessibilité et presets cumulatifs
     active_disability_presets: std::collections::BTreeSet<DisabilityPreset>,
@@ -362,6 +366,7 @@ impl OverlayApp {
         let hass_url_input = crate::home_automation::get_home_assistant_url();
         let hass_token_input = crate::home_automation::get_home_assistant_token();
         let knx_gateway_input = crate::home_automation::get_knx_gateway_ip();
+        let knx_aliases = crate::home_automation::get_knx_aliases();
 
         let active_disability_presets: std::collections::BTreeSet<DisabilityPreset> = if !has_explicit_presets {
             let mut presets = std::collections::BTreeSet::new();
@@ -589,6 +594,10 @@ impl OverlayApp {
             hass_token_input,
             knx_gateway_input,
             hass_status_feedback: None,
+            knx_aliases,
+            knx_alias_name_input: String::new(),
+            knx_alias_addr_input: String::new(),
+            knx_alias_error: None,
 
             active_disability_presets,
             auto_read_agent_messages,
@@ -1326,6 +1335,8 @@ impl eframe::App for OverlayApp {
                         || m.has_focus(egui::Id::NULL.with("hass_url_input_field"))
                         || m.has_focus(egui::Id::NULL.with("hass_token_input_field"))
                         || m.has_focus(egui::Id::NULL.with("knx_gateway_input_field"))
+                        || m.has_focus(egui::Id::NULL.with("knx_alias_name_input_field"))
+                        || m.has_focus(egui::Id::NULL.with("knx_alias_addr_input_field"))
                 }));
         let is_typing = !self.is_hidden && is_libertide_fg && (self.show_api_key_modal || is_egui_text_focused);
         crate::automation::IS_USER_TYPING.store(is_typing, Ordering::Relaxed);

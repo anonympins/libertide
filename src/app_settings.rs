@@ -721,7 +721,19 @@ impl OverlayApp {
                                     self.hass_url_input = crate::home_automation::get_home_assistant_url();
                                     self.hass_token_input = crate::home_automation::get_home_assistant_token();
                                     self.knx_gateway_input = crate::home_automation::get_knx_gateway_ip();
+                                    self.knx_aliases = crate::home_automation::get_knx_aliases();
+                                    self.knx_alias_error = None;
                                     self.hass_status_feedback = None;
+
+                                    // Interrogation asynchrone des états réels du bus KNX / Home Assistant
+                                    let ctx_clone = ctx.clone();
+                                    let aliases_to_sync = self.knx_aliases.clone();
+                                    std::thread::spawn(move || {
+                                        for (name, addr) in &aliases_to_sync {
+                                            let _ = crate::home_automation::fetch_knx_state_from_ha_or_cache(name, addr);
+                                            ctx_clone.request_repaint();
+                                        }
+                                    });
                                 }
                             });
                         });
@@ -3657,6 +3669,7 @@ impl OverlayApp {
                                     .corner_radius(egui::CornerRadius::same(8))
                                     .inner_margin(egui::Margin::symmetric(10, 8))
                                     .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
                                         ui.label(egui::RichText::new(t!("home_automation.server_header")).size(11.0).color(Color32::WHITE).strong());
                                         ui.add_space(2.0);
 
@@ -3771,6 +3784,328 @@ impl OverlayApp {
                                         ui.add_space(8.0);
                                         ui.separator();
                                         ui.add_space(4.0);
+
+                                        // Section Adresses de groupe KNX (X/Y/Z) & Fonctions nommées
+                                        ui.label(
+                                            egui::RichText::new(t!("home_automation.knx_functions_title"))
+                                                .size(11.5)
+                                                .color(Color32::WHITE)
+                                                .strong(),
+                                        );
+                                        ui.add_space(2.0);
+                                        ui.label(
+                                            egui::RichText::new(t!("home_automation.knx_functions_desc"))
+                                            .size(10.5)
+                                            .color(theme.text_secondary),
+                                        );
+                                        ui.add_space(4.0);
+
+                                        egui::Frame::new()
+                                            .fill(theme.control_bg)
+                                            .stroke(egui::Stroke::new(1.0, theme.border_subtle))
+                                            .corner_radius(egui::CornerRadius::same(8))
+                                            .inner_margin(egui::Margin::symmetric(10, 8))
+                                            .show(ui, |ui| {
+                                                ui.set_width(ui.available_width());
+                                                ui.label(
+                                                    egui::RichText::new(t!("home_automation.knx_new_func_title"))
+                                                        .size(11.0)
+                                                        .color(theme.accent)
+                                                        .strong(),
+                                                );
+                                                ui.add_space(5.0);
+
+                                                let avail = ui.available_width();
+                                                ui.horizontal_wrapped(|ui| {
+                                                    ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
+                                                    ui.label(egui::RichText::new(t!("home_automation.knx_name_label")).size(11.0).color(Color32::WHITE));
+                                                    let name_input_id = egui::Id::NULL.with("knx_alias_name_input_field");
+                                                    let name_w = ((avail - 210.0) * 0.58).clamp(130.0, 220.0);
+                                                    let name_ph = t!("home_automation.knx_name_placeholder").to_string();
+                                                    render_accessible_input(
+                                                        ui,
+                                                        name_input_id,
+                                                        &mut self.knx_alias_name_input,
+                                                        &name_ph,
+                                                        false,
+                                                        Some(name_w),
+                                                        None,
+                                                        false,
+                                                        theme,
+                                                    ).on_hover_text(t!("home_automation.knx_name_tooltip"));
+
+                                                    let addr_w = ((avail - 210.0) * 0.42).clamp(100.0, 140.0);
+                                                    ui.label(egui::RichText::new(t!("home_automation.knx_addr_label")).size(11.0).color(Color32::WHITE));
+                                                    let addr_input_id = egui::Id::NULL.with("knx_alias_addr_input_field");
+                                                    let addr_ph = t!("home_automation.knx_addr_placeholder").to_string();
+                                                    render_accessible_input(
+                                                        ui,
+                                                        addr_input_id,
+                                                        &mut self.knx_alias_addr_input,
+                                                        &addr_ph,
+                                                        false,
+                                                        Some(addr_w),
+                                                        None,
+                                                        false,
+                                                        theme,
+                                                    ).on_hover_text(t!("home_automation.knx_addr_tooltip"));
+                                                });
+                                                ui.add_space(4.0);
+
+                                                if let Some(ref err) = self.knx_alias_error {
+                                                    let is_success = err.starts_with('✓');
+                                                    let err_col = if is_success { Color32::from_rgb(0, 230, 118) } else { Color32::from_rgb(255, 110, 110) };
+                                                    ui.label(egui::RichText::new(err).color(err_col).size(10.5));
+                                                    ui.add_space(2.0);
+                                                }
+
+                                                let enter_in_knx_alias = ctx.memory(|m| {
+                                                    m.has_focus(egui::Id::NULL.with("knx_alias_name_input_field"))
+                                                        || m.has_focus(egui::Id::NULL.with("knx_alias_addr_input_field"))
+                                                }) && ctx.input(|i| {
+                                                    i.events.iter().any(|ev| match ev {
+                                                        egui::Event::Key { key: egui::Key::Enter, pressed: true, .. } => true,
+                                                        egui::Event::Text(t) if t == "\n" || t == "\r" => true,
+                                                        _ => false,
+                                                    })
+                                                });
+
+                                                ui.horizontal(|ui| {
+                                                    let add_knx_btn = ui.button(egui::RichText::new(t!("home_automation.knx_btn_add")).strong().color(theme.accent));
+                                                    let add_knx_id = ui.make_persistent_id("dwell_knx_alias_add_btn");
+                                                    let add_btn_hit = make_widget_accessible_and_activated(ui, &add_knx_btn, theme.accent)
+                                                        || apply_dwell_to_response(ui, &mut self.dwell_state, add_knx_id, &add_knx_btn);
+
+                                                    if add_btn_hit || enter_in_knx_alias {
+                                                        let name = self.knx_alias_name_input.trim().to_lowercase().replace([' ', '-'], "_");
+                                                        let addr = self.knx_alias_addr_input.trim().to_string();
+
+                                                        if name.is_empty() {
+                                                            self.knx_alias_error = Some(t!("home_automation.knx_err_empty_name").to_string());
+                                                        } else if addr.is_empty() {
+                                                            self.knx_alias_error = Some(t!("home_automation.knx_err_empty_addr").to_string());
+                                                        } else if crate::home_automation::parse_knx_group_address(&addr).is_none() {
+                                                            self.knx_alias_error = Some(t!("home_automation.knx_err_invalid_addr").to_string());
+                                                        } else {
+                                                            self.knx_aliases.retain(|(k, _)| k.to_lowercase().replace([' ', '-'], "_") != name);
+                                                            self.knx_aliases.push((name.clone(), addr.clone()));
+                                                            let _ = crate::home_automation::save_knx_aliases(&self.knx_aliases);
+                                                            self.knx_alias_name_input.clear();
+                                                            self.knx_alias_addr_input.clear();
+                                                            self.knx_alias_error = Some(t!("home_automation.knx_saved_success", name = name, addr = addr).to_string());
+                                                            play_earcon(Earcon::Success);
+                                                        }
+                                                    }
+                                                });
+                                            });
+
+                                        ui.add_space(6.0);
+                                        ui.label(
+                                            egui::RichText::new(t!("home_automation.knx_active_title", count = self.knx_aliases.len()).to_string())
+                                                .size(11.0)
+                                                .color(Color32::WHITE)
+                                                .strong(),
+                                        );
+                                        ui.add_space(3.0);
+
+                                        let mut to_remove_knx = None;
+                                        let mut knx_test_result = None;
+
+                                        egui::ScrollArea::vertical()
+                                            .id_salt("knx_aliases_scroll_area")
+                                            .max_height(140.0)
+                                            .auto_shrink([false, false])
+                                            .show(ui, |ui| {
+                                                ui.set_width(ui.available_width());
+                                                if self.knx_aliases.is_empty() {
+                                                    ui.label(egui::RichText::new(t!("home_automation.knx_none")).size(10.5).italics().color(theme.text_secondary));
+                                                } else {
+                                                    for (idx, (name, addr)) in self.knx_aliases.iter().enumerate() {
+                                                        let current_state = crate::home_automation::get_knx_state(name)
+                                                            .or_else(|| crate::home_automation::get_knx_state(addr));
+
+                                                        ui.horizontal(|ui| {
+                                                            ui.set_width(ui.available_width());
+
+                                                            // Pastille visuelle et statut d'état ON/OFF
+                                                            let (state_icon, state_text, state_color, state_bg) = match current_state {
+                                                                Some(true) => (
+                                                                    "🟢",
+                                                                    "ON",
+                                                                    Color32::from_rgb(0, 230, 118),
+                                                                    Color32::from_rgba_unmultiplied(0, 230, 118, 25),
+                                                                ),
+                                                                Some(false) => (
+                                                                    "⚪",
+                                                                    "OFF",
+                                                                    Color32::from_rgb(180, 185, 195),
+                                                                    Color32::from_rgba_unmultiplied(255, 255, 255, 12),
+                                                                ),
+                                                                None => (
+                                                                    "❓",
+                                                                    "--",
+                                                                    Color32::from_rgb(255, 180, 80),
+                                                                    Color32::from_rgba_unmultiplied(255, 180, 80, 20),
+                                                                ),
+                                                            };
+
+                                                            // Badge d'état interactif cliquable pour basculer (Toggle)
+                                                            let toggle_badge = egui::Frame::new()
+                                                                .fill(state_bg)
+                                                                .stroke(egui::Stroke::new(1.0, state_color))
+                                                                .corner_radius(egui::CornerRadius::same(5))
+                                                                .inner_margin(egui::Margin::symmetric(6, 2))
+                                                                .show(ui, |ui| {
+                                                                    ui.horizontal(|ui| {
+                                                                        ui.spacing_mut().item_spacing.x = 3.0;
+                                                                        ui.label(egui::RichText::new(state_icon).size(10.0));
+                                                                        ui.label(
+                                                                            egui::RichText::new(state_text)
+                                                                                .size(10.5)
+                                                                                .color(state_color)
+                                                                                .strong(),
+                                                                        );
+                                                                    });
+                                                            }).response
+                                                            .on_hover_text(t!("home_automation.knx_badge_tooltip", state = state_text).to_string());
+
+                                                            let toggle_id = ui.make_persistent_id(format!("dwell_toggle_knx_{idx}"));
+                                                            let toggle_clicked = toggle_badge.clicked()
+                                                                || apply_dwell_to_response(ui, &mut self.dwell_state, toggle_id, &toggle_badge);
+
+                                                            if toggle_clicked {
+                                                                let next_val = match current_state {
+                                                                    Some(true) => 0u8,
+                                                                    _ => 1u8,
+                                                                };
+                                                                let res = crate::home_automation::call_home_control_multi(
+                                                                    Some("knx"), "knx", "send", None, Some(addr), Some(&serde_json::json!({ "payload": next_val })),
+                                                                );
+                                                                crate::home_automation::set_knx_state(name, next_val != 0);
+                                                                crate::home_automation::set_knx_state(addr, next_val != 0);
+                                                                play_earcon(Earcon::Success);
+                                                                knx_test_result = Some(res);
+                                                            }
+
+                                                            ui.label(
+                                                                egui::RichText::new(format!("🏷️ {}", name))
+                                                                    .size(11.0)
+                                                                    .color(theme.accent)
+                                                                    .strong(),
+                                                            ).on_hover_text(t!("home_automation.knx_alias_tooltip", name = name).to_string());
+
+                                                            ui.label(egui::RichText::new("➔").size(10.0).color(theme.text_secondary));
+                                                            ui.label(egui::RichText::new(format!("⚡ {}", addr)).size(11.0).color(Color32::WHITE).strong())
+                                                                .on_hover_text(t!("home_automation.knx_addr_badge_tooltip", addr = addr).to_string());
+
+                                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                                let del_btn = ui.small_button("🗑").on_hover_text(t!("home_automation.knx_del_tooltip", name = name).to_string());
+                                                                let del_id = ui.make_persistent_id(format!("dwell_del_knx_alias_{idx}"));
+                                                                if make_widget_accessible_and_activated(ui, &del_btn, theme.accent)
+                                                                    || apply_dwell_to_response(ui, &mut self.dwell_state, del_id, &del_btn)
+                                                                {
+                                                                    to_remove_knx = Some(idx);
+                                                                }
+
+                                                                // Bouton de rafraîchissement d'état
+                                                                let refresh_btn = ui.small_button("🔄")
+                                                                    .on_hover_text(t!("home_automation.knx_refresh_tooltip"));
+                                                                let refresh_id = ui.make_persistent_id(format!("dwell_refresh_knx_{idx}"));
+                                                                if make_widget_accessible_and_activated(ui, &refresh_btn, theme.accent)
+                                                                    || apply_dwell_to_response(ui, &mut self.dwell_state, refresh_id, &refresh_btn)
+                                                                {
+                                                                    let n = name.clone();
+                                                                    let a = addr.clone();
+                                                                    let ctx_c = ctx.clone();
+                                                                    std::thread::spawn(move || {
+                                                                        let _ = crate::home_automation::fetch_knx_state_from_ha_or_cache(&n, &a);
+                                                                        ctx_c.request_repaint();
+                                                                    });
+                                                                    play_earcon(Earcon::Navigation);
+                                                                }
+
+                                                                let test_off_btn = ui.small_button("OFF (0)")
+                                                                    .on_hover_text(t!("home_automation.knx_send_off_tooltip", addr = addr).to_string());
+                                                                let test_off_id = ui.make_persistent_id(format!("dwell_test_off_knx_{idx}"));
+                                                                if make_widget_accessible_and_activated(ui, &test_off_btn, theme.accent)
+                                                                    || apply_dwell_to_response(ui, &mut self.dwell_state, test_off_id, &test_off_btn)
+                                                                {
+                                                                    let res = crate::home_automation::call_home_control_multi(
+                                                                        Some("knx"), "knx", "send", None, Some(addr), Some(&serde_json::json!({ "payload": 0 })),
+                                                                    );
+                                                                    crate::home_automation::set_knx_state(name, false);
+                                                                    crate::home_automation::set_knx_state(addr, false);
+                                                                    play_earcon(Earcon::Success);
+                                                                    knx_test_result = Some(res);
+                                                                }
+
+                                                                let test_on_btn = ui.small_button(egui::RichText::new("ON (1)").strong().color(Color32::from_rgb(0, 230, 118)))
+                                                                    .on_hover_text(t!("home_automation.knx_send_on_tooltip", addr = addr).to_string());
+                                                                let test_on_id = ui.make_persistent_id(format!("dwell_test_on_knx_{idx}"));
+                                                                if make_widget_accessible_and_activated(ui, &test_on_btn, theme.accent)
+                                                                    || apply_dwell_to_response(ui, &mut self.dwell_state, test_on_id, &test_on_btn)
+                                                                {
+                                                                    let res = crate::home_automation::call_home_control_multi(
+                                                                        Some("knx"), "knx", "send", None, Some(addr), Some(&serde_json::json!({ "payload": 1 })),
+                                                                    );
+                                                                    crate::home_automation::set_knx_state(name, true);
+                                                                    crate::home_automation::set_knx_state(addr, true);
+                                                                    play_earcon(Earcon::Success);
+                                                                    knx_test_result = Some(res);
+                                                                }
+                                                            });
+                                                        });
+                                                        ui.add_space(2.0);
+                                                    }
+                                                }
+                                            });
+
+                                        if let Some(msg) = knx_test_result {
+                                            self.hass_status_feedback = Some(msg);
+                                        }
+
+                                        if let Some(idx) = to_remove_knx {
+                                            self.knx_aliases.remove(idx);
+                                            let _ = crate::home_automation::save_knx_aliases(&self.knx_aliases);
+                                            play_earcon(Earcon::Success);
+                                        }
+
+                                        if !self.knx_aliases.is_empty() {
+                                            ui.add_space(4.0);
+                                            ui.horizontal(|ui| {
+                                                let sync_all_btn = ui.small_button(t!("home_automation.knx_btn_sync_all"))
+                                                    .on_hover_text(t!("home_automation.knx_sync_all_tooltip"));
+                                                let sync_id = ui.make_persistent_id("dwell_sync_all_knx_states");
+                                                if make_widget_accessible_and_activated(ui, &sync_all_btn, theme.accent)
+                                                    || apply_dwell_to_response(ui, &mut self.dwell_state, sync_id, &sync_all_btn)
+                                                {
+                                                    let aliases_all = self.knx_aliases.clone();
+                                                    let ctx_c = ctx.clone();
+                                                    std::thread::spawn(move || {
+                                                        for (n, a) in &aliases_all {
+                                                            let _ = crate::home_automation::fetch_knx_state_from_ha_or_cache(n, a);
+                                                            ctx_c.request_repaint();
+                                                        }
+                                                    });
+                                                    play_earcon(Earcon::Success);
+                                                }
+
+                                                let clear_all_knx_btn = ui.small_button(t!("home_automation.knx_btn_clear_all"))
+                                                    .on_hover_text(t!("home_automation.knx_clear_all_tooltip"));
+                                                let clear_all_id = ui.make_persistent_id("dwell_clear_all_knx_aliases");
+                                                if make_widget_accessible_and_activated(ui, &clear_all_knx_btn, theme.accent)
+                                                    || apply_dwell_to_response(ui, &mut self.dwell_state, clear_all_id, &clear_all_knx_btn)
+                                                {
+                                                    self.knx_aliases.clear();
+                                                    let _ = crate::home_automation::save_knx_aliases(&self.knx_aliases);
+                                                    play_earcon(Earcon::Success);
+                                                }
+                                            });
+                                        }
+
+                                        ui.add_space(8.0);
+                                        ui.separator();
+                                        ui.add_space(4.0);
                                         ui.label(egui::RichText::new(t!("home_automation.medical_scenes_title")).size(11.0).color(Color32::WHITE).strong());
                                         ui.add_space(3.0);
                                         ui.horizontal_wrapped(|ui| {
@@ -3809,9 +4144,11 @@ impl OverlayApp {
                                     .corner_radius(egui::CornerRadius::same(6))
                                     .inner_margin(egui::Margin::symmetric(8, 6))
                                     .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
                                                 ui.label(egui::RichText::new(t!("home_automation.example_lights")).size(10.5).color(theme.text_secondary));
                                                 ui.label(egui::RichText::new(t!("home_automation.example_shutters")).size(10.5).color(theme.text_secondary));
                                                 ui.label(egui::RichText::new(t!("home_automation.example_knx")).size(10.5).color(theme.text_secondary));
+                                                ui.label(egui::RichText::new(t!("home_automation.example_knx_alias")).size(10.5).color(theme.text_secondary));
                                                 ui.label(egui::RichText::new(t!("home_automation.example_climate")).size(10.5).color(theme.text_secondary));
                                                 ui.label(egui::RichText::new(t!("home_automation.example_bed")).size(10.5).color(theme.text_secondary));
                                     });
