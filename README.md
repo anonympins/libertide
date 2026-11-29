@@ -59,15 +59,20 @@ Libertide runs as a **transparent, unobtrusive assistive overlay** displayed abo
   - **Medical Hardware Compatible:** Connects directly via universal OpenGaze (TCP 4242) and OpenTrack (UDP 4242) protocols for Tobii bars, GazePoint GP3, or Pupil Labs.
   - **Physiological Filtering:** Employs a *1€ (One Euro)* filter to smooth involuntary nystagmus and micro-saccades, paired with selective hysteresis magnetism to lock onto targets without erratic jumps.
 
-### 3. 🔘 Universal 1-Button Access (Single-Switch & Wireless Gateway)
-- **For Everyone:** A single physical movement controls everything! A short press moves forward, while a long press steps back.
-- **For Caregivers & Occupational Therapists:** Designed for individuals with minimal residual motor capability (*sip-and-puff* breath switches, eye blinks, muscle twitches, mechanical micro-switches).
-  - **Hierarchical Pyramidal Scanning:** Window ➔ Region ➔ Individual Button, with synthetic speech feedback for each zone to prevent visual exploration fatigue.
-  - **Free Wireless Gateway:** Instantly turns any smartphone, tablet, or inexpensive ESP32 board into a dedicated remote switch (local WebSocket/HTTP/UDP server) featuring haptic vibration feedback.
+### 3. 🔘 Single & Two-Switch Access, Auditory Whispering & BCI / EMG Gateway
+- **For Everyone:** A single button or dual-switch pedal controls everything! Advance through elements at your own pace and confirm whenever you are ready.
+- **For Caregivers & Occupational Therapists:** Tailored for users with minimal residual movement (*sip-and-puff* switches, blink detectors, muscle twitches, foot pedals):
+  - **Two-Switch Step Scanning:** Switch 1 (Step / Tab / Space) manually advances focus; Switch 2 (Select / Enter) confirms the action, eliminating time-pressure anxiety.
+  - **Auditory Scanning & Whispering:** Discretely announces control names and semantic roles (*"button"*, *"link"*, *"input field"*) through speech synthesis into earphones before validation, empowering blind single-switch users to navigate screen-free.
+  - **Free Wireless Companion Gateway:** Instantly transforms any smartphone, tablet, or inexpensive ESP32 microcontroller into a wireless switch button (local WebSocket/HTTP/UDP server) with haptic vibration feedback.
+  - **Brain-Computer Interface (BCI / LSL):** Ingests real-time P300 event-related potentials and muscle contraction EMG signals with dynamic RMS baseline thresholding.
 
-### 4. ⌨️ Accessible Virtual Keyboard & AAC Communication
-- **For Everyone:** An on-screen keyboard that predicts words before you finish typing, reading your sentences aloud.
-- **For Caregivers & Speech Therapists:** Accessible virtual keyboard supporting automatic scanning (row/column auto-scan), eye gaze, or single-switch control. Includes multilingual predictive dictionaries (9 languages) and an AAC (Augmentative and Alternative Communication) module to instantly voice essential daily needs at home or in hospital environments.
+### 4. ⌨️ Predictive Virtual Keyboard & AAC Communication Board (ARASAAC)
+- **For Everyone:** An on-screen keyboard predicting next words and complete phrases before you finish typing, or a pictorial board you can click or scan.
+- **For Caregivers & Speech Therapists:** Comprehensive non-verbal communication suite:
+  - **ARASAAC Pictograms with Fitzgerald Color Coding:** Categorized into Social (Orange), Subject (Yellow), Verb (Green), Object (Blue), and Feelings (Pink) with high-contrast accessibility borders.
+  - **Generative AI Sentence Expansion:** Reconstitutes telegraphic symbol sequences into fluent, grammatically polite natural sentences in the active language (local Qwen 2.5 0.5B / cloud LLMs), strictly preserving Subject-Verb-Object (SVO) rules.
+  - **Multi-Switch & Dwell Compatible:** Two-stage hierarchical scanning (Category tabs ➔ Pictograms) with instant jump-to-validate ergonomics.
 
 ### 5. 🎙️ 100% Private Voice Dictation & AI Companion (Zero Cloud)
 - **For Everyone:** Dictate emails, assignments, or documents effortlessly. Ask questions to your computer, and it responds with empathy and clarity.
@@ -81,11 +86,13 @@ Libertide runs as a **transparent, unobtrusive assistive overlay** displayed abo
 - **For Caregivers & Occupational Therapists:** Substantially lowers caregiver reliance for routine comfort tasks:
   - **Controls motorized hospital beds** (*backrest elevation, flat inclination*) and patient room surroundings.
   - Direct local communication without Internet dependency: compatible with Home Assistant (WebSocket), KNXnet/IP gateways (native UDP cEMI telegrams), and hospital building automation systems (BACnet/IP).
-  - 1-Click Care Presets: *Sleep Mode* (bed laid flat, blinds closed, lights off, session locked) and *Meal/Work Mode*.
+  - **1-Touch Medical Scenes:** *Sleep Scene* (bed laid flat, shutters closed, lights off, system audio muted, workstation session locked), *Meal / Work Scene* (headrest raised, lighting to 85%, blinds opened, text editor centered), and *Relax Scene*.
 
-### 7. 🪟 Simplified Floating Cards & Real-Time Live Subtitles
-- **For Everyone:** Dense online content (long articles, schedules, weather) is transformed into clean summary cards in large typography. Videos and virtual meetings are captioned in real time.
+### 7. 🪟 Simplified Floating Cards, Live Subtitles & Smooth Audio Ducking
+- **For Everyone:** Dense online content (articles, schedules, weather) is transformed into clean summary cards. Videos and calls are captioned in real time without audio blast.
 - **For Caregivers & Speech Therapists:** Relieves cognitive load for patients with brain injuries, post-stroke conditions, or attention deficit disorders (ADHD). Loopback audio capture instantly transcribes spoken audio for deaf and hard-of-hearing users with an accompanying audio spectrum visualizer.
+  - **Dynamic Audio Ducking:** Gently attenuates background media (Spotify, YouTube, VLC) down to ~18% volume via a smooth 5-step fade-out curve while speaking or listening, then restores original volume seamlessly.
+  - **Zero-Disk Native WinRT OCR:** Sub-25ms in-memory text recognition eliminating temporary disk files and script lag.
 
 ### 8. ⏰ Health Reminders, Timers & Proactive Wellness
 - **For Everyone:** Simply say: *"Remind me to drink a glass of water in 20 minutes"* or *"Timer 5 minutes"*.
@@ -127,6 +134,11 @@ Libertide runs as a **transparent, unobtrusive assistive overlay** displayed abo
 ### 👁️ 3. Hands-free control with Eye Tracking & Dwell
 - Turn on Eye Tracking: point with your gaze towards any control or link.
   ➔ Libertide magnetizes the cursor directly onto the target, outlines it, and auto-triggers via dwell timer without requiring any physical hands or switch click.
+
+### 💬 4. Communicating using the AAC Pictogram Board
+- Open the AAC board by clicking **💬 CAA** or saying *"AAC board"*:
+  ➔ Select symbols (e.g. *[Me]* + *[Drink]* + *[Water]*).
+  ➔ Libertide synthesizes: *"I would like a glass of water, please."* and speaks it aloud through the neural TTS narrator.
 
 ### 🖱️ 4. Clicking without shaking
 - **With gaze or mouse**: Point at the target area: Libertide outlines it and speaks the button label (*"Close window"*, *"Search"*), executing upon dwell timer expiration or single switch tap.
@@ -172,7 +184,9 @@ Libertide runs as a **transparent, unobtrusive assistive overlay** displayed abo
 | **`F4`** | Clears chat memory and window analysis cache *(customizable)*. |
 | **`Numpad 0-9`** / **Number Keys** | Directly selects and clicks the corresponding badge number (in Hover/Badge mode). |
 | **`Backspace`** | Deletes the last entered digit in the number buffer; when empty, navigates back one step. |
-| **`Spacebar`** / **`Enter`** | Confirms/clicks the focused badge or selected element; validates number buffer immediately. |
+| **`Spacebar`** / **`Enter`** | Confirms/clicks the focused badge or selected element; validates number buffer immediately (Single-switch). |
+| **`Tab` / `Space` (Switch 1)** | **Two-Switch Step Scanning**: advances focus through rows, categories, or controls at your own pace. |
+| **`Enter` (Switch 2)** | **Two-Switch Selection**: confirms and triggers the currently focused control. |
 | **`Tab` / `Shift+Tab` / Arrow Keys** | Steps forward/backward through switch access targets or regions. |
 | **`Middle Mouse Button`** | Instantly silences text-to-speech reading. |
 | **`Escape`** | **Safety & Emergency Stop**: immediately aborts agent execution, exits eye-tracking calibration, silences voice, exits dictation, or navigates back one step. |
@@ -220,7 +234,7 @@ Libertide is built natively in **Rust** using `eframe` (`egui`):
 ### Prerequisites
 - [Rust](https://rustup.rs/) (latest stable toolchain)
 - C/C++ compiler (`MSVC` on Windows, `clang` on macOS, `gcc` on Linux)
-- *Linux only:* `libasound2-dev`, `libx11-dev`, `libxtst-dev`, `python3-gi` (for AT-SPI)
+- *Linux only:* `libasound2-dev`, `libx11-dev`, `libxtst-dev`, `libudev-dev`, `python3-gi` (for AT-SPI)
 
 ### Build Steps
 ```bash
@@ -257,7 +271,10 @@ Libertide understands English, French, and most modern languages:
 | **Interface Control** | *"Hide"* • *"Show up"* • *"Emergency stop"* • *"Stop"* |
 | **Eye Tracking & Gaze** | *"Enable snapping"* • *"Disable snapping"* • *"Tare / Calibrate"* • *"Continuous mode"* |
 | **Virtual Keyboard** | *"Virtual keyboard"* • *"Open keyboard"* • *"Keyboard mode"* |
+| **AAC Pictograms** | *"AAC board"* • *"Tableau CAA"* • *"Mode CAA"* • *"Pictograms"* |
 | **Home Automation** | *"Turn on the light"* • *"Turn off living room"* • *"Open blinds"* • *"Set heating to 21 degrees"* • *"Raise the bed"* |
+| **Medical Bed Scenes** | *"Sleep mode"* • *"Meal mode"* • *"Work mode"* • *"Relax mode"* |
+| **Autostart** | *"Enable autostart"* • *"Disable autostart"* • *"Check autostart"* |
 | **Instrument & Rhythm** | *"Drum machine"* • *"Music mode"* • *"Play music"* |
 | **Window Focus** | *"Focus Chrome"* • *"Bring Notepad to front"* • *"Switch to VS Code"* |
 | **Live Subtitles** | *"Start subtitles"* • *"Stop subtitles"* • *"Active les sous-titres"* |

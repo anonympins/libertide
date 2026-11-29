@@ -1,4 +1,4 @@
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::automation::*;
@@ -9,9 +9,48 @@ use crate::ui;
 use crate::window_util::*;
 use crate::overlay::play_earcon_spatial;
 use crate::OverlayApp;
+use crate::fs_util::{read_env_var_from_file, write_env_var_to_file};
+
+pub static AUDITORY_SCANNING_ENABLED: AtomicBool = AtomicBool::new(true);
+
+pub fn is_auditory_scanning_enabled() -> bool {
+    AUDITORY_SCANNING_ENABLED.load(Ordering::Relaxed)
+}
+
+pub fn set_auditory_scanning_enabled(enabled: bool) {
+    AUDITORY_SCANNING_ENABLED.store(enabled, Ordering::Relaxed);
+    let val_str = if enabled { "true" } else { "false" };
+    let _ = write_env_var_to_file(".env", "AUDITORY_SCANNING_ENABLED", val_str);
+    std::env::set_var("AUDITORY_SCANNING_ENABLED", val_str);
+}
 
 impl OverlayApp {
     pub const BADGES_CHUNK_SIZE: usize = 150;
+
+    /// Construit une annonce vocale ultra-concise et discrète optimisée pour le balayage auditif (Auditory Scanning / Whispering)
+    pub fn build_auditory_scan_announcement(target: &NumberedElementTarget) -> String {
+        let role_label = match target.role.as_str() {
+            "bouton" | "button" => t!("roles.button").to_string(),
+            "lien" | "link" => t!("roles.link").to_string(),
+            "champ de saisie" | "input" => t!("roles.input").to_string(),
+            "zone de texte" | "textarea" => t!("roles.textarea").to_string(),
+            "onglet" | "tab" => t!("roles.tab").to_string(),
+            "lecture textuelle" => t!("roles.text_reader").to_string(),
+            "case à cocher" | "checkbox" => t!("roles.checkbox").to_string(),
+            "liste déroulante" | "select" | "combobox" => t!("roles.combobox").to_string(),
+            "curseur" | "slider" => t!("roles.slider").to_string(),
+            _ => String::new(),
+        };
+
+        let clean_name = target.name.trim();
+        if !clean_name.is_empty() && !role_label.is_empty() {
+            format!("{role_label}, {clean_name}")
+        } else if !clean_name.is_empty() {
+            clean_name.to_string()
+        } else {
+            role_label
+        }
+    }
 
     pub fn narrate_numbered_target(&mut self, target: &NumberedElementTarget) {
         self.narrate_numbered_target_with_prefix(None, target);
@@ -40,6 +79,15 @@ impl OverlayApp {
 
         // Retour audio 3D binaural spatialisé sur la position exacte du contrôle
         play_earcon_spatial(Earcon::Navigation, target.click_x, target.click_y);
+
+        if is_auditory_scanning_enabled() {
+            let announcement = Self::build_auditory_scan_announcement(target);
+            if !announcement.trim().is_empty() {
+                let _ = self.tts_sender.send(TtsCommand::Stop);
+                let _ = self.tts_sender.send(TtsCommand::Speak(announcement));
+                return;
+            }
+        }
 
         let role_label = match target.role.as_str() {
             "bouton" | "button" => t!("roles.button").to_string(),
@@ -385,15 +433,19 @@ impl OverlayApp {
         let mut z1_targets = Vec::new();
 
         let btn_y = control_top + 40;
-        let btn_labels = [
+        let mut btn_labels = vec![
             ("Analyser l'écran (🔍)", "bouton"),
-            ("Microphone (🎙)", "bouton"),
+        ];
+        if self.should_show_mic_button() {
+            btn_labels.push(("Microphone (🎙)", "bouton"));
+        }
+        btn_labels.extend_from_slice(&[
             ("Sous-titres en direct (💬)", "bouton"),
             ("Joindre un fichier (📎)", "bouton"),
             ("Mode Survol (🎯)", "bouton"),
             ("Réglages (⚙)", "bouton"),
             ("Effacer le contexte (🗑)", "bouton"),
-        ];
+        ]);
 
         let start_x = win_x + 16;
         for (i, &(name, role)) in btn_labels.iter().enumerate() {
@@ -540,6 +592,20 @@ impl OverlayApp {
             self.active_tab = ActiveTab::Chat;
         } else if lower.contains("saisie") || lower.contains("prompt") {
             self.enter_dictation_mode();
+        } else if lower.contains("clavier") {
+            self.open_keyboard_card();
+        } else if lower.contains("caa") || lower.contains("pictogramme") {
+            if self.is_aac_open() {
+                let vp_id = eframe::egui::ViewportId::from_hash_of("caa_board");
+                if let Some(card) = self.floating_cards.iter_mut().find(|c| c.id == "caa_board") {
+                    card.open = false;
+                }
+                self.floating_cards.retain(|c| c.id != "caa_board");
+                crate::floating_window::update_open_floating_cards(&self.floating_cards);
+                play_earcon(Earcon::MicClose);
+            } else {
+                self.open_aac_card();
+            }
         } else if lower.contains("lecture") {
             if let Some(last_msg) = self.chat_history.last() {
                 let speech = crate::tts::sanitize_for_tts(&last_msg.text);

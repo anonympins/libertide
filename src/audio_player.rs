@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 use std::thread;
-use crate::fs_util::{read_env_var_from_file, write_env_var_to_file};
+use crate::fs_util::{write_env_var_to_file};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum AudioPlaybackMode {
@@ -117,6 +117,8 @@ impl AudioPlayer {
         let generation_clone = Arc::clone(&generation);
         let rx = Arc::new(Mutex::new(rx));
 
+        let is_currently_ducking = Arc::new(AtomicBool::new(false));
+
         thread::spawn(move || {
             let host = cpal::default_host();
             let device = match host.default_output_device() {
@@ -139,6 +141,8 @@ impl AudioPlayer {
             let channels = default_config.channels() as usize;
 
             let buf_cb = Arc::clone(&ring_buffer);
+            let duck_flag_f32 = Arc::clone(&is_currently_ducking);
+            let duck_flag_i16 = Arc::clone(&is_currently_ducking);
 
             let err_fn = |err| eprintln!("[Audio CPAL] Erreur de flux : {err}");
 
@@ -150,15 +154,25 @@ impl AudioPlayer {
                     move |data: &mut [f32], _| {
                         let mut buf = buf_cb.lock().unwrap_or_else(|e| e.into_inner());
                         let mut sum_sq = 0.0f32;
+                        let was_empty = buf.is_empty();
                         for sample in data.iter_mut() {
                             let s = buf.pop_front().unwrap_or(0.0);
                             *sample = s;
                             sum_sq += s * s;
                         }
+                        let now_empty = buf.is_empty();
                         if !data.is_empty() {
                             let rms = (sum_sq / data.len() as f32).sqrt();
                             let level = (rms * 4.5).clamp(0.0, 1.0);
                             crate::set_tts_audio_level(level);
+                        }
+                        if !was_empty && now_empty {
+                            if duck_flag_f32.swap(false, Ordering::SeqCst) {
+                                std::thread::spawn(|| {
+                                    std::thread::sleep(Duration::from_millis(120));
+                                    crate::ui::unduck_other_audio_sessions();
+                                });
+                            }
                         }
                     },
                     err_fn,
@@ -169,15 +183,25 @@ impl AudioPlayer {
                     move |data: &mut [i16], _| {
                         let mut buf = buf_cb.lock().unwrap_or_else(|e| e.into_inner());
                         let mut sum_sq = 0.0f32;
+                        let was_empty = buf.is_empty();
                         for sample in data.iter_mut() {
                             let s = buf.pop_front().unwrap_or(0.0);
                             *sample = (s.clamp(-1.0, 1.0) * i16::MAX as f32) as i16;
                             sum_sq += s * s;
                         }
+                        let now_empty = buf.is_empty();
                         if !data.is_empty() {
                             let rms = (sum_sq / data.len() as f32).sqrt();
                             let level = (rms * 4.5).clamp(0.0, 1.0);
                             crate::set_tts_audio_level(level);
+                        }
+                        if !was_empty && now_empty {
+                            if duck_flag_i16.swap(false, Ordering::SeqCst) {
+                                std::thread::spawn(|| {
+                                    std::thread::sleep(Duration::from_millis(120));
+                                    crate::ui::unduck_other_audio_sessions();
+                                });
+                            }
                         }
                     },
                     err_fn,
@@ -217,6 +241,13 @@ impl AudioPlayer {
                 if raw_samples.is_empty() {
                     continue;
                 }
+
+                if !is_currently_ducking.swap(true, Ordering::SeqCst) {
+                    std::thread::spawn(|| {
+                        crate::ui::duck_other_audio_sessions();
+                    });
+                }
+
                 let converted = match playback_mode {
                     AudioPlaybackMode::MonoSpatialized { click_x, click_y } => {
                         let (scr_w, scr_h) = crate::window_util::get_desktop_screen_dimensions();
@@ -278,6 +309,9 @@ impl AudioPlayer {
         self.generation.fetch_add(1, Ordering::SeqCst);
         let mut buf = self.ring_buffer.lock().unwrap_or_else(|e| e.into_inner());
         buf.clear();
+        std::thread::spawn(|| {
+            crate::ui::unduck_other_audio_sessions();
+        });
         crate::set_tts_audio_level(0.0);
     }
 

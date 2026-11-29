@@ -123,6 +123,7 @@ pub struct OverlayApp {
     scan_sequence_counter: u64,
     last_applied_scan_sequence: u64,
     is_scan_in_progress: bool,
+    two_switch_mode: bool,
     switch_access_mode: bool,
     switch_step: SwitchAccessStep,
     switch_windows: Vec<SwitchWindowTarget>,
@@ -200,6 +201,10 @@ pub struct OverlayApp {
     hass_token_input: String,
     knx_gateway_input: String,
     hass_status_feedback: Option<String>,
+    knx_aliases: Vec<(String, String)>,
+    knx_alias_name_input: String,
+    knx_alias_addr_input: String,
+    knx_alias_error: Option<String>,
 
     // Options d'accessibilité et presets cumulatifs
     active_disability_presets: std::collections::BTreeSet<DisabilityPreset>,
@@ -238,7 +243,7 @@ impl OverlayApp {
         cc.egui_ctx.set_zoom_factor(initial_zoom);
 
         let llm_config = resolve_llm_config();
-        let theme = AppTheme::resolve_theme();
+        let mut theme = AppTheme::resolve_theme();
         let is_local_ep = llm_config.provider.is_local_or_custom_endpoint(&llm_config.endpoint);
         let has_no_key = llm_config.provider != LlmProvider::Local && llm_config.api_key.is_empty() && !is_local_ep;
         let hover_asked = is_hover_nav_asked();
@@ -259,7 +264,43 @@ impl OverlayApp {
         };
         rust_i18n::set_locale(&active_locale);
 
-        let (initial_subtitle, initial_suggestions) = if !hover_asked {
+        let has_explicit_presets = std::env::var("DISABILITY_PRESETS").is_ok()
+            || read_env_var_from_file(".env", "DISABILITY_PRESETS").is_some()
+            || std::env::var("DISABILITY_PRESET").is_ok()
+            || read_env_var_from_file(".env", "DISABILITY_PRESET").is_some();
+
+        let is_first_run = !has_explicit_presets && !hover_asked;
+        let pnp_report = crate::devices::detect_system_accessibility_pnp();
+
+        if is_first_run && pnp_report.high_contrast_active {
+            theme = AppTheme::HighContrastYellow;
+            let _ = write_env_var_to_file(".env", "THEME", theme.key());
+            std::env::set_var("THEME", theme.key());
+        }
+
+        let (initial_subtitle, initial_suggestions) = if is_first_run && !pnp_report.detected_features_desc.is_empty() {
+            mark_hover_nav_asked();
+            let features_str = pnp_report.detected_features_desc.join(", ");
+            let welcome_msg = format!(
+                "👋 Bienvenue sur Libertide ! Prise en charge automatique activée : {}.",
+                features_str
+            );
+            (
+                welcome_msg,
+                vec![
+                    QuickSuggestionItem::Text(if active_locale == "fr" {
+                        "Comment ça marche ?".to_string()
+                    } else {
+                        "How does it work?".to_string()
+                    }),
+                    QuickSuggestionItem::Text(if active_locale == "fr" {
+                        "Lancer la recherche web".to_string()
+                    } else {
+                        "Search web".to_string()
+                    }),
+                ],
+            )
+        } else if !hover_asked {
             let question = t!("speech.ask_hover_nav").to_string();
             let btn_hover = t!("speech.hover_mode_btn").to_string();
             let btn_no = t!("speech.no_thanks_btn").to_string();
@@ -280,7 +321,6 @@ impl OverlayApp {
         } else {
             initial_subtitle.clone()
         };
-        let _ = tts_sender.send(TtsCommand::Speak(initial_speech));
 
         let dwell_millis = std::env::var("DWELL_TIME_MS")
             .ok()
@@ -326,23 +366,45 @@ impl OverlayApp {
         let hass_url_input = crate::home_automation::get_home_assistant_url();
         let hass_token_input = crate::home_automation::get_home_assistant_token();
         let knx_gateway_input = crate::home_automation::get_knx_gateway_ip();
+        let knx_aliases = crate::home_automation::get_knx_aliases();
 
-        let active_disability_presets: std::collections::BTreeSet<DisabilityPreset> = std::env::var("DISABILITY_PRESETS")
+        let active_disability_presets: std::collections::BTreeSet<DisabilityPreset> = if !has_explicit_presets {
+            let mut presets = std::collections::BTreeSet::new();
+            for p in &pnp_report.recommended_presets {
+                presets.insert(*p);
+            }
+            if !presets.is_empty() {
+                let keys_str = presets.iter().map(|p| p.key()).collect::<Vec<_>>().join(",");
+                let _ = write_env_var_to_file(".env", "DISABILITY_PRESETS", &keys_str);
+                std::env::set_var("DISABILITY_PRESETS", &keys_str);
+                println!("[Plug and Play] Profils d'accessibilité système détectés et activés : {:?}", keys_str);
+            }
+            presets
+        } else {
+            std::env::var("DISABILITY_PRESETS")
+                .ok()
+                .or_else(|| read_env_var_from_file(".env", "DISABILITY_PRESETS"))
+                .or_else(|| std::env::var("DISABILITY_PRESET").ok())
+                .or_else(|| read_env_var_from_file(".env", "DISABILITY_PRESET"))
+                .map(|s| {
+                    s.split([',', ';', ' '])
+                        .filter_map(DisabilityPreset::from_key)
+                        .collect()
+                })
+                .unwrap_or_default()
+        };
+
+        let two_switch_mode = std::env::var("TWO_SWITCH_MODE")
             .ok()
-            .or_else(|| read_env_var_from_file(".env", "DISABILITY_PRESETS"))
-            .or_else(|| std::env::var("DISABILITY_PRESET").ok())
-            .or_else(|| read_env_var_from_file(".env", "DISABILITY_PRESET"))
-            .map(|s| {
-                s.split([',', ';', ' '])
-                    .filter_map(DisabilityPreset::from_key)
-                    .collect()
-            })
-            .unwrap_or_default();
+            .or_else(|| read_env_var_from_file(".env", "TWO_SWITCH_MODE"))
+            .map(|s| s.trim().eq_ignore_ascii_case("true") || s.trim() == "1")
+            .unwrap_or(false);
 
         let switch_auto_scroll = std::env::var("SWITCH_AUTO_SCROLL")
             .ok()
             .or_else(|| read_env_var_from_file(".env", "SWITCH_AUTO_SCROLL"))
             .map(|s| s.trim().eq_ignore_ascii_case("true") || s.trim() == "1")
+            .filter(|_| !two_switch_mode)
             .unwrap_or(false)
             || active_disability_presets.contains(&DisabilityPreset::MotorSwitch);
 
@@ -369,6 +431,10 @@ impl OverlayApp {
             .map(|s| !s.trim().eq_ignore_ascii_case("false") && s.trim() != "0")
             .unwrap_or(true);
 
+        if !active_disability_presets.contains(&DisabilityPreset::Mute) && auto_read_agent_messages {
+            let _ = tts_sender.send(TtsCommand::Speak(initial_speech));
+        }
+
         let auto_read_suggestions = std::env::var("AUTO_READ_SUGGESTIONS")
             .ok()
             .or_else(|| read_env_var_from_file(".env", "AUTO_READ_SUGGESTIONS"))
@@ -388,6 +454,13 @@ impl OverlayApp {
             .map(|s| !s.trim().eq_ignore_ascii_case("false") && s.trim() != "0")
             .unwrap_or(true);
         crate::audio_player::set_auditory_beacon_map_enabled(beacon_map_enabled);
+
+        let auditory_scanning = std::env::var("AUDITORY_SCANNING_ENABLED")
+            .ok()
+            .or_else(|| read_env_var_from_file(".env", "AUDITORY_SCANNING_ENABLED"))
+            .map(|s| !s.trim().eq_ignore_ascii_case("false") && s.trim() != "0")
+            .unwrap_or(true);
+        crate::app_switch::set_auditory_scanning_enabled(auditory_scanning);
 
         let mut app = Self {
             status: AgentStatus::Idle,
@@ -454,6 +527,7 @@ impl OverlayApp {
             scan_sequence_counter: 0,
             last_applied_scan_sequence: 0,
             is_scan_in_progress: false,
+            two_switch_mode,
             switch_access_mode: false,
             switch_step: SwitchAccessStep::Windows,
             switch_windows: Vec::new(),
@@ -520,6 +594,10 @@ impl OverlayApp {
             hass_token_input,
             knx_gateway_input,
             hass_status_feedback: None,
+            knx_aliases,
+            knx_alias_name_input: String::new(),
+            knx_alias_addr_input: String::new(),
+            knx_alias_error: None,
 
             active_disability_presets,
             auto_read_agent_messages,
@@ -551,6 +629,19 @@ impl OverlayApp {
             app.mic_manually_disabled = false;
             app.continuous_mode = true;
             app.start_recording(None, true);
+        } else if app.has_mute_disability() {
+            app.mic_manually_disabled = true;
+            app.auto_read_agent_messages = false;
+            app.auto_read_suggestions = false;
+            app.continuous_mode = false;
+        } else if app.has_deaf_disability() {
+            app.mic_manually_disabled = true;
+            app.continuous_mode = false;
+            app.auto_read_agent_messages = false;
+            app.auto_read_suggestions = false;
+            app.earcons_enabled = false;
+            crate::overlay::EARCONS_ENABLED.store(false, Ordering::Relaxed);
+            crate::audio_player::set_auditory_beacon_map_enabled(false);
         }
 
         app
@@ -583,8 +674,13 @@ impl OverlayApp {
     }
 
     pub fn is_single_switch_mode(&self) -> bool {
-        self.switch_auto_scroll
-            || self.active_disability_presets.contains(&DisabilityPreset::MotorSwitch)
+        !self.two_switch_mode
+            && (self.switch_auto_scroll
+                || self.active_disability_presets.contains(&DisabilityPreset::MotorSwitch))
+    }
+
+    pub fn is_two_switch_mode(&self) -> bool {
+        self.two_switch_mode
     }
 
     pub fn has_motor_disability(&self) -> bool {
@@ -595,6 +691,33 @@ impl OverlayApp {
 
     pub fn has_visual_disability(&self) -> bool {
         self.active_disability_presets.contains(&DisabilityPreset::Visual)
+    }
+
+    pub fn has_mute_disability(&self) -> bool {
+        self.active_disability_presets.contains(&DisabilityPreset::Mute)
+    }
+
+    pub fn has_deaf_disability(&self) -> bool {
+        self.active_disability_presets.contains(&DisabilityPreset::Deaf)
+    }
+
+    pub fn should_show_rhythm_button(&self) -> bool {
+        !self.has_deaf_disability()
+    }
+
+    pub fn should_show_mic_button(&self) -> bool {
+        !self.has_mute_disability() && !self.has_deaf_disability()
+    }
+
+    pub fn should_narrate(&self) -> bool {
+        self.auto_read_agent_messages && !self.has_mute_disability()
+    }
+
+    pub fn should_show_aac_button(&self) -> bool {
+        self.has_motor_disability()
+            || self.has_mute_disability()
+            || self.has_deaf_disability()
+            || self.is_aac_open()
     }
 
     pub fn should_show_hover_mode_button(&self) -> bool {
@@ -615,6 +738,7 @@ impl OverlayApp {
     pub fn open_instrument_card(&mut self) {
         let title = t!("instrument.title").to_string();
         let card = FloatingCard::new("instrument_toy", title, FloatingContentType::Instrument);
+        crate::instrument::set_instrument_two_switch_mode(self.two_switch_mode);
         if let Some(existing) = self.floating_cards.iter_mut().find(|c| c.id == "instrument_toy") {
             existing.open = true;
         } else {
@@ -632,6 +756,7 @@ impl OverlayApp {
         let title = t!("keyboard.title").to_string();
         let card = FloatingCard::new("virtual_keyboard", title, FloatingContentType::VirtualKeyboard);
         crate::virtual_keyboard::reset_keyboard_scan();
+        crate::virtual_keyboard::set_keyboard_two_switch_mode(self.two_switch_mode);
         if let Some(existing) = self.floating_cards.iter_mut().find(|c| c.id == "virtual_keyboard") {
             existing.open = true;
         } else {
@@ -648,6 +773,8 @@ impl OverlayApp {
     pub fn open_aac_card(&mut self) {
         let title = t!("aac.card_summary").to_string();
         let card = FloatingCard::new("caa_board", title, FloatingContentType::AacBoard);
+        crate::virtual_keyboard::set_aac_scanning_enabled(self.is_single_switch_mode());
+        crate::virtual_keyboard::set_aac_two_switch_mode(self.two_switch_mode);
         if let Some(existing) = self.floating_cards.iter_mut().find(|c| c.id == "caa_board") {
             existing.open = true;
         } else {
@@ -655,6 +782,10 @@ impl OverlayApp {
         }
         update_open_floating_cards(&self.floating_cards);
         play_earcon(Earcon::Success);
+    }
+
+    pub fn is_aac_open(&self) -> bool {
+        self.floating_cards.iter().any(|c| c.id == "caa_board" && c.open)
     }
 
     pub fn is_subtitles_open(&self) -> bool {
@@ -1093,7 +1224,7 @@ impl OverlayApp {
     }
 
     pub fn start_recording<'a>(&mut self, _ctx: impl Into<Option<&'a egui::Context>>, play_sound: bool) {
-        if self.status == AgentStatus::EmergencyStopped || self.voice_is_recording_sample || self.mic_manually_disabled {
+        if self.status == AgentStatus::EmergencyStopped || self.voice_is_recording_sample || self.mic_manually_disabled || self.has_mute_disability() || self.has_deaf_disability() {
             return;
         }
         self.stop_speaking();
@@ -1123,7 +1254,7 @@ impl OverlayApp {
     }
 
     pub fn toggle_recording<'a>(&mut self, ctx: impl Into<Option<&'a egui::Context>>) {
-        if self.voice_is_recording_sample {
+        if self.voice_is_recording_sample || self.has_mute_disability() || self.has_deaf_disability() {
             return;
         }
         if self.is_recording {
@@ -1204,6 +1335,8 @@ impl eframe::App for OverlayApp {
                         || m.has_focus(egui::Id::NULL.with("hass_url_input_field"))
                         || m.has_focus(egui::Id::NULL.with("hass_token_input_field"))
                         || m.has_focus(egui::Id::NULL.with("knx_gateway_input_field"))
+                        || m.has_focus(egui::Id::NULL.with("knx_alias_name_input_field"))
+                        || m.has_focus(egui::Id::NULL.with("knx_alias_addr_input_field"))
                 }));
         let is_typing = !self.is_hidden && is_libertide_fg && (self.show_api_key_modal || is_egui_text_focused);
         crate::automation::IS_USER_TYPING.store(is_typing, Ordering::Relaxed);

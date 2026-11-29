@@ -1,5 +1,6 @@
 use std::io::{Read, Write};
 use std::net::{TcpStream, UdpSocket};
+use std::sync::Mutex;
 use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use rust_i18n::t;
@@ -53,6 +54,34 @@ pub fn set_home_assistant_config(url: &str, token: &str) -> std::io::Result<()> 
     Ok(())
 }
 
+
+/// Récupère la liste des alias / fonctions nommées KNX configurées (nom => adresse X/Y/Z)
+pub fn get_knx_aliases() -> Vec<(String, String)> {
+    if let Ok(aliases_json) = std::env::var("KNX_ALIASES").or_else(|_| read_env_var_from_file(".env", "KNX_ALIASES").ok_or(())) {
+        if let Ok(map) = serde_json::from_str::<std::collections::BTreeMap<String, String>>(&aliases_json) {
+            return map.into_iter().collect();
+        }
+        if let Ok(list) = serde_json::from_str::<Vec<(String, String)>>(&aliases_json) {
+            return list;
+        }
+    }
+    vec![
+        ("lumiere_salon".to_string(), "1/1/1".to_string()),
+        ("volet_chambre".to_string(), "2/1/1".to_string()),
+        ("lit_plat".to_string(), "3/1/0".to_string()),
+        ("lit_tete".to_string(), "3/1/1".to_string()),
+    ]
+}
+
+/// Enregistre les alias KNX dans la configuration persistante (.env)
+pub fn save_knx_aliases(aliases: &[(String, String)]) -> std::io::Result<()> {
+    let map: std::collections::BTreeMap<String, String> = aliases.iter().cloned().collect();
+    let json = serde_json::to_string(&map).unwrap_or_default();
+    std::env::set_var("KNX_ALIASES", &json);
+    write_env_var_to_file(".env", "KNX_ALIASES", &json)
+}
+
+
 /// Récupère l'adresse de la passerelle ou routeur KNX/IP (ex: 224.0.23.12:3671 ou 192.168.1.120:3671)
 pub fn get_knx_gateway_ip() -> String {
     std::env::var("KNX_GATEWAY_IP")
@@ -96,6 +125,104 @@ pub fn parse_knx_group_address(addr_str: &str) -> Option<u16> {
     None
 }
 
+
+static KNX_STATE_CACHE: Mutex<Option<std::collections::HashMap<String, bool>>> = Mutex::new(None);
+
+/// Initialise ou met à jour l'état mémorisé (ON/OFF) d'une fonction ou adresse KNX
+pub fn set_knx_state(alias_or_addr: &str, is_on: bool) {
+    let mut guard = KNX_STATE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let map = guard.get_or_insert_with(std::collections::HashMap::new);
+    let norm = alias_or_addr.trim().to_lowercase().replace([' ', '-'], "_");
+    map.insert(norm.clone(), is_on);
+    map.insert(alias_or_addr.trim().to_string(), is_on);
+}
+
+/// Récupère l'état actuel en cache (ON/OFF) d'une fonction ou adresse KNX
+pub fn get_knx_state(alias_or_addr: &str) -> Option<bool> {
+    let guard = KNX_STATE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+    let map = guard.as_ref()?;
+    let norm = alias_or_addr.trim().to_lowercase().replace([' ', '-'], "_");
+    map.get(&norm).copied().or_else(|| map.get(alias_or_addr.trim()).copied())
+}
+
+/// Interroge l'état d'une fonction KNX auprès de Home Assistant ou du cache local
+pub fn fetch_knx_state_from_ha_or_cache(alias: &str, addr: &str) -> Option<bool> {
+    // 1. Consultation immédiate du cache local
+    if let Some(cached) = get_knx_state(alias).or_else(|| get_knx_state(addr)) {
+        return Some(cached);
+    }
+
+    // 2. Si Home Assistant est configuré, interroger son API REST
+    let token = get_home_assistant_token();
+    if !token.is_empty() {
+        let base_url = get_home_assistant_url();
+        let norm_alias = alias.trim().to_lowercase().replace([' ', '-'], "_");
+        // Tester les identifiants d'entités plausibles
+        let candidate_entities = [
+            format!("light.{norm_alias}"),
+            format!("switch.{norm_alias}"),
+            format!("cover.{norm_alias}"),
+            format!("binary_sensor.{norm_alias}"),
+        ];
+
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .ok()?;
+        let client = reqwest::Client::builder()
+            .timeout(Duration::from_millis(600))
+            .build()
+            .ok()?;
+
+        for entity in &candidate_entities {
+            let endpoint = format!("{base_url}/api/states/{entity}");
+            let state_str = rt.block_on(async {
+                let resp = client.get(&endpoint).bearer_auth(token.trim()).send().await.ok()?;
+                if resp.status().is_success() {
+                    let val = resp.json::<serde_json::Value>().await.ok()?;
+                    val.get("state").and_then(|s| s.as_str()).map(|s| s.to_string())
+                } else {
+                    None
+                }
+            });
+
+            if let Some(st) = state_str {
+                let is_on = match st.to_lowercase().as_str() {
+                    "on" | "open" | "1" | "true" => true,
+                    "off" | "closed" | "close" | "0" | "false" => false,
+                    _ => false,
+                };
+                set_knx_state(alias, is_on);
+                set_knx_state(addr, is_on);
+                return Some(is_on);
+            }
+        }
+    }
+    None
+}
+
+
+/// Construit un télégramme de lecture KNXnet/IP ROUTING_INDICATION (GroupValue_Read)
+pub fn build_knx_routing_read_indication(group_addr: u16) -> [u8; 17] {
+    let dest_hi = (group_addr >> 8) as u8;
+    let dest_lo = (group_addr & 0xFF) as u8;
+
+    [
+        0x06,       // Header length
+        0x10,       // Version 1.0
+        0x05, 0x30, // Service Type: ROUTING_INDICATION (0x0530)
+        0x00, 0x11, // Total length (17 octets)
+        0x29,       // Message Code: L_Data.ind
+        0x00,       // Additional Info Length
+        0xBC,       // Control 1: standard frame, normal priority
+        0xE0,       // Control 2: group address target, hop count = 6
+        0x00, 0x00, // Source address: 0.0.0
+        dest_hi, dest_lo, // Destination group address
+        0x01,       // Data length (1 octet)
+        0x00,       // TPCI
+        0x00,       // APCI A_GroupValue_Read (0x00)
+    ]
+}
 /// Résout un alias KNX (ex: "lumiere_salon", "lit_medicalise") vers une adresse de groupe réelle ("1/2/3")
 /// en consultant les configurations déclarées dans le `.env` (`KNX_ALIASES` ou `KNX_ADDR_*`).
 pub fn resolve_knx_alias(alias_or_addr: &str) -> String {
@@ -107,14 +234,10 @@ pub fn resolve_knx_alias(alias_or_addr: &str) -> String {
 
     let norm_key = clean.to_lowercase().replace([' ', '-'], "_");
 
-    // 1. Recherche dans le dictionnaire JSON KNX_ALIASES du .env
-    if let Ok(aliases_json) = std::env::var("KNX_ALIASES").or_else(|_| read_env_var_from_file(".env", "KNX_ALIASES").ok_or(())) {
-        if let Ok(map) = serde_json::from_str::<std::collections::HashMap<String, String>>(&aliases_json) {
-            for (k, v) in map {
-                if k.to_lowercase().replace([' ', '-'], "_") == norm_key {
-                    return v;
-                }
-            }
+    // 1. Recherche dans les alias KNX configurés
+    for (k, v) in get_knx_aliases() {
+        if k.to_lowercase().replace([' ', '-'], "_") == norm_key {
+            return v;
         }
     }
 
@@ -159,7 +282,7 @@ pub fn build_knx_routing_indication(group_addr: u16, value: u8) -> [u8; 17] {
 /// Envoi direct d'un télégramme KNXnet/IP UDP sur le réseau local (Multicast standard ou IP dédiée)
 pub fn send_knx_direct_udp(group_addr: &str, value: u8) -> Result<(), String> {
     let addr_u16 = parse_knx_group_address(group_addr)
-        .ok_or_else(|| format!("Format d'adresse de groupe KNX invalide (attendu: 1/2/3 ou 1/200) : '{group_addr}'"))?;
+        .ok_or_else(|| t!("home_automation.knx_err_invalid_addr").to_string())?;
 
     let telegram = build_knx_routing_indication(addr_u16, value);
     let target_dest = get_knx_gateway_ip();
@@ -170,12 +293,13 @@ pub fn send_knx_direct_udp(group_addr: &str, value: u8) -> Result<(), String> {
     };
 
     let socket = UdpSocket::bind("0.0.0.0:0")
-        .map_err(|e| format!("Erreur socket UDP KNX: {e}"))?;
+        .map_err(|e| format!("{}: {e}", t!("home_automation.knx_socket_err")))?;
     socket.set_multicast_loop_v4(true).ok();
     socket.set_multicast_ttl_v4(4).ok();
 
     socket.send_to(&telegram, &target_addr)
-        .map_err(|e| format!("Erreur envoi datagramme KNX vers {target_addr}: {e}"))?;
+        .map_err(|e| format!("{}: {e}", t!("home_automation.knx_send_err")))?;
+    set_knx_state(group_addr, value != 0);
     Ok(())
 }
 
@@ -651,28 +775,41 @@ pub fn call_home_control_multi(
                     }
                 }
                 let res_hass = call_home_assistant_service("knx", "send", None, Some(&knx_data));
-                if !res_hass.to_lowercase().contains("erreur") && !res_hass.to_lowercase().contains("impossible") {
-                    return format!("✓ Télégramme KNX transmis à l'adresse {} (valeur: {}) via Home Assistant.", grp_addr, val_u8);
+                let res_lower = res_hass.to_lowercase();
+                if !res_lower.contains("erreur") && !res_lower.contains("error") && !res_lower.contains("impossible") {
+                    set_knx_state(grp_addr, val_u8 != 0);
+                    if let Some(r_addr) = raw_addr {
+                        set_knx_state(r_addr, val_u8 != 0);
+                    }
+                    return t!("home_automation.knx_sent_hass", addr = grp_addr, value = val_u8).to_string();
                 }
             }
 
             // Repli / transmission directe UDP vers le routeur KNXnet/IP
             match send_knx_direct_udp(grp_addr, val_u8) {
-                Ok(()) => format!("✓ Ordre KNX émis en direct sur le bus (groupe: {}, valeur: {}).", grp_addr, val_u8),
-                Err(err) => format!("✕ Échec de transmission KNX : {err}"),
+                Ok(()) => {
+                    set_knx_state(grp_addr, val_u8 != 0);
+                    if let Some(r_addr) = raw_addr {
+                        set_knx_state(r_addr, val_u8 != 0);
+                    }
+                    t!("home_automation.knx_sent_direct", addr = grp_addr, value = val_u8).to_string()
+                },
+                Err(err) => t!("home_automation.knx_send_failed", err = err).to_string(),
             }
         } else if let Some(ent) = entity_id {
             call_home_assistant_service("light", service, Some(ent), data)
         } else {
-            "Précisez une adresse de groupe KNX (ex: 1/2/3) ou une entité Home Assistant.".to_string()
+            t!("home_automation.knx_specify_addr").to_string()
         }
     } else if is_bacnet {
         // 2. Branche BACnet/IP
-        let ent_desc = entity_id.unwrap_or("équipement BACnet/IP");
+        let default_device = t!("home_automation.bacnet_default_device").to_string();
+        let ent_desc = entity_id.unwrap_or(&default_device);
         let s_norm = normalize_ha_service(service);
         let res = call_home_assistant_service(domain, s_norm, entity_id, data);
-        if !res.to_lowercase().contains("erreur") && !res.to_lowercase().contains("impossible") {
-            format!("✓ Ordre BACnet/IP transmis avec succès à {ent_desc}.")
+        let res_lower = res.to_lowercase();
+        if !res_lower.contains("erreur") && !res_lower.contains("error") && !res_lower.contains("impossible") {
+            t!("home_automation.bacnet_sent_success", entity = ent_desc).to_string()
         } else {
             res
         }
@@ -787,7 +924,7 @@ pub fn execute_sleep_scene() -> String {
     // 5. Verrouillage de la session
     lock_workstation_os();
 
-    "🌙 Mode Sommeil activé : Lit médicalisé incliné à plat, volets fermés, lumières éteintes, audio mis en sourdine et écran verrouillé.".to_string()
+    t!("home_automation.scene_sleep_activated").to_string()
 }
 
 /// Exécute le scénario Mode Repas / Travail

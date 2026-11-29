@@ -226,6 +226,7 @@ impl OverlayApp {
         self.auto_read_agent_messages = true;
         self.auto_read_suggestions = true;
         self.earcons_enabled = true;
+        crate::app_switch::set_auditory_scanning_enabled(false);
         crate::overlay::set_earcons_enabled(true);
         crate::audio_player::set_auditory_beacon_map_enabled(true);
         self.dwell_state.dwell_duration = Duration::ZERO;
@@ -238,6 +239,17 @@ impl OverlayApp {
         set_bounce_keys_enabled(false);
         set_tremor_filter_enabled(false);
         set_spasm_shock_guard(false);
+        crate::virtual_keyboard::set_aac_scanning_enabled(false);
+        let _ = write_env_var_to_file(".env", "TREMOR_FILTER_ENABLED", "false");
+        std::env::set_var("TREMOR_FILTER_ENABLED", "false");
+        let _ = write_env_var_to_file(".env", "STEADY_CLICK_ENABLED", "false");
+        std::env::set_var("STEADY_CLICK_ENABLED", "false");
+        let _ = write_env_var_to_file(".env", "PREVENT_ACCIDENTAL_DRAG", "false");
+        std::env::set_var("PREVENT_ACCIDENTAL_DRAG", "false");
+        let _ = write_env_var_to_file(".env", "BOUNCE_KEYS_ENABLED", "false");
+        std::env::set_var("BOUNCE_KEYS_ENABLED", "false");
+        let _ = write_env_var_to_file(".env", "SPASM_SHOCK_GUARD", "false");
+        std::env::set_var("SPASM_SHOCK_GUARD", "false");
     }
 
     pub fn select_exclusive_disability_preset(&mut self, preset: DisabilityPreset, ctx: &egui::Context) {
@@ -273,6 +285,8 @@ impl OverlayApp {
         let has_switch = self.active_disability_presets.contains(&DisabilityPreset::MotorSwitch);
         let has_tremor = self.active_disability_presets.contains(&DisabilityPreset::Tremor);
         let has_cognitive = self.active_disability_presets.contains(&DisabilityPreset::Cognitive);
+        let has_mute = self.active_disability_presets.contains(&DisabilityPreset::Mute);
+        let has_deaf = self.active_disability_presets.contains(&DisabilityPreset::Deaf);
 
         // 1. Thème d'affichage cumulatif
         if has_visual {
@@ -302,6 +316,7 @@ impl OverlayApp {
         if has_visual {
             self.auto_read_agent_messages = true;
             self.auto_read_suggestions = true;
+            crate::app_switch::set_auditory_scanning_enabled(true);
             self.earcons_enabled = true;
             crate::overlay::set_earcons_enabled(true);
             crate::audio_player::set_auditory_beacon_map_enabled(true);
@@ -317,6 +332,27 @@ impl OverlayApp {
             if !self.is_recording && self.status != AgentStatus::EmergencyStopped && !self.voice_is_recording_sample {
                 self.start_recording(Some(ctx), true);
             }
+        } else if has_mute {
+            self.auto_read_agent_messages = false;
+            self.auto_read_suggestions = false;
+        } else if has_deaf {
+            self.auto_read_agent_messages = false;
+            self.auto_read_suggestions = false;
+            self.earcons_enabled = false;
+            self.mic_manually_disabled = true;
+            self.continuous_mode = false;
+            if self.is_recording {
+                self.stop_recording();
+            }
+            crate::overlay::set_earcons_enabled(false);
+            crate::audio_player::set_auditory_beacon_map_enabled(false);
+            self.stop_speaking();
+            if self.is_instrument_open() {
+                self.floating_cards.retain(|c| c.id != "instrument_toy");
+                crate::floating_window::update_open_floating_cards(&self.floating_cards);
+            }
+        } else if has_switch {
+            crate::app_switch::set_auditory_scanning_enabled(true);
         } else if has_cognitive || has_tremor {
             self.auto_read_agent_messages = true;
             self.auto_read_suggestions = false;
@@ -354,6 +390,33 @@ impl OverlayApp {
             SWITCH_DEBOUNCE_MS.store(220, Ordering::Relaxed);
             SWITCH_LONG_PRESS_MS.store(1200, Ordering::Relaxed);
             self.switch_auto_scroll = true;
+            set_steady_click_enabled(false);
+            set_prevent_accidental_drag(false);
+            set_bounce_keys_enabled(false);
+            set_tremor_filter_enabled(false);
+            set_spasm_shock_guard(false);
+        } else {
+            set_steady_click_enabled(false);
+            set_prevent_accidental_drag(false);
+            set_bounce_keys_enabled(false);
+            set_tremor_filter_enabled(false);
+            set_spasm_shock_guard(false);
+        }
+
+        crate::virtual_keyboard::set_aac_scanning_enabled(self.is_single_switch_mode());
+
+        if has_mute || has_deaf {
+            self.auto_read_agent_messages = false;
+            self.auto_read_suggestions = false;
+            self.mic_manually_disabled = true;
+            self.stop_speaking();
+            if self.is_recording {
+                self.stop_recording();
+            }
+            self.continuous_mode = false;
+            if !self.is_aac_open() {
+                self.open_aac_card();
+            }
         }
 
         // Sauvegarde groupée en arrière-plan pour éviter de bloquer l'UI par de multiples accès disque
@@ -364,13 +427,26 @@ impl OverlayApp {
         let auto_msgs = if self.auto_read_agent_messages { "true" } else { "false" };
         let auto_sugs = if self.auto_read_suggestions { "true" } else { "false" };
 
+        let tremor_str = if has_tremor { "true" } else { "false" };
+        let _ = write_env_var_to_file(".env", "TREMOR_FILTER_ENABLED", tremor_str);
+        std::env::set_var("TREMOR_FILTER_ENABLED", tremor_str);
+        let _ = write_env_var_to_file(".env", "STEADY_CLICK_ENABLED", tremor_str);
+        std::env::set_var("STEADY_CLICK_ENABLED", tremor_str);
+        let _ = write_env_var_to_file(".env", "PREVENT_ACCIDENTAL_DRAG", tremor_str);
+        std::env::set_var("PREVENT_ACCIDENTAL_DRAG", tremor_str);
+        let _ = write_env_var_to_file(".env", "BOUNCE_KEYS_ENABLED", tremor_str);
+        std::env::set_var("BOUNCE_KEYS_ENABLED", tremor_str);
+        let _ = write_env_var_to_file(".env", "SPASM_SHOCK_GUARD", tremor_str);
+        std::env::set_var("SPASM_SHOCK_GUARD", tremor_str);
         let _ = write_env_var_to_file(".env", "DISABILITY_PRESETS", &keys_str);
         let _ = write_env_var_to_file(".env", "DWELL_TIME_MS", &dwell_ms);
         let _ = write_env_var_to_file(".env", "DWELL_ACTIVATION_DELAY_MS", &act_delay_ms);
         let _ = write_env_var_to_file(".env", "SWITCH_DEBOUNCE_MS", &debounce_ms);
         let _ = write_env_var_to_file(".env", "SWITCH_LONG_PRESS_MS", &long_press_ms);
         let _ = write_env_var_to_file(".env", "AUTO_READ_MESSAGES", auto_msgs);
+        std::env::set_var("AUTO_READ_MESSAGES", auto_msgs);
         let _ = write_env_var_to_file(".env", "AUTO_READ_SUGGESTIONS", auto_sugs);
+        std::env::set_var("AUTO_READ_SUGGESTIONS", auto_sugs);
     }
 
     pub fn current_agent_model_display_name(&self) -> String {
@@ -645,7 +721,19 @@ impl OverlayApp {
                                     self.hass_url_input = crate::home_automation::get_home_assistant_url();
                                     self.hass_token_input = crate::home_automation::get_home_assistant_token();
                                     self.knx_gateway_input = crate::home_automation::get_knx_gateway_ip();
+                                    self.knx_aliases = crate::home_automation::get_knx_aliases();
+                                    self.knx_alias_error = None;
                                     self.hass_status_feedback = None;
+
+                                    // Interrogation asynchrone des états réels du bus KNX / Home Assistant
+                                    let ctx_clone = ctx.clone();
+                                    let aliases_to_sync = self.knx_aliases.clone();
+                                    std::thread::spawn(move || {
+                                        for (name, addr) in &aliases_to_sync {
+                                            let _ = crate::home_automation::fetch_knx_state_from_ha_or_cache(name, addr);
+                                            ctx_clone.request_repaint();
+                                        }
+                                    });
                                 }
                             });
                         });
@@ -1193,6 +1281,29 @@ impl OverlayApp {
                                 );
                                 ui.add_space(6.0);
 
+                                // Détection automatique Plug and Play
+                                ui.horizontal(|ui| {
+                                    let pnp_btn = ui.button(
+                                        egui::RichText::new("⚡ Détection automatique PnP du système")
+                                            .size(11.5)
+                                            .color(theme.accent)
+                                            .strong(),
+                                    ).on_hover_text("Analyse le système et configure automatiquement les profils selon vos options d'accessibilité OS et périphériques connectés");
+                                    let pnp_id = ui.make_persistent_id("dwell_detect_pnp_accessibility");
+                                    if make_widget_accessible_and_activated(ui, &pnp_btn, theme.accent)
+                                        || apply_dwell_to_response(ui, &mut self.dwell_state, pnp_id, &pnp_btn)
+                                    {
+                                        let report = crate::devices::detect_system_accessibility_pnp();
+                                        self.active_disability_presets.clear();
+                                        for p in &report.recommended_presets {
+                                            self.active_disability_presets.insert(*p);
+                                        }
+                                        self.apply_active_disability_presets(ctx);
+                                        play_earcon(Earcon::Success);
+                                    }
+                                });
+                                ui.add_space(4.0);
+
                                 egui::Frame::new()
                                     .fill(theme.control_bg)
                                     .stroke(egui::Stroke::new(1.0, theme.border_subtle))
@@ -1201,8 +1312,27 @@ impl OverlayApp {
                                     .show(ui, |ui| {
                                         for &preset in DisabilityPreset::ALL {
                                             let mut is_checked = self.active_disability_presets.contains(&preset);
+                                            let preset_label = match preset {
+                                                DisabilityPreset::Mute => {
+                                                    let name = preset.display_name();
+                                                    if name.contains('🔇') || name.contains('🗣') || name.contains('🤐') {
+                                                        name
+                                                    } else {
+                                                        format!("🔇 {name}")
+                                                    }
+                                                }
+                                                DisabilityPreset::Deaf => {
+                                                    let name = preset.display_name();
+                                                    if name.contains('🧏') || name.contains('🦻') || name.contains('👂') {
+                                                        name
+                                                    } else {
+                                                        format!("🧏 {name}")
+                                                    }
+                                                }
+                                                _ => preset.display_name(),
+                                            };
                                             ui.horizontal_wrapped(|ui| {
-                                                let chk_resp = ui.checkbox(&mut is_checked, preset.display_name());
+                                                let chk_resp = ui.checkbox(&mut is_checked, preset_label);
                                                 let chk_id = ui.make_persistent_id(format!("dwell_preset_{:?}", preset));
                                                 let is_toggle_hit = make_toggle_accessible(ui, &chk_resp, theme.accent);
                                                 if chk_resp.changed() || apply_dwell_to_response(ui, &mut self.dwell_state, chk_id, &chk_resp) || is_toggle_hit {
@@ -1235,15 +1365,17 @@ impl OverlayApp {
                                                 self.apply_active_disability_presets(ctx);
                                                 play_earcon(Earcon::Success);
                                             }
-                                            let open_inst_btn = ui.small_button(t!("ui.a11y_btn_rhythm"))
-                                                .on_hover_text(t!("instrument.open_btn_tooltip"));
-                                            let inst_id = ui.make_persistent_id("dwell_open_inst_btn");
-                                            if make_widget_accessible_and_activated(ui, &open_inst_btn, theme.accent)
-                                                || apply_dwell_to_response(ui, &mut self.dwell_state, inst_id, &open_inst_btn)
-                                            {
-                                                self.open_instrument_card();
-                                                self.show_api_key_modal = false;
-                                                play_earcon(Earcon::Success);
+                                            if !self.has_deaf_disability() {
+                                                let open_inst_btn = ui.small_button(t!("ui.a11y_btn_rhythm"))
+                                                    .on_hover_text(t!("instrument.open_btn_tooltip"));
+                                                let inst_id = ui.make_persistent_id("dwell_open_inst_btn");
+                                                if make_widget_accessible_and_activated(ui, &open_inst_btn, theme.accent)
+                                                    || apply_dwell_to_response(ui, &mut self.dwell_state, inst_id, &open_inst_btn)
+                                                {
+                                                    self.open_instrument_card();
+                                                    self.show_api_key_modal = false;
+                                                    play_earcon(Earcon::Success);
+                                                }
                                             }
                                             let open_kbd_btn = ui.small_button(t!("ui.a11y_btn_keyboard"))
                                                 .on_hover_text(t!("keyboard.open_btn_tooltip"));
@@ -1252,6 +1384,32 @@ impl OverlayApp {
                                                 || apply_dwell_to_response(ui, &mut self.dwell_state, kbd_id, &open_kbd_btn)
                                             {
                                                 self.open_keyboard_card();
+                                                self.show_api_key_modal = false;
+                                                play_earcon(Earcon::Success);
+                                            }
+                                            let aac_btn_label = {
+                                                let tr = t!("ui.a11y_btn_aac").to_string();
+                                                if tr == "ui.a11y_btn_aac" || tr.is_empty() {
+                                                    "💬 Grille CAA".to_string()
+                                                } else {
+                                                    tr
+                                                }
+                                            };
+                                            let aac_btn_tooltip = {
+                                                let tr = t!("aac.open_btn_tooltip").to_string();
+                                                if tr == "aac.open_btn_tooltip" || tr.is_empty() {
+                                                    "Ouvrir la grille de communication par pictogrammes (CAA / ARASAAC)".to_string()
+                                                } else {
+                                                    tr
+                                                }
+                                            };
+                                            let open_aac_btn = ui.small_button(aac_btn_label)
+                                                .on_hover_text(aac_btn_tooltip);
+                                            let aac_id = ui.make_persistent_id("dwell_open_aac_btn");
+                                            if make_widget_accessible_and_activated(ui, &open_aac_btn, theme.accent)
+                                                || apply_dwell_to_response(ui, &mut self.dwell_state, aac_id, &open_aac_btn)
+                                            {
+                                                self.open_aac_card();
                                                 self.show_api_key_modal = false;
                                                 play_earcon(Earcon::Success);
                                             }
@@ -1493,6 +1651,9 @@ impl OverlayApp {
                                         if resp_tremor.changed() || apply_dwell_to_response(ui, &mut self.dwell_state, id_tremor, &resp_tremor) {
                                             if !resp_tremor.changed() { tremor_filter = !tremor_filter; }
                                             set_tremor_filter_enabled(tremor_filter);
+                                            let val_str = if tremor_filter { "true" } else { "false" };
+                                            let _ = write_env_var_to_file(".env", "TREMOR_FILTER_ENABLED", val_str);
+                                            std::env::set_var("TREMOR_FILTER_ENABLED", val_str);
                                             play_earcon(Earcon::Success);
                                         }
 
@@ -1565,6 +1726,22 @@ impl OverlayApp {
                                         ui.separator();
                                         ui.add_space(4.0);
 
+                                        let mut auditory_scan = crate::app_switch::is_auditory_scanning_enabled();
+                                        let resp_auditory = ui.checkbox(
+                                            &mut auditory_scan,
+                                            egui::RichText::new("👂 Balayage auditif discret (Auditory Scanning / Whispering)")
+                                                .size(11.5)
+                                                .color(theme.text_primary),
+                                        ).on_hover_text("Énonce discrètement le nom et le rôle du contrôle sous focus lors du défilement au contacteur, idéal pour naviguer sans regarder l'écran");
+                                        let id_auditory = ui.make_persistent_id("dwell_auditory_scanning_enabled");
+                                        if resp_auditory.changed() || apply_dwell_to_response(ui, &mut self.dwell_state, id_auditory, &resp_auditory) {
+                                            let new_val = if resp_auditory.changed() { auditory_scan } else { !auditory_scan };
+                                            crate::app_switch::set_auditory_scanning_enabled(new_val);
+                                            play_earcon(Earcon::Success);
+                                        }
+
+                                        ui.add_space(4.0);
+
                                         let mut auto_scan = self.switch_auto_scroll;
                                         let resp_auto_scan = ui.checkbox(
                                             &mut auto_scan,
@@ -1619,12 +1796,18 @@ impl OverlayApp {
                                 ui.separator();
                                 ui.add_space(6.0);
 
-                                // 4. Contrôle par le regard (Eye-Tracking webcam sans matériel)
+                                // 5. Démarrage automatique avec le système (Autostart)
                                 ui.label(
-                                    egui::RichText::new(t!("eyetracking.title"))
+                                    egui::RichText::new(t!("ui.autostart_title"))
                                         .size(12.0)
                                         .color(theme.accent)
                                         .strong(),
+                                );
+                                ui.add_space(2.0);
+                                ui.label(
+                                    egui::RichText::new(t!("ui.autostart_desc"))
+                                        .size(10.5)
+                                        .color(theme.text_secondary),
                                 );
                                 ui.add_space(4.0);
 
@@ -1634,275 +1817,22 @@ impl OverlayApp {
                                     .corner_radius(egui::CornerRadius::same(8))
                                     .inner_margin(egui::Margin::symmetric(10, 8))
                                     .show(ui, |ui| {
-                                                // Sélecteur de source de tracking (Webcam vs Hardware)
-                                                let cur_source = crate::eyetracking::get_eye_tracker_source();
-                                                ui.horizontal(|ui| {
-                                                    ui.label(egui::RichText::new(t!("eyetracking.source_header")).size(11.0).color(egui::Color32::WHITE).strong());
-                                                });
-                                                ui.add_space(2.0);
-                                                ui.horizontal_wrapped(|ui| {
-                                                    let is_webcam = cur_source == crate::eyetracking::EyeTrackerSource::WebcamNeural;
-                                                    let btn_wc = ui.selectable_label(is_webcam, t!("eyetracking.source_webcam"));
-                                                    let wc_id = ui.make_persistent_id("dwell_eye_source_webcam");
-                                                    if (btn_wc.clicked() || apply_dwell_to_response(ui, &mut self.dwell_state, wc_id, &btn_wc)) && !is_webcam {
-                                                        crate::eyetracking::set_eye_tracker_source(crate::eyetracking::EyeTrackerSource::WebcamNeural);
-                                                        play_earcon(Earcon::Success);
-                                                    }
-                                                    let is_opengaze = cur_source == crate::eyetracking::EyeTrackerSource::OpenGazeTcp;
-                                                    let btn_og = ui.selectable_label(is_opengaze, t!("eyetracking.source_opengaze"));
-                                                    let og_id = ui.make_persistent_id("dwell_eye_source_opengaze");
-                                                    if (btn_og.clicked() || apply_dwell_to_response(ui, &mut self.dwell_state, og_id, &btn_og)) && !is_opengaze {
-                                                        crate::eyetracking::set_eye_tracker_source(crate::eyetracking::EyeTrackerSource::OpenGazeTcp);
-                                                        play_earcon(Earcon::Success);
-                                                    }
-                                                    let is_opentrack = cur_source == crate::eyetracking::EyeTrackerSource::OpenTrackUdp;
-                                                    let btn_ot = ui.selectable_label(is_opentrack, t!("eyetracking.source_opentrack"));
-                                                    let ot_id = ui.make_persistent_id("dwell_eye_source_opentrack");
-                                                    if (btn_ot.clicked() || apply_dwell_to_response(ui, &mut self.dwell_state, ot_id, &btn_ot)) && !is_opentrack {
-                                                        crate::eyetracking::set_eye_tracker_source(crate::eyetracking::EyeTrackerSource::OpenTrackUdp);
-                                                        play_earcon(Earcon::Success);
-                                                    }
-                                                });
-                                                ui.add_space(4.0);
-                                                ui.separator();
-                                                ui.add_space(4.0);
-
-                                        let mut eye_on = crate::eyetracking::is_eye_tracking_enabled();
-                                        if ui.checkbox(&mut eye_on, t!("eyetracking.enable_checkbox")).changed() {
-                                            crate::eyetracking::set_eye_tracking_enabled(eye_on);
-                                            play_earcon(Earcon::Success);
+                                        let mut autostart_on = crate::autostart::is_autostart_enabled();
+                                        let resp_autostart = ui.checkbox(
+                                            &mut autostart_on,
+                                            egui::RichText::new(t!("ui.autostart_checkbox"))
+                                                .size(11.5)
+                                                .color(theme.text_primary),
+                                        ).on_hover_text(t!("ui.autostart_tooltip"));
+                                        let id_autostart = ui.make_persistent_id("dwell_autostart_enabled");
+                                        let is_autostart_key = make_toggle_accessible(ui, &resp_autostart, theme.accent);
+                                        if resp_autostart.changed() || apply_dwell_to_response(ui, &mut self.dwell_state, id_autostart, &resp_autostart) || is_autostart_key {
+                                            let new_val = if resp_autostart.changed() { autostart_on } else { !autostart_on };
+                                            match crate::autostart::set_autostart(new_val) {
+                                                Ok(_) => play_earcon(Earcon::Success),
+                                                Err(_) => play_earcon(Earcon::Error),
+                                            }
                                         }
-                                        ui.add_space(3.0);
-
-                                        let mut auto_calib_on = crate::eyetracking::is_auto_calibration_enabled();
-                                        let auto_calib_label = t!("eyetracking.auto_calib_checkbox").to_string();
-                                        let auto_calib_tooltip = t!("eyetracking.auto_calib_tooltip").to_string();
-                                        if ui.checkbox(&mut auto_calib_on, auto_calib_label).on_hover_text(auto_calib_tooltip).changed() {
-                                            crate::eyetracking::set_auto_calibration_enabled(auto_calib_on);
-                                            play_earcon(Earcon::Success);
-                                        }
-                                        ui.add_space(3.0);
-
-                                        // Réglage fin du Pitch caméra / hauteur du regard
-                                        let current_pitch = crate::eyetracking::get_camera_pitch_offset();
-                                        let mut pitch_val = current_pitch;
-                                        ui.horizontal(|ui| {
-                                            ui.label(egui::RichText::new(t!("eyetracking.pitch_label")).size(11.0).color(theme.text_secondary));
-                                            let btn_minus = ui.small_button("➖").on_hover_text(t!("eyetracking.pitch_minus_tooltip"));
-                                            let minus_id = ui.make_persistent_id("dwell_pitch_minus");
-                                            if btn_minus.clicked() || apply_dwell_to_response(ui, &mut self.dwell_state, minus_id, &btn_minus) {
-                                                crate::eyetracking::set_camera_pitch_offset(current_pitch - 1.0);
-                                            }
-                                            let slider = egui::Slider::new(&mut pitch_val, -60.0..=30.0)
-                                                .step_by(0.5)
-                                                .suffix("°")
-                                                .show_value(true);
-                                            if ui.add(slider).on_hover_text(t!("eyetracking.pitch_slider_tooltip")).changed() {
-                                                crate::eyetracking::set_camera_pitch_offset(pitch_val);
-                                            }
-                                            let btn_plus = ui.small_button("➕").on_hover_text(t!("eyetracking.pitch_plus_tooltip"));
-                                            let plus_id = ui.make_persistent_id("dwell_pitch_plus");
-                                            if btn_plus.clicked() || apply_dwell_to_response(ui, &mut self.dwell_state, plus_id, &btn_plus) {
-                                                crate::eyetracking::set_camera_pitch_offset(current_pitch + 1.0);
-                                            }
-                                            let btn_tare = ui.small_button(t!("eyetracking.pitch_tare_btn")).on_hover_text(t!("eyetracking.pitch_tare_tooltip"));
-                                            let tare_id = ui.make_persistent_id("dwell_pitch_tare");
-                                            if btn_tare.clicked() || apply_dwell_to_response(ui, &mut self.dwell_state, tare_id, &btn_tare) {
-                                                crate::eyetracking::tare_camera_pitch_to_current_gaze();
-                                            }
-                                        });
-                                        ui.add_space(3.0);
-
-                                        ui.horizontal(|ui| {
-                                            let mut inv_x = crate::eyetracking::is_eye_invert_x();
-                                            if ui.checkbox(&mut inv_x, t!("eyetracking.invert_x")).on_hover_text(t!("eyetracking.invert_x_tooltip")).changed() {
-                                                crate::eyetracking::set_eye_invert_x(inv_x);
-                                            }
-                                            let mut inv_y = crate::eyetracking::is_eye_invert_y();
-                                            if ui.checkbox(&mut inv_y, t!("eyetracking.invert_y")).on_hover_text(t!("eyetracking.invert_y_tooltip")).changed() {
-                                                crate::eyetracking::set_eye_invert_y(inv_y);
-                                            }
-                                        });
-                                        ui.add_space(3.0);
-
-                                        // Sensibilité d'échelle du regard
-                                        let mut sens = crate::eyetracking::get_eye_tracking_sensitivity();
-                                        let prev_sens = sens;
-                                        ui.horizontal(|ui| {
-                                            ui.label(egui::RichText::new(t!("eyetracking.sensitivity_label")).size(11.0).color(theme.text_secondary));
-                                            let slider = egui::Slider::new(&mut sens, 0.20..=2.00)
-                                                .step_by(0.05)
-                                                .custom_formatter(|v, _| format!("{:.2}x", v));
-                                            ui.add(slider).on_hover_text(t!("eyetracking.sensitivity_tooltip"));
-                                            let btn_reset_sens = ui.small_button("0.75").on_hover_text(t!("eyetracking.sensitivity_reset_tooltip"));
-                                            let reset_sens_id = ui.make_persistent_id("dwell_eye_reset_sens");
-                                            if btn_reset_sens.clicked() || apply_dwell_to_response(ui, &mut self.dwell_state, reset_sens_id, &btn_reset_sens) {
-                                                sens = 0.75;
-                                            }
-                                        });
-                                        if (sens - prev_sens).abs() > 0.001 {
-                                            crate::eyetracking::set_eye_tracking_sensitivity(sens);
-                                            self.eye_tracker.sensitivity = sens;
-                                        }
-                                        ui.add_space(3.0);
-
-                                        let mut snapping_on = crate::eyetracking::is_eye_snapping_enabled();
-                                        if ui.checkbox(&mut snapping_on, t!("eyetracking.snapping_checkbox")).changed() {
-                                            crate::eyetracking::set_eye_snapping_enabled(snapping_on);
-                                            self.eye_tracker.snapping_enabled = snapping_on;
-                                            play_earcon(Earcon::Success);
-                                        }
-                                        ui.add_space(3.0);
-
-                                        if snapping_on {
-                                            ui.horizontal(|ui| {
-                                                ui.label(egui::RichText::new(t!("eyetracking.snap_radius_label")).size(11.0).color(theme.text_secondary));
-                                                let slider = egui::Slider::new(&mut self.eye_tracker.snap_radius, 40.0..=220.0)
-                                                    .suffix(" px")
-                                                    .step_by(5.0);
-                                                if ui.add(slider).on_hover_text(t!("eyetracking.snap_radius_tooltip")).changed() {
-                                                    let val_str = format!("{:.0}", self.eye_tracker.snap_radius);
-                                                    let _ = write_env_var_to_file(".env", "EYE_SNAP_RADIUS", &val_str);
-                                                    std::env::set_var("EYE_SNAP_RADIUS", &val_str);
-                                                }
-                                            });
-                                            ui.add_space(3.0);
-                                        }
-                                        ui.add_space(3.0);
-
-                                            let mut debounce_ms = self.eye_tracker.mouse_override_debounce.as_millis() as u64;
-                                            let prev_ms = debounce_ms;
-                                            ui.horizontal(|ui| {
-                                                ui.label(egui::RichText::new(t!("eyetracking.mouse_debounce_label")).size(11.0).color(theme.text_secondary));
-                                                let slider = egui::Slider::new(&mut debounce_ms, 500..=5000)
-                                                    .suffix(" ms")
-                                                    .step_by(250.0);
-                                                ui.add(slider).on_hover_text(t!("eyetracking.mouse_debounce_tooltip"));
-                                            });
-                                            if debounce_ms != prev_ms {
-                                                self.eye_tracker.mouse_override_debounce = Duration::from_millis(debounce_ms);
-                                                let val_str = debounce_ms.to_string();
-                                                let _ = write_env_var_to_file(".env", "EYE_MOUSE_DEBOUNCE_MS", &val_str);
-                                                std::env::set_var("EYE_MOUSE_DEBOUNCE_MS", &val_str);
-                                            }
-                                            ui.add_space(2.0);
-                                            ui.label(egui::RichText::new(t!("eyetracking.escape_tip")).size(10.0).italics().color(theme.text_secondary));
-                                            ui.add_space(3.0);
-
-                                        // Statut de la calibration persistée
-                                        let is_trained = self.eye_tracker.model.is_trained;
-                                        ui.horizontal(|ui| {
-                                            if is_trained {
-                                                let rms = self.eye_tracker.model.rms_error_px;
-                                                let prec = (100.0 - (rms / 250.0 * 100.0)).clamp(10.0, 99.0);
-                                                let calib_str = t!("eyetracking.calibrated_status", precision = format!("{:.0}", prec), rms = format!("{:.1}", rms)).to_string();
-                                                ui.label(egui::RichText::new(calib_str).size(11.0).color(egui::Color32::from_rgb(0, 230, 118)).strong());
-                                                let btn_del_cal = ui.small_button("🗑").on_hover_text(t!("eyetracking.delete_calib_tooltip"));
-                                                let del_cal_id = ui.make_persistent_id("dwell_eye_del_calib");
-                                                if btn_del_cal.clicked() || apply_dwell_to_response(ui, &mut self.dwell_state, del_cal_id, &btn_del_cal) {
-                                                    self.eye_tracker.reset_calibration();
-                                                }
-                                            } else {
-                                                ui.label(egui::RichText::new(t!("eyetracking.uncalibrated_status")).size(11.0).color(theme.text_secondary));
-                                            }
-                                        });
-                                        ui.add_space(4.0);
-
-                                        let cam_active = crate::eyetracking::is_camera_active();
-                                        let cam_name = crate::eyetracking::get_camera_device_name();
-                                        ui.horizontal(|ui| {
-                                            if cam_active {
-                                                let display = if !cam_name.is_empty() { cam_name } else { t!("eyetracking.camera_default_name").to_string() };
-                                                let active_cam_str = t!("eyetracking.camera_active", name = display).to_string();
-                                                ui.label(egui::RichText::new(active_cam_str).size(11.0).color(egui::Color32::from_rgb(0, 230, 118)).strong());
-                                            } else {
-                                                ui.label(egui::RichText::new(t!("eyetracking.camera_idle")).size(11.0).color(theme.text_secondary));
-                                            }
-                                        });
-
-                                        if let Some(measurement) = crate::eyetracking::get_latest_raw_gaze() {
-                                            ui.add_space(2.0);
-                                            let iris_str = t!(
-                                                "eyetracking.iris_detected",
-                                                x = format!("{:+.2}", measurement.eye_x),
-                                                y = format!("{:+.2}", measurement.eye_y),
-                                                yaw = format!("{:+.2}", measurement.head_yaw)
-                                            ).to_string();
-                                            ui.label(
-                                                egui::RichText::new(iris_str)
-                                                .size(10.5)
-                                                .color(theme.accent),
-                                            );
-                                        }
-
-                                        ui.add_space(4.0);
-                                        ui.label(
-                                            egui::RichText::new(t!("eyetracking.tech_description"))
-                                                .size(10.5)
-                                                .color(theme.text_secondary),
-                                        );
-                                        ui.add_space(6.0);
-
-                                        let is_installed = crate::eyetracking::is_eyetracking_model_installed();
-                                        let is_downloading = self.active_download.as_ref().map_or(false, |dl| dl.label.contains("Eye-Tracking") || dl.label.contains("Iris"));
-
-                                        if is_downloading {
-                                            if let Some(ref dl) = self.active_download {
-                                                let prog_str = t!(
-                                                    "eyetracking.model_downloading",
-                                                    percent = format!("{:.1}", dl.percent),
-                                                    downloaded = format!("{:.1}", dl.downloaded_mb),
-                                                    total = format!("{:.1}", dl.total_mb),
-                                                    speed = format!("{:.1}", dl.speed_mb_s)
-                                                ).to_string();
-                                                ui.add(egui::ProgressBar::new(dl.percent / 100.0).text(prog_str).animate(true));
-                                            }
-                                        } else if is_installed {
-                                            ui.horizontal(|ui| {
-                                                ui.label(egui::RichText::new(t!("eyetracking.model_installed")).size(11.0).color(egui::Color32::from_rgb(100, 225, 130)).strong());
-                                                let btn_del_model = ui.small_button("🗑").on_hover_text(t!("eyetracking.model_delete_tooltip"));
-                                                let del_model_id = ui.make_persistent_id("dwell_eye_del_model");
-                                                if btn_del_model.clicked() || apply_dwell_to_response(ui, &mut self.dwell_state, del_model_id, &btn_del_model) {
-                                                    let _ = crate::eyetracking::delete_eyetracking_model();
-                                                    play_earcon(Earcon::Success);
-                                                }
-                                            });
-                                        } else {
-                                            ui.horizontal(|ui| {
-                                                let event_tx_clone = self.event_sender.clone();
-                                                let btn_dl_model = ui.button(egui::RichText::new(t!("eyetracking.download_model_btn")).strong().color(theme.accent)).on_hover_text(t!("eyetracking.download_model_tooltip"));
-                                                let dl_model_id = ui.make_persistent_id("dwell_eye_dl_model");
-                                                if btn_dl_model.clicked() || apply_dwell_to_response(ui, &mut self.dwell_state, dl_model_id, &btn_dl_model) {
-                                                    std::thread::spawn(move || {
-                                                        let _ = crate::eyetracking::ensure_eyetracking_model_downloaded(&event_tx_clone);
-                                                    });
-                                                    play_earcon(Earcon::Navigation);
-                                                }
-                                            });
-                                        }
-
-                                        ui.add_space(6.0);
-                                        ui.horizontal(|ui| {
-                                            let btn_calib9 = ui.button(t!("eyetracking.calibration_9_btn")).on_hover_text(t!("eyetracking.calibration_9_tooltip"));
-                                            let calib9_id = ui.make_persistent_id("dwell_eye_start_calib9");
-                                            if btn_calib9.clicked() || apply_dwell_to_response(ui, &mut self.dwell_state, calib9_id, &btn_calib9) {
-                                                self.eye_tracker.start_calibration();
-                                                crate::eyetracking::ensure_camera_worker_running();
-                                                self.show_api_key_modal = false;
-                                                play_earcon(Earcon::Success);
-                                            }
-
-                                            let (screen_w, screen_h) = {
-                                                let wa = crate::overlay::get_desktop_work_area_scaled(ui.ctx());
-                                                (wa.w, wa.h)
-                                            };
-                                            let btn_calib1 = ui.button(t!("eyetracking.recenter_1_btn")).on_hover_text(t!("eyetracking.recenter_1_tooltip"));
-                                            let calib1_id = ui.make_persistent_id("dwell_eye_recenter_1");
-                                            if btn_calib1.clicked() || apply_dwell_to_response(ui, &mut self.dwell_state, calib1_id, &btn_calib1) {
-                                                self.eye_tracker.recenter_center_gaze(screen_w, screen_h);
-                                                self.show_api_key_modal = false;
-                                            }
-                                        });
                                     });
 
                                 ui.add_space(8.0);
@@ -2776,10 +2706,6 @@ impl OverlayApp {
                                 ui.separator();
                                 ui.add_space(6.0);
 
-                                ui.add_space(8.0);
-                                ui.separator();
-                                ui.add_space(6.0);
-
                                 ui.label(egui::RichText::new(t!("ui.macros_active_title", count = self.macros.len()).to_string()).size(11.5).strong().color(egui::Color32::WHITE));
                                 ui.add_space(4.0);
 
@@ -2912,49 +2838,269 @@ impl OverlayApp {
                                     });
 
                                 ui.add_space(8.0);
-                                ui.horizontal(|ui| {
-                                    let close_dev_btn = ui.button(t!("ui.btn_close"));
-                                    let close_dev_id = ui.make_persistent_id("dwell_close_devices_tab");
-                                    if make_widget_accessible_and_activated(ui, &close_dev_btn, theme.accent)
-                                        || apply_dwell_to_response(ui, &mut self.dwell_state, close_dev_id, &close_dev_btn)
-                                    {
-                                        self.show_api_key_modal = false;
-                                    }
-                                });
-                            }
-                            SettingsTab::Keybindings => {
-                                ui.label(egui::RichText::new(t!("keybindings.desc")).size(11.5).color(theme.text_secondary));
+                                ui.separator();
                                 ui.add_space(6.0);
 
-                                // 1. Section Clavier Virtuel Adapté
+                                // Contrôle par le regard (Eye-Tracking webcam sans matériel)
+                                ui.label(
+                                    egui::RichText::new(t!("eyetracking.title"))
+                                        .size(12.0)
+                                        .color(theme.accent)
+                                        .strong(),
+                                );
+                                ui.add_space(4.0);
+
                                 egui::Frame::new()
                                     .fill(theme.control_bg)
-                                    .stroke(egui::Stroke::new(1.0, theme.accent))
+                                    .stroke(egui::Stroke::new(1.0, theme.border_subtle))
                                     .corner_radius(egui::CornerRadius::same(8))
                                     .inner_margin(egui::Margin::symmetric(10, 8))
                                     .show(ui, |ui| {
-                                        ui.horizontal_wrapped(|ui| {
-                                            ui.label(egui::RichText::new(t!("keybindings.kbd_header")).size(12.0).color(theme.accent).strong());
-                                            let is_kbd_open = self.is_keyboard_open();
-                                            let status_str = if is_kbd_open { t!("keybindings.kbd_status_connected") } else { t!("keybindings.kbd_status_idle") };
-                                            let status_color = if is_kbd_open { egui::Color32::from_rgb(0, 230, 118) } else { theme.text_secondary };
-                                            ui.label(egui::RichText::new(status_str).size(10.5).color(status_color));
+                                        // Sélecteur de source de tracking (Webcam vs Hardware)
+                                        let cur_source = crate::eyetracking::get_eye_tracker_source();
+                                        ui.horizontal(|ui| {
+                                            ui.label(egui::RichText::new(t!("eyetracking.source_header")).size(11.0).color(egui::Color32::WHITE).strong());
                                         });
                                         ui.add_space(2.0);
-                                        ui.label(egui::RichText::new(t!("keybindings.kbd_desc")).size(10.5).color(theme.text_secondary));
+                                        ui.horizontal_wrapped(|ui| {
+                                            let is_webcam = cur_source == crate::eyetracking::EyeTrackerSource::WebcamNeural;
+                                            let btn_wc = ui.selectable_label(is_webcam, t!("eyetracking.source_webcam"));
+                                            let wc_id = ui.make_persistent_id("dwell_eye_source_webcam");
+                                            if (btn_wc.clicked() || apply_dwell_to_response(ui, &mut self.dwell_state, wc_id, &btn_wc)) && !is_webcam {
+                                                crate::eyetracking::set_eye_tracker_source(crate::eyetracking::EyeTrackerSource::WebcamNeural);
+                                                play_earcon(Earcon::Success);
+                                            }
+                                            let is_opengaze = cur_source == crate::eyetracking::EyeTrackerSource::OpenGazeTcp;
+                                            let btn_og = ui.selectable_label(is_opengaze, t!("eyetracking.source_opengaze"));
+                                            let og_id = ui.make_persistent_id("dwell_eye_source_opengaze");
+                                            if (btn_og.clicked() || apply_dwell_to_response(ui, &mut self.dwell_state, og_id, &btn_og)) && !is_opengaze {
+                                                crate::eyetracking::set_eye_tracker_source(crate::eyetracking::EyeTrackerSource::OpenGazeTcp);
+                                                play_earcon(Earcon::Success);
+                                            }
+                                            let is_opentrack = cur_source == crate::eyetracking::EyeTrackerSource::OpenTrackUdp;
+                                            let btn_ot = ui.selectable_label(is_opentrack, t!("eyetracking.source_opentrack"));
+                                            let ot_id = ui.make_persistent_id("dwell_eye_source_opentrack");
+                                            if (btn_ot.clicked() || apply_dwell_to_response(ui, &mut self.dwell_state, ot_id, &btn_ot)) && !is_opentrack {
+                                                crate::eyetracking::set_eye_tracker_source(crate::eyetracking::EyeTrackerSource::OpenTrackUdp);
+                                                play_earcon(Earcon::Success);
+                                            }
+                                        });
+                                        ui.add_space(4.0);
+                                        ui.separator();
                                         ui.add_space(4.0);
 
-                                        let is_kbd_open = self.is_keyboard_open();
-                                        let btn_label = if is_kbd_open { t!("keybindings.btn_reconnect_kbd").to_string() } else { t!("keybindings.btn_open_kbd").to_string() };
-                                        let connect_btn = ui.add(egui::Button::new(egui::RichText::new(btn_label).strong().color(theme.control_bg)).fill(theme.accent));
-                                        let connect_id = ui.make_persistent_id("dwell_connect_virtual_kbd");
-                                        if make_widget_accessible_and_activated(ui, &connect_btn, theme.accent)
-                                            || apply_dwell_to_response(ui, &mut self.dwell_state, connect_id, &connect_btn)
-                                        {
-                                            if !is_kbd_open {
-                                                self.open_keyboard_card();
-                                            }
+                                        let mut eye_on = crate::eyetracking::is_eye_tracking_enabled();
+                                        if ui.checkbox(&mut eye_on, t!("eyetracking.enable_checkbox")).changed() {
+                                            crate::eyetracking::set_eye_tracking_enabled(eye_on);
                                             play_earcon(Earcon::Success);
+                                        }
+                                        ui.add_space(3.0);
+
+                                        let mut auto_calib_on = crate::eyetracking::is_auto_calibration_enabled();
+                                        let auto_calib_label = t!("eyetracking.auto_calib_checkbox").to_string();
+                                        let auto_calib_tooltip = t!("eyetracking.auto_calib_tooltip").to_string();
+                                        if ui.checkbox(&mut auto_calib_on, auto_calib_label).on_hover_text(auto_calib_tooltip).changed() {
+                                            crate::eyetracking::set_auto_calibration_enabled(auto_calib_on);
+                                            play_earcon(Earcon::Success);
+                                        }
+                                        ui.add_space(3.0);
+
+                                        // Réglage fin du Pitch caméra / hauteur du regard
+                                        let current_pitch = crate::eyetracking::get_camera_pitch_offset();
+                                        let mut pitch_val = current_pitch;
+                                        ui.horizontal(|ui| {
+                                            ui.label(egui::RichText::new(t!("eyetracking.pitch_label")).size(11.0).color(theme.text_secondary));
+                                            let btn_minus = ui.small_button("➖").on_hover_text(t!("eyetracking.pitch_minus_tooltip"));
+                                            let minus_id = ui.make_persistent_id("dwell_pitch_minus");
+                                            if btn_minus.clicked() || apply_dwell_to_response(ui, &mut self.dwell_state, minus_id, &btn_minus) {
+                                                crate::eyetracking::set_camera_pitch_offset(current_pitch - 1.0);
+                                            }
+                                            let slider = egui::Slider::new(&mut pitch_val, -60.0..=30.0)
+                                                .step_by(0.5)
+                                                .suffix("°")
+                                                .show_value(true);
+                                            if ui.add(slider).on_hover_text(t!("eyetracking.pitch_slider_tooltip")).changed() {
+                                                crate::eyetracking::set_camera_pitch_offset(pitch_val);
+                                            }
+                                            let btn_plus = ui.small_button("➕").on_hover_text(t!("eyetracking.pitch_plus_tooltip"));
+                                            let plus_id = ui.make_persistent_id("dwell_pitch_plus");
+                                            if btn_plus.clicked() || apply_dwell_to_response(ui, &mut self.dwell_state, plus_id, &btn_plus) {
+                                                crate::eyetracking::set_camera_pitch_offset(current_pitch + 1.0);
+                                            }
+                                            let btn_tare = ui.small_button(t!("eyetracking.pitch_tare_btn")).on_hover_text(t!("eyetracking.pitch_tare_tooltip"));
+                                            let tare_id = ui.make_persistent_id("dwell_pitch_tare");
+                                            if btn_tare.clicked() || apply_dwell_to_response(ui, &mut self.dwell_state, tare_id, &btn_tare) {
+                                                crate::eyetracking::tare_camera_pitch_to_current_gaze();
+                                            }
+                                        });
+                                        ui.add_space(3.0);
+
+                                        ui.horizontal(|ui| {
+                                            let mut inv_x = crate::eyetracking::is_eye_invert_x();
+                                            if ui.checkbox(&mut inv_x, t!("eyetracking.invert_x")).on_hover_text(t!("eyetracking.invert_x_tooltip")).changed() {
+                                                crate::eyetracking::set_eye_invert_x(inv_x);
+                                            }
+                                            let mut inv_y = crate::eyetracking::is_eye_invert_y();
+                                            if ui.checkbox(&mut inv_y, t!("eyetracking.invert_y")).on_hover_text(t!("eyetracking.invert_y_tooltip")).changed() {
+                                                crate::eyetracking::set_eye_invert_y(inv_y);
+                                            }
+                                        });
+                                        ui.add_space(3.0);
+
+                                        // Sensibilité d'échelle du regard
+                                        let mut sens = crate::eyetracking::get_eye_tracking_sensitivity();
+                                        let prev_sens = sens;
+                                        ui.horizontal(|ui| {
+                                            ui.label(egui::RichText::new(t!("eyetracking.sensitivity_label")).size(11.0).color(theme.text_secondary));
+                                            let slider = egui::Slider::new(&mut sens, 0.20..=2.00)
+                                                .step_by(0.05)
+                                                .custom_formatter(|v, _| format!("{:.2}x", v));
+                                            ui.add(slider).on_hover_text(t!("eyetracking.sensitivity_tooltip"));
+                                            let btn_reset_sens = ui.small_button("0.75").on_hover_text(t!("eyetracking.sensitivity_reset_tooltip"));
+                                            let reset_sens_id = ui.make_persistent_id("dwell_eye_reset_sens");
+                                            if btn_reset_sens.clicked() || apply_dwell_to_response(ui, &mut self.dwell_state, reset_sens_id, &btn_reset_sens) {
+                                                sens = 0.75;
+                                            }
+                                        });
+                                        if (sens - prev_sens).abs() > 0.001 {
+                                            crate::eyetracking::set_eye_tracking_sensitivity(sens);
+                                            self.eye_tracker.sensitivity = sens;
+                                        }
+                                        ui.add_space(3.0);
+
+                                        let mut snapping_on = crate::eyetracking::is_eye_snapping_enabled();
+                                        if ui.checkbox(&mut snapping_on, t!("eyetracking.snapping_checkbox")).changed() {
+                                            crate::eyetracking::set_eye_snapping_enabled(snapping_on);
+                                            self.eye_tracker.snapping_enabled = snapping_on;
+                                            play_earcon(Earcon::Success);
+                                        }
+                                        ui.add_space(3.0);
+
+                                        if snapping_on {
+                                            ui.horizontal(|ui| {
+                                                ui.label(egui::RichText::new(t!("eyetracking.snap_radius_label")).size(11.0).color(theme.text_secondary));
+                                                let slider = egui::Slider::new(&mut self.eye_tracker.snap_radius, 40.0..=220.0)
+                                                    .suffix(" px")
+                                                    .step_by(5.0);
+                                                if ui.add(slider).on_hover_text(t!("eyetracking.snap_radius_tooltip")).changed() {
+                                                    let val_str = format!("{:.0}", self.eye_tracker.snap_radius);
+                                                    let _ = write_env_var_to_file(".env", "EYE_SNAP_RADIUS", &val_str);
+                                                    std::env::set_var("EYE_SNAP_RADIUS", &val_str);
+                                                }
+                                            });
+                                            ui.add_space(3.0);
+                                        }
+                                        ui.add_space(3.0);
+
+                                        let mut debounce_ms = self.eye_tracker.mouse_override_debounce.as_millis() as u64;
+                                        let prev_ms = debounce_ms;
+                                        ui.horizontal(|ui| {
+                                            ui.label(egui::RichText::new(t!("eyetracking.mouse_debounce_label")).size(11.0).color(theme.text_secondary));
+                                            let slider = egui::Slider::new(&mut debounce_ms, 500..=5000)
+                                                .suffix(" ms")
+                                                .step_by(250.0);
+                                            ui.add(slider).on_hover_text(t!("eyetracking.mouse_debounce_tooltip"));
+                                        });
+                                        if debounce_ms != prev_ms {
+                                            self.eye_tracker.mouse_override_debounce = Duration::from_millis(debounce_ms);
+                                            let val_str = debounce_ms.to_string();
+                                            let _ = write_env_var_to_file(".env", "EYE_MOUSE_DEBOUNCE_MS", &val_str);
+                                            std::env::set_var("EYE_MOUSE_DEBOUNCE_MS", &val_str);
+                                        }
+                                        ui.add_space(2.0);
+                                        ui.label(egui::RichText::new(t!("eyetracking.escape_tip")).size(10.0).italics().color(theme.text_secondary));
+                                        ui.add_space(3.0);
+
+                                        // Statut de la calibration persistée
+                                        let is_trained = self.eye_tracker.model.is_trained;
+                                        ui.horizontal(|ui| {
+                                            if is_trained {
+                                                let rms = self.eye_tracker.model.rms_error_px;
+                                                let prec = (100.0 - (rms / 250.0 * 100.0)).clamp(10.0, 99.0);
+                                                let calib_str = t!("eyetracking.calibrated_status", precision = format!("{:.0}", prec), rms = format!("{:.1}", rms)).to_string();
+                                                ui.label(egui::RichText::new(calib_str).size(11.0).color(egui::Color32::from_rgb(0, 230, 118)).strong());
+                                                let btn_del_cal = ui.small_button("🗑").on_hover_text(t!("eyetracking.delete_calib_tooltip"));
+                                                let del_cal_id = ui.make_persistent_id("dwell_eye_del_calib");
+                                                if btn_del_cal.clicked() || apply_dwell_to_response(ui, &mut self.dwell_state, del_cal_id, &btn_del_cal) {
+                                                    self.eye_tracker.reset_calibration();
+                                                }
+                                            } else {
+                                                ui.label(egui::RichText::new(t!("eyetracking.uncalibrated_status")).size(11.0).color(theme.text_secondary));
+                                            }
+                                        });
+                                        ui.add_space(4.0);
+
+                                        let cam_active = crate::eyetracking::is_camera_active();
+                                        let cam_name = crate::eyetracking::get_camera_device_name();
+                                        ui.horizontal(|ui| {
+                                            if cam_active {
+                                                let display = if !cam_name.is_empty() { cam_name } else { t!("eyetracking.camera_default_name").to_string() };
+                                                let active_cam_str = t!("eyetracking.camera_active", name = display).to_string();
+                                                ui.label(egui::RichText::new(active_cam_str).size(11.0).color(egui::Color32::from_rgb(0, 230, 118)).strong());
+                                            } else {
+                                                ui.label(egui::RichText::new(t!("eyetracking.camera_idle")).size(11.0).color(theme.text_secondary));
+                                            }
+                                        });
+
+                                        if let Some(measurement) = crate::eyetracking::get_latest_raw_gaze() {
+                                            ui.add_space(2.0);
+                                            let iris_str = t!(
+                                                "eyetracking.iris_detected",
+                                                x = format!("{:+.2}", measurement.eye_x),
+                                                y = format!("{:+.2}", measurement.eye_y),
+                                                yaw = format!("{:+.2}", measurement.head_yaw)
+                                            ).to_string();
+                                            ui.label(
+                                                egui::RichText::new(iris_str)
+                                                .size(10.5)
+                                                .color(theme.accent),
+                                            );
+                                        }
+
+                                        ui.add_space(4.0);
+                                        ui.label(
+                                            egui::RichText::new(t!("eyetracking.tech_description"))
+                                                .size(10.5)
+                                                .color(theme.text_secondary),
+                                        );
+                                        ui.add_space(6.0);
+
+                                        let is_installed = crate::eyetracking::is_eyetracking_model_installed();
+                                        let is_downloading = self.active_download.as_ref().map_or(false, |dl| dl.label.contains("Eye-Tracking") || dl.label.contains("Iris"));
+
+                                        if is_downloading {
+                                            if let Some(ref dl) = self.active_download {
+                                                let prog_str = t!(
+                                                    "eyetracking.model_downloading",
+                                                    percent = format!("{:.1}", dl.percent),
+                                                    downloaded = format!("{:.1}", dl.downloaded_mb),
+                                                    total = format!("{:.1}", dl.total_mb),
+                                                    speed = format!("{:.1}", dl.speed_mb_s)
+                                                ).to_string();
+                                                ui.add(egui::ProgressBar::new(dl.percent / 100.0).text(prog_str).animate(true));
+                                            }
+                                        } else if is_installed {
+                                            ui.horizontal(|ui| {
+                                                ui.label(egui::RichText::new(t!("eyetracking.model_installed")).size(11.0).color(egui::Color32::from_rgb(100, 225, 130)).strong());
+                                                let btn_del_model = ui.small_button("🗑").on_hover_text(t!("eyetracking.model_delete_tooltip"));
+                                                let del_model_id = ui.make_persistent_id("dwell_eye_del_model");
+                                                if btn_del_model.clicked() || apply_dwell_to_response(ui, &mut self.dwell_state, del_model_id, &btn_del_model) {
+                                                    let _ = crate::eyetracking::delete_eyetracking_model();
+                                                    play_earcon(Earcon::Success);
+                                                }
+                                            });
+                                        } else {
+                                            ui.horizontal(|ui| {
+                                                let event_tx_clone = self.event_sender.clone();
+                                                let btn_dl_model = ui.button(egui::RichText::new(t!("eyetracking.download_model_btn")).strong().color(theme.accent)).on_hover_text(t!("eyetracking.download_model_tooltip"));
+                                                let dl_model_id = ui.make_persistent_id("dwell_eye_dl_model");
+                                                if btn_dl_model.clicked() || apply_dwell_to_response(ui, &mut self.dwell_state, dl_model_id, &btn_dl_model) {
+                                                    std::thread::spawn(move || {
+                                                        let _ = crate::eyetracking::ensure_eyetracking_model_downloaded(&event_tx_clone);
+                                                    });
+                                                    play_earcon(Earcon::Navigation);
+                                                }
+                                            });
                                         }
                                     });
 
@@ -2962,7 +3108,7 @@ impl OverlayApp {
                                 ui.separator();
                                 ui.add_space(6.0);
 
-                                // 2. Section Passerelle Contacteur Déporté (BLE / Wi-Fi / Smartphone / ESP32)
+                                // Section Passerelle Contacteur Déporté (BLE / Wi-Fi / Smartphone / ESP32)
                                 egui::Frame::new()
                                     .fill(theme.control_bg)
                                     .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(0, 230, 118)))
@@ -3040,7 +3186,7 @@ impl OverlayApp {
                                 ui.separator();
                                 ui.add_space(6.0);
 
-                                // 2b. Section BCI / EEG / EMG via Lab Streaming Layer (LSL)
+                                // Section BCI / EEG / EMG via Lab Streaming Layer (LSL)
                                 egui::Frame::new()
                                     .fill(theme.control_bg)
                                     .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgb(180, 70, 240)))
@@ -3109,6 +3255,53 @@ impl OverlayApp {
                                                     ui.label(egui::RichText::new(t!("keybindings.bci_last_signal", name = desc, elapsed = elapsed).to_string()).size(10.5).color(egui::Color32::from_rgb(0, 230, 118)));
                                                 }
                                             }
+                                        }
+                                    });
+
+                                ui.add_space(8.0);
+                                ui.horizontal(|ui| {
+                                    let close_dev_btn = ui.button(t!("ui.btn_close"));
+                                    let close_dev_id = ui.make_persistent_id("dwell_close_devices_tab");
+                                    if make_widget_accessible_and_activated(ui, &close_dev_btn, theme.accent)
+                                        || apply_dwell_to_response(ui, &mut self.dwell_state, close_dev_id, &close_dev_btn)
+                                    {
+                                        self.show_api_key_modal = false;
+                                    }
+                                });
+                            }
+                            SettingsTab::Keybindings => {
+                                ui.label(egui::RichText::new(t!("keybindings.desc")).size(11.5).color(theme.text_secondary));
+                                ui.add_space(6.0);
+
+                                // 1. Section Clavier Virtuel Adapté
+                                egui::Frame::new()
+                                    .fill(theme.control_bg)
+                                    .stroke(egui::Stroke::new(1.0, theme.accent))
+                                    .corner_radius(egui::CornerRadius::same(8))
+                                    .inner_margin(egui::Margin::symmetric(10, 8))
+                                    .show(ui, |ui| {
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.label(egui::RichText::new(t!("keybindings.kbd_header")).size(12.0).color(theme.accent).strong());
+                                            let is_kbd_open = self.is_keyboard_open();
+                                            let status_str = if is_kbd_open { t!("keybindings.kbd_status_connected") } else { t!("keybindings.kbd_status_idle") };
+                                            let status_color = if is_kbd_open { egui::Color32::from_rgb(0, 230, 118) } else { theme.text_secondary };
+                                            ui.label(egui::RichText::new(status_str).size(10.5).color(status_color));
+                                        });
+                                        ui.add_space(2.0);
+                                        ui.label(egui::RichText::new(t!("keybindings.kbd_desc")).size(10.5).color(theme.text_secondary));
+                                        ui.add_space(4.0);
+
+                                        let is_kbd_open = self.is_keyboard_open();
+                                        let btn_label = if is_kbd_open { t!("keybindings.btn_reconnect_kbd").to_string() } else { t!("keybindings.btn_open_kbd").to_string() };
+                                        let connect_btn = ui.add(egui::Button::new(egui::RichText::new(btn_label).strong().color(theme.control_bg)).fill(theme.accent));
+                                        let connect_id = ui.make_persistent_id("dwell_connect_virtual_kbd");
+                                        if make_widget_accessible_and_activated(ui, &connect_btn, theme.accent)
+                                            || apply_dwell_to_response(ui, &mut self.dwell_state, connect_id, &connect_btn)
+                                        {
+                                            if !is_kbd_open {
+                                                self.open_keyboard_card();
+                                            }
+                                            play_earcon(Earcon::Success);
                                         }
                                     });
 
@@ -3515,6 +3708,7 @@ impl OverlayApp {
                                     .corner_radius(egui::CornerRadius::same(8))
                                     .inner_margin(egui::Margin::symmetric(10, 8))
                                     .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
                                         ui.label(egui::RichText::new(t!("home_automation.server_header")).size(11.0).color(Color32::WHITE).strong());
                                         ui.add_space(2.0);
 
@@ -3577,7 +3771,8 @@ impl OverlayApp {
 
                                         if let Some(ref feedback) = self.hass_status_feedback {
                                             ui.add_space(4.0);
-                                            let is_err = feedback.to_lowercase().contains("erreur") || feedback.to_lowercase().contains("échec") || feedback.to_lowercase().contains("non configuré");
+                                            let fb_low = feedback.to_lowercase();
+                                            let is_err = fb_low.contains("erreur") || fb_low.contains("error") || fb_low.contains("fehler") || fb_low.contains("fallo") || fb_low.contains("errore") || fb_low.contains("falha") || fb_low.contains("ошибка") || fb_low.contains("エラー") || fb_low.contains("失败") || fb_low.contains('✕');
                                             let color = if is_err { Color32::from_rgb(255, 110, 110) } else { Color32::from_rgb(0, 230, 118) };
                                             ui.label(egui::RichText::new(feedback).size(10.5).color(color));
                                         }
@@ -3629,6 +3824,328 @@ impl OverlayApp {
                                         ui.add_space(8.0);
                                         ui.separator();
                                         ui.add_space(4.0);
+
+                                        // Section Adresses de groupe KNX (X/Y/Z) & Fonctions nommées
+                                        ui.label(
+                                            egui::RichText::new(t!("home_automation.knx_functions_title"))
+                                                .size(11.5)
+                                                .color(Color32::WHITE)
+                                                .strong(),
+                                        );
+                                        ui.add_space(2.0);
+                                        ui.label(
+                                            egui::RichText::new(t!("home_automation.knx_functions_desc"))
+                                            .size(10.5)
+                                            .color(theme.text_secondary),
+                                        );
+                                        ui.add_space(4.0);
+
+                                        egui::Frame::new()
+                                            .fill(theme.control_bg)
+                                            .stroke(egui::Stroke::new(1.0, theme.border_subtle))
+                                            .corner_radius(egui::CornerRadius::same(8))
+                                            .inner_margin(egui::Margin::symmetric(10, 8))
+                                            .show(ui, |ui| {
+                                                ui.set_width(ui.available_width());
+                                                ui.label(
+                                                    egui::RichText::new(t!("home_automation.knx_new_func_title"))
+                                                        .size(11.0)
+                                                        .color(theme.accent)
+                                                        .strong(),
+                                                );
+                                                ui.add_space(5.0);
+
+                                                let avail = ui.available_width();
+                                                ui.horizontal_wrapped(|ui| {
+                                                    ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
+                                                    ui.label(egui::RichText::new(t!("home_automation.knx_name_label")).size(11.0).color(Color32::WHITE));
+                                                    let name_input_id = egui::Id::NULL.with("knx_alias_name_input_field");
+                                                    let name_w = ((avail - 210.0) * 0.58).clamp(130.0, 220.0);
+                                                    let name_ph = t!("home_automation.knx_name_placeholder").to_string();
+                                                    render_accessible_input(
+                                                        ui,
+                                                        name_input_id,
+                                                        &mut self.knx_alias_name_input,
+                                                        &name_ph,
+                                                        false,
+                                                        Some(name_w),
+                                                        None,
+                                                        false,
+                                                        theme,
+                                                    ).on_hover_text(t!("home_automation.knx_name_tooltip"));
+
+                                                    let addr_w = ((avail - 210.0) * 0.42).clamp(100.0, 140.0);
+                                                    ui.label(egui::RichText::new(t!("home_automation.knx_addr_label")).size(11.0).color(Color32::WHITE));
+                                                    let addr_input_id = egui::Id::NULL.with("knx_alias_addr_input_field");
+                                                    let addr_ph = t!("home_automation.knx_addr_placeholder").to_string();
+                                                    render_accessible_input(
+                                                        ui,
+                                                        addr_input_id,
+                                                        &mut self.knx_alias_addr_input,
+                                                        &addr_ph,
+                                                        false,
+                                                        Some(addr_w),
+                                                        None,
+                                                        false,
+                                                        theme,
+                                                    ).on_hover_text(t!("home_automation.knx_addr_tooltip"));
+                                                });
+                                                ui.add_space(4.0);
+
+                                                if let Some(ref err) = self.knx_alias_error {
+                                                    let is_success = err.starts_with('✓');
+                                                    let err_col = if is_success { Color32::from_rgb(0, 230, 118) } else { Color32::from_rgb(255, 110, 110) };
+                                                    ui.label(egui::RichText::new(err).color(err_col).size(10.5));
+                                                    ui.add_space(2.0);
+                                                }
+
+                                                let enter_in_knx_alias = ctx.memory(|m| {
+                                                    m.has_focus(egui::Id::NULL.with("knx_alias_name_input_field"))
+                                                        || m.has_focus(egui::Id::NULL.with("knx_alias_addr_input_field"))
+                                                }) && ctx.input(|i| {
+                                                    i.events.iter().any(|ev| match ev {
+                                                        egui::Event::Key { key: egui::Key::Enter, pressed: true, .. } => true,
+                                                        egui::Event::Text(t) if t == "\n" || t == "\r" => true,
+                                                        _ => false,
+                                                    })
+                                                });
+
+                                                ui.horizontal(|ui| {
+                                                    let add_knx_btn = ui.button(egui::RichText::new(t!("home_automation.knx_btn_add")).strong().color(theme.accent));
+                                                    let add_knx_id = ui.make_persistent_id("dwell_knx_alias_add_btn");
+                                                    let add_btn_hit = make_widget_accessible_and_activated(ui, &add_knx_btn, theme.accent)
+                                                        || apply_dwell_to_response(ui, &mut self.dwell_state, add_knx_id, &add_knx_btn);
+
+                                                    if add_btn_hit || enter_in_knx_alias {
+                                                        let name = self.knx_alias_name_input.trim().to_lowercase().replace([' ', '-'], "_");
+                                                        let addr = self.knx_alias_addr_input.trim().to_string();
+
+                                                        if name.is_empty() {
+                                                            self.knx_alias_error = Some(t!("home_automation.knx_err_empty_name").to_string());
+                                                        } else if addr.is_empty() {
+                                                            self.knx_alias_error = Some(t!("home_automation.knx_err_empty_addr").to_string());
+                                                        } else if crate::home_automation::parse_knx_group_address(&addr).is_none() {
+                                                            self.knx_alias_error = Some(t!("home_automation.knx_err_invalid_addr").to_string());
+                                                        } else {
+                                                            self.knx_aliases.retain(|(k, _)| k.to_lowercase().replace([' ', '-'], "_") != name);
+                                                            self.knx_aliases.push((name.clone(), addr.clone()));
+                                                            let _ = crate::home_automation::save_knx_aliases(&self.knx_aliases);
+                                                            self.knx_alias_name_input.clear();
+                                                            self.knx_alias_addr_input.clear();
+                                                            self.knx_alias_error = Some(t!("home_automation.knx_saved_success", name = name, addr = addr).to_string());
+                                                            play_earcon(Earcon::Success);
+                                                        }
+                                                    }
+                                                });
+                                            });
+
+                                        ui.add_space(6.0);
+                                        ui.label(
+                                            egui::RichText::new(t!("home_automation.knx_active_title", count = self.knx_aliases.len()).to_string())
+                                                .size(11.0)
+                                                .color(Color32::WHITE)
+                                                .strong(),
+                                        );
+                                        ui.add_space(3.0);
+
+                                        let mut to_remove_knx = None;
+                                        let mut knx_test_result = None;
+
+                                        egui::ScrollArea::vertical()
+                                            .id_salt("knx_aliases_scroll_area")
+                                            .max_height(140.0)
+                                            .auto_shrink([false, false])
+                                            .show(ui, |ui| {
+                                                ui.set_width(ui.available_width());
+                                                if self.knx_aliases.is_empty() {
+                                                    ui.label(egui::RichText::new(t!("home_automation.knx_none")).size(10.5).italics().color(theme.text_secondary));
+                                                } else {
+                                                    for (idx, (name, addr)) in self.knx_aliases.iter().enumerate() {
+                                                        let current_state = crate::home_automation::get_knx_state(name)
+                                                            .or_else(|| crate::home_automation::get_knx_state(addr));
+
+                                                        ui.horizontal(|ui| {
+                                                            ui.set_width(ui.available_width());
+
+                                                            // Pastille visuelle et statut d'état ON/OFF
+                                                            let (state_icon, state_text, state_color, state_bg) = match current_state {
+                                                                Some(true) => (
+                                                                    "🟢",
+                                                                    "ON",
+                                                                    Color32::from_rgb(0, 230, 118),
+                                                                    Color32::from_rgba_unmultiplied(0, 230, 118, 25),
+                                                                ),
+                                                                Some(false) => (
+                                                                    "⚪",
+                                                                    "OFF",
+                                                                    Color32::from_rgb(180, 185, 195),
+                                                                    Color32::from_rgba_unmultiplied(255, 255, 255, 12),
+                                                                ),
+                                                                None => (
+                                                                    "❓",
+                                                                    "--",
+                                                                    Color32::from_rgb(255, 180, 80),
+                                                                    Color32::from_rgba_unmultiplied(255, 180, 80, 20),
+                                                                ),
+                                                            };
+
+                                                            // Badge d'état interactif cliquable pour basculer (Toggle)
+                                                            let toggle_badge = egui::Frame::new()
+                                                                .fill(state_bg)
+                                                                .stroke(egui::Stroke::new(1.0, state_color))
+                                                                .corner_radius(egui::CornerRadius::same(5))
+                                                                .inner_margin(egui::Margin::symmetric(6, 2))
+                                                                .show(ui, |ui| {
+                                                                    ui.horizontal(|ui| {
+                                                                        ui.spacing_mut().item_spacing.x = 3.0;
+                                                                        ui.label(egui::RichText::new(state_icon).size(10.0));
+                                                                        ui.label(
+                                                                            egui::RichText::new(state_text)
+                                                                                .size(10.5)
+                                                                                .color(state_color)
+                                                                                .strong(),
+                                                                        );
+                                                                    });
+                                                            }).response
+                                                            .on_hover_text(t!("home_automation.knx_badge_tooltip", state = state_text).to_string());
+
+                                                            let toggle_id = ui.make_persistent_id(format!("dwell_toggle_knx_{idx}"));
+                                                            let toggle_clicked = toggle_badge.clicked()
+                                                                || apply_dwell_to_response(ui, &mut self.dwell_state, toggle_id, &toggle_badge);
+
+                                                            if toggle_clicked {
+                                                                let next_val = match current_state {
+                                                                    Some(true) => 0u8,
+                                                                    _ => 1u8,
+                                                                };
+                                                                let res = crate::home_automation::call_home_control_multi(
+                                                                    Some("knx"), "knx", "send", None, Some(addr), Some(&serde_json::json!({ "payload": next_val })),
+                                                                );
+                                                                crate::home_automation::set_knx_state(name, next_val != 0);
+                                                                crate::home_automation::set_knx_state(addr, next_val != 0);
+                                                                play_earcon(Earcon::Success);
+                                                                knx_test_result = Some(res);
+                                                            }
+
+                                                            ui.label(
+                                                                egui::RichText::new(format!("🏷️ {}", name))
+                                                                    .size(11.0)
+                                                                    .color(theme.accent)
+                                                                    .strong(),
+                                                            ).on_hover_text(t!("home_automation.knx_alias_tooltip", name = name).to_string());
+
+                                                            ui.label(egui::RichText::new("➔").size(10.0).color(theme.text_secondary));
+                                                            ui.label(egui::RichText::new(format!("⚡ {}", addr)).size(11.0).color(Color32::WHITE).strong())
+                                                                .on_hover_text(t!("home_automation.knx_addr_badge_tooltip", addr = addr).to_string());
+
+                                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                                let del_btn = ui.small_button("🗑").on_hover_text(t!("home_automation.knx_del_tooltip", name = name).to_string());
+                                                                let del_id = ui.make_persistent_id(format!("dwell_del_knx_alias_{idx}"));
+                                                                if make_widget_accessible_and_activated(ui, &del_btn, theme.accent)
+                                                                    || apply_dwell_to_response(ui, &mut self.dwell_state, del_id, &del_btn)
+                                                                {
+                                                                    to_remove_knx = Some(idx);
+                                                                }
+
+                                                                // Bouton de rafraîchissement d'état
+                                                                let refresh_btn = ui.small_button("🔄")
+                                                                    .on_hover_text(t!("home_automation.knx_refresh_tooltip"));
+                                                                let refresh_id = ui.make_persistent_id(format!("dwell_refresh_knx_{idx}"));
+                                                                if make_widget_accessible_and_activated(ui, &refresh_btn, theme.accent)
+                                                                    || apply_dwell_to_response(ui, &mut self.dwell_state, refresh_id, &refresh_btn)
+                                                                {
+                                                                    let n = name.clone();
+                                                                    let a = addr.clone();
+                                                                    let ctx_c = ctx.clone();
+                                                                    std::thread::spawn(move || {
+                                                                        let _ = crate::home_automation::fetch_knx_state_from_ha_or_cache(&n, &a);
+                                                                        ctx_c.request_repaint();
+                                                                    });
+                                                                    play_earcon(Earcon::Navigation);
+                                                                }
+
+                                                                let test_off_btn = ui.small_button("OFF (0)")
+                                                                    .on_hover_text(t!("home_automation.knx_send_off_tooltip", addr = addr).to_string());
+                                                                let test_off_id = ui.make_persistent_id(format!("dwell_test_off_knx_{idx}"));
+                                                                if make_widget_accessible_and_activated(ui, &test_off_btn, theme.accent)
+                                                                    || apply_dwell_to_response(ui, &mut self.dwell_state, test_off_id, &test_off_btn)
+                                                                {
+                                                                    let res = crate::home_automation::call_home_control_multi(
+                                                                        Some("knx"), "knx", "send", None, Some(addr), Some(&serde_json::json!({ "payload": 0 })),
+                                                                    );
+                                                                    crate::home_automation::set_knx_state(name, false);
+                                                                    crate::home_automation::set_knx_state(addr, false);
+                                                                    play_earcon(Earcon::Success);
+                                                                    knx_test_result = Some(res);
+                                                                }
+
+                                                                let test_on_btn = ui.small_button(egui::RichText::new("ON (1)").strong().color(Color32::from_rgb(0, 230, 118)))
+                                                                    .on_hover_text(t!("home_automation.knx_send_on_tooltip", addr = addr).to_string());
+                                                                let test_on_id = ui.make_persistent_id(format!("dwell_test_on_knx_{idx}"));
+                                                                if make_widget_accessible_and_activated(ui, &test_on_btn, theme.accent)
+                                                                    || apply_dwell_to_response(ui, &mut self.dwell_state, test_on_id, &test_on_btn)
+                                                                {
+                                                                    let res = crate::home_automation::call_home_control_multi(
+                                                                        Some("knx"), "knx", "send", None, Some(addr), Some(&serde_json::json!({ "payload": 1 })),
+                                                                    );
+                                                                    crate::home_automation::set_knx_state(name, true);
+                                                                    crate::home_automation::set_knx_state(addr, true);
+                                                                    play_earcon(Earcon::Success);
+                                                                    knx_test_result = Some(res);
+                                                                }
+                                                            });
+                                                        });
+                                                        ui.add_space(2.0);
+                                                    }
+                                                }
+                                            });
+
+                                        if let Some(msg) = knx_test_result {
+                                            self.hass_status_feedback = Some(msg);
+                                        }
+
+                                        if let Some(idx) = to_remove_knx {
+                                            self.knx_aliases.remove(idx);
+                                            let _ = crate::home_automation::save_knx_aliases(&self.knx_aliases);
+                                            play_earcon(Earcon::Success);
+                                        }
+
+                                        if !self.knx_aliases.is_empty() {
+                                            ui.add_space(4.0);
+                                            ui.horizontal(|ui| {
+                                                let sync_all_btn = ui.small_button(t!("home_automation.knx_btn_sync_all"))
+                                                    .on_hover_text(t!("home_automation.knx_sync_all_tooltip"));
+                                                let sync_id = ui.make_persistent_id("dwell_sync_all_knx_states");
+                                                if make_widget_accessible_and_activated(ui, &sync_all_btn, theme.accent)
+                                                    || apply_dwell_to_response(ui, &mut self.dwell_state, sync_id, &sync_all_btn)
+                                                {
+                                                    let aliases_all = self.knx_aliases.clone();
+                                                    let ctx_c = ctx.clone();
+                                                    std::thread::spawn(move || {
+                                                        for (n, a) in &aliases_all {
+                                                            let _ = crate::home_automation::fetch_knx_state_from_ha_or_cache(n, a);
+                                                            ctx_c.request_repaint();
+                                                        }
+                                                    });
+                                                    play_earcon(Earcon::Success);
+                                                }
+
+                                                let clear_all_knx_btn = ui.small_button(t!("home_automation.knx_btn_clear_all"))
+                                                    .on_hover_text(t!("home_automation.knx_clear_all_tooltip"));
+                                                let clear_all_id = ui.make_persistent_id("dwell_clear_all_knx_aliases");
+                                                if make_widget_accessible_and_activated(ui, &clear_all_knx_btn, theme.accent)
+                                                    || apply_dwell_to_response(ui, &mut self.dwell_state, clear_all_id, &clear_all_knx_btn)
+                                                {
+                                                    self.knx_aliases.clear();
+                                                    let _ = crate::home_automation::save_knx_aliases(&self.knx_aliases);
+                                                    play_earcon(Earcon::Success);
+                                                }
+                                            });
+                                        }
+
+                                        ui.add_space(8.0);
+                                        ui.separator();
+                                        ui.add_space(4.0);
                                         ui.label(egui::RichText::new(t!("home_automation.medical_scenes_title")).size(11.0).color(Color32::WHITE).strong());
                                         ui.add_space(3.0);
                                         ui.horizontal_wrapped(|ui| {
@@ -3653,6 +4170,16 @@ impl OverlayApp {
                                                 self.hass_status_feedback = Some(res);
                                                 play_earcon(Earcon::Success);
                                             }
+                                            let relax_btn = ui.button(t!("home_automation.btn_test_relax"))
+                                                .on_hover_text(t!("home_automation.relax_tooltip"));
+                                            let relax_id = ui.make_persistent_id("dwell_test_mode_relax_btn");
+                                            if make_widget_accessible_and_activated(ui, &relax_btn, theme.accent)
+                                                || apply_dwell_to_response(ui, &mut self.dwell_state, relax_id, &relax_btn)
+                                            {
+                                                let res = crate::home_automation::execute_medical_scene("relax");
+                                                self.hass_status_feedback = Some(res);
+                                                play_earcon(Earcon::Success);
+                                            }
                                         });
                                     });
 
@@ -3667,11 +4194,14 @@ impl OverlayApp {
                                     .corner_radius(egui::CornerRadius::same(6))
                                     .inner_margin(egui::Margin::symmetric(8, 6))
                                     .show(ui, |ui| {
+                                        ui.set_width(ui.available_width());
                                                 ui.label(egui::RichText::new(t!("home_automation.example_lights")).size(10.5).color(theme.text_secondary));
                                                 ui.label(egui::RichText::new(t!("home_automation.example_shutters")).size(10.5).color(theme.text_secondary));
                                                 ui.label(egui::RichText::new(t!("home_automation.example_knx")).size(10.5).color(theme.text_secondary));
+                                                ui.label(egui::RichText::new(t!("home_automation.example_knx_alias")).size(10.5).color(theme.text_secondary));
                                                 ui.label(egui::RichText::new(t!("home_automation.example_climate")).size(10.5).color(theme.text_secondary));
                                                 ui.label(egui::RichText::new(t!("home_automation.example_bed")).size(10.5).color(theme.text_secondary));
+                                                ui.label(egui::RichText::new(t!("home_automation.example_relax")).size(10.5).color(theme.text_secondary));
                                     });
 
                                 ui.add_space(6.0);

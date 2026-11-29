@@ -14,6 +14,8 @@ pub enum DisabilityPreset {
     MotorSwitch,
     Tremor,
     Cognitive,
+    Mute,
+    Deaf,
 }
 
 impl DisabilityPreset {
@@ -22,6 +24,8 @@ impl DisabilityPreset {
         Self::MotorSwitch,
         Self::Tremor,
         Self::Cognitive,
+        Self::Mute,
+        Self::Deaf,
     ];
 
     pub fn display_name(&self) -> String {
@@ -30,6 +34,38 @@ impl DisabilityPreset {
             Self::MotorSwitch => t!("a11y.preset_motor_switch").to_string(),
             Self::Tremor => t!("a11y.preset_tremor").to_string(),
             Self::Cognitive => t!("a11y.preset_cognitive").to_string(),
+            Self::Mute => {
+                let trans = t!("a11y.preset_mute").to_string();
+                if trans == "a11y.preset_mute" || trans.is_empty() {
+                    let loc = rust_i18n::locale();
+                    if loc.starts_with("en") {
+                        "Speech / Non-verbal (AAC)".to_string()
+                    } else if loc.starts_with("es") {
+                        "Habla / No verbal (CAA)".to_string()
+                    } else {
+                        "Troubles de la parole / Non-verbal (CAA)".to_string()
+                    }
+                } else {
+                    trans
+                }
+            }
+            Self::Deaf => {
+                let trans = t!("a11y.preset_deaf").to_string();
+                if trans == "a11y.preset_deaf" || trans.is_empty() {
+                    let loc = rust_i18n::locale();
+                    if loc.starts_with("en") {
+                        "Deaf / Hard of hearing".to_string()
+                    } else if loc.starts_with("es") {
+                        "Sordo / Dificultad auditiva".to_string()
+                    } else if loc.starts_with("de") {
+                        "Gehörlos / Schwerhörig".to_string()
+                    } else {
+                        "Sourd / Malentendant".to_string()
+                    }
+                } else {
+                    trans
+                }
+            }
         }
     }
 
@@ -39,6 +75,8 @@ impl DisabilityPreset {
             Self::MotorSwitch => "switch",
             Self::Tremor => "tremor",
             Self::Cognitive => "cognitive",
+            Self::Mute => "mute",
+            Self::Deaf => "deaf",
         }
     }
 
@@ -48,6 +86,8 @@ impl DisabilityPreset {
             "motorswitch" | "switch" | "moteur" => Some(Self::MotorSwitch),
             "tremor" | "tremblement" | "parkinson" => Some(Self::Tremor),
             "cognitive" | "cognitif" => Some(Self::Cognitive),
+            "mute" | "muet" | "parole" | "speech" | "nonverbal" | "non-verbal" | "caa" => Some(Self::Mute),
+            "deaf" | "sourd" | "malentendant" | "hearing" | "audition" => Some(Self::Deaf),
             _ => None,
         }
     }

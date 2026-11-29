@@ -1,11 +1,10 @@
-use std::collections::VecDeque;
+use std::borrow::Cow;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver as StdReceiver, Sender as StdSender};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use eframe::egui;
-use llama_cpp_2::model::LlamaModel;
 use rust_i18n::t;
 use crate::clipboard::*;
 use crate::floating_window::FloatingCardOutput;
@@ -81,6 +80,8 @@ static ASYNC_PREDICTIONS_CACHE: Mutex<Option<(String, Vec<String>)>> = Mutex::ne
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum FitzgeraldCategory {
+    /// Mots de liaison, réponses sociales -> Orange / Blanc (#FF9100)
+    Social,
     /// Personnes, pronoms, sujets -> Jaune (#FFD600)
     Subject,
     /// Actions, verbes -> Vert (#00E676)
@@ -89,8 +90,6 @@ pub enum FitzgeraldCategory {
     Object,
     /// Douleurs, sensations, sentiments -> Rose / Magenta (#FF4081)
     Feeling,
-    /// Mots de liaison, réponses sociales -> Orange / Blanc (#FF9100)
-    Social,
 }
 
 impl FitzgeraldCategory {
@@ -128,61 +127,78 @@ impl FitzgeraldCategory {
 
 #[derive(Clone, Debug)]
 pub struct AacPictogram {
-    pub label: &'static str,
-    pub icon: &'static str,
+    pub key: &'static str,
+    pub fallback_label: &'static str,
+    pub icon: Cow<'static, str>,
     pub category: FitzgeraldCategory,
 }
 
+impl AacPictogram {
+    pub fn label(&self) -> String {
+        let k = format!("aac.picto_{}", self.key);
+        let t = t!(k).to_string();
+        if t == k || t.is_empty() {
+            self.fallback_label.to_string()
+        } else {
+            t
+        }
+    }
+}
+
 pub const ARASAAC_PICTOGRAMS: &[AacPictogram] = &[
-    // --- 1. Sujets / Pronoms (Jaune) ---
-    AacPictogram { label: "Moi / Je", icon: "🙋‍♂️", category: FitzgeraldCategory::Subject },
-    AacPictogram { label: "Tu / Toi", icon: "👉", category: FitzgeraldCategory::Subject },
-    AacPictogram { label: "Aidant", icon: "🧑‍⚕️", category: FitzgeraldCategory::Subject },
-    AacPictogram { label: "Médecin", icon: "👨‍⚕️", category: FitzgeraldCategory::Subject },
-    AacPictogram { label: "Famille", icon: "👨‍👩‍👧", category: FitzgeraldCategory::Subject },
-    AacPictogram { label: "Nous", icon: "👥", category: FitzgeraldCategory::Subject },
+    // --- 1. Social / Réponses (Orange) ---
+    AacPictogram { key: "yes", fallback_label: "Oui", icon: Cow::Borrowed("✅"), category: FitzgeraldCategory::Social },
+    AacPictogram { key: "no", fallback_label: "Non", icon: Cow::Borrowed("❌"), category: FitzgeraldCategory::Social },
+    AacPictogram { key: "thanks", fallback_label: "Merci", icon: Cow::Borrowed("🙏"), category: FitzgeraldCategory::Social },
+    AacPictogram { key: "please", fallback_label: "S'il vous plaît", icon: Cow::Borrowed("🙇"), category: FitzgeraldCategory::Social },
+    AacPictogram { key: "urgent", fallback_label: "Urgent", icon: Cow::Borrowed("🚨"), category: FitzgeraldCategory::Social },
+    AacPictogram { key: "now", fallback_label: "Maintenant", icon: Cow::Borrowed("⏱️"), category: FitzgeraldCategory::Social },
 
-    // --- 2. Actions / Verbes (Vert) ---
-    AacPictogram { label: "Vouloir", icon: "🤲", category: FitzgeraldCategory::Verb },
-    AacPictogram { label: "Avoir", icon: "✊", category: FitzgeraldCategory::Verb },
-    AacPictogram { label: "Boire", icon: "🥤", category: FitzgeraldCategory::Verb },
-    AacPictogram { label: "Manger", icon: "🍽️", category: FitzgeraldCategory::Verb },
-    AacPictogram { label: "Aider", icon: "🤝", category: FitzgeraldCategory::Verb },
-    AacPictogram { label: "Dormir", icon: "😴", category: FitzgeraldCategory::Verb },
-    AacPictogram { label: "Respirer", icon: "🫁", category: FitzgeraldCategory::Verb },
-    AacPictogram { label: "Tourner", icon: "🔄", category: FitzgeraldCategory::Verb },
-    AacPictogram { label: "Arrêter", icon: "🛑", category: FitzgeraldCategory::Verb },
-    AacPictogram { label: "Aller", icon: "🚶", category: FitzgeraldCategory::Verb },
+    // --- 2. Sujets / Pronoms (Jaune) ---
+    AacPictogram { key: "me", fallback_label: "Moi / Je", icon: Cow::Borrowed("🙋‍♂️"), category: FitzgeraldCategory::Subject },
+    AacPictogram { key: "you", fallback_label: "Tu / Toi", icon: Cow::Borrowed("👉"), category: FitzgeraldCategory::Subject },
+    AacPictogram { key: "caregiver", fallback_label: "Aidant", icon: Cow::Borrowed("🧑‍⚕️"), category: FitzgeraldCategory::Subject },
+    AacPictogram { key: "doctor", fallback_label: "Médecin", icon: Cow::Borrowed("👨‍⚕️"), category: FitzgeraldCategory::Subject },
+    AacPictogram { key: "family", fallback_label: "Famille", icon: Cow::Borrowed("👨‍👩‍👧"), category: FitzgeraldCategory::Subject },
+    AacPictogram { key: "friends", fallback_label: "Amis", icon: Cow::Borrowed("🧑‍🤝‍🧑"), category: FitzgeraldCategory::Subject },
+    AacPictogram { key: "we", fallback_label: "Nous", icon: Cow::Borrowed("👥"), category: FitzgeraldCategory::Subject },
 
-    // --- 3. Objets / Besoins (Bleu) ---
-    AacPictogram { label: "Eau", icon: "💧", category: FitzgeraldCategory::Object },
-    AacPictogram { label: "Chaud", icon: "☕", category: FitzgeraldCategory::Object },
-    AacPictogram { label: "Médicament", icon: "💊", category: FitzgeraldCategory::Object },
-    AacPictogram { label: "Lit", icon: "🛏️", category: FitzgeraldCategory::Object },
-    AacPictogram { label: "Fauteuil", icon: "🦼", category: FitzgeraldCategory::Object },
-    AacPictogram { label: "Toilettes", icon: "🚽", category: FitzgeraldCategory::Object },
-    AacPictogram { label: "Couverture", icon: "🧣", category: FitzgeraldCategory::Object },
-    AacPictogram { label: "Téléphone", icon: "📱", category: FitzgeraldCategory::Object },
-    AacPictogram { label: "Musique", icon: "🎵", category: FitzgeraldCategory::Object },
-    AacPictogram { label: "Lumière", icon: "💡", category: FitzgeraldCategory::Object },
+    // --- 3. Actions / Verbes (Vert) ---
+    AacPictogram { key: "want", fallback_label: "Vouloir", icon: Cow::Borrowed("🤲"), category: FitzgeraldCategory::Verb },
+    AacPictogram { key: "have", fallback_label: "Avoir", icon: Cow::Borrowed("✊"), category: FitzgeraldCategory::Verb },
+    AacPictogram { key: "drink", fallback_label: "Boire", icon: Cow::Borrowed("🥤"), category: FitzgeraldCategory::Verb },
+    AacPictogram { key: "eat", fallback_label: "Manger", icon: Cow::Borrowed("🍽️"), category: FitzgeraldCategory::Verb },
+    AacPictogram { key: "help", fallback_label: "Aider", icon: Cow::Borrowed("🤝"), category: FitzgeraldCategory::Verb },
+    AacPictogram { key: "sleep", fallback_label: "Dormir", icon: Cow::Borrowed("😴"), category: FitzgeraldCategory::Verb },
+    AacPictogram { key: "breathe", fallback_label: "Respirer", icon: Cow::Borrowed("🫁"), category: FitzgeraldCategory::Verb },
+    AacPictogram { key: "turn", fallback_label: "Tourner", icon: Cow::Borrowed("🔄"), category: FitzgeraldCategory::Verb },
+    AacPictogram { key: "stop", fallback_label: "Arrêter", icon: Cow::Borrowed("🛑"), category: FitzgeraldCategory::Verb },
+    AacPictogram { key: "go", fallback_label: "Aller", icon: Cow::Borrowed("🚶"), category: FitzgeraldCategory::Verb },
+    AacPictogram { key: "come", fallback_label: "Venir", icon: Cow::Borrowed("🙋"), category: FitzgeraldCategory::Verb },
+    AacPictogram { key: "see", fallback_label: "Voir", icon: Cow::Borrowed("👀"), category: FitzgeraldCategory::Verb },
 
-    // --- 4. Sentiments / Sensations (Rose) ---
-    AacPictogram { label: "Mal / Douleur", icon: "😣", category: FitzgeraldCategory::Feeling },
-    AacPictogram { label: "Soif", icon: "🥛", category: FitzgeraldCategory::Feeling },
-    AacPictogram { label: "Faim", icon: "🍲", category: FitzgeraldCategory::Feeling },
-    AacPictogram { label: "Froid", icon: "🥶", category: FitzgeraldCategory::Feeling },
-    AacPictogram { label: "Chaleur", icon: "🥵", category: FitzgeraldCategory::Feeling },
-    AacPictogram { label: "Fatigué", icon: "🥱", category: FitzgeraldCategory::Feeling },
-    AacPictogram { label: "Peur / Inquiet", icon: "😨", category: FitzgeraldCategory::Feeling },
-    AacPictogram { label: "Bien / Content", icon: "😊", category: FitzgeraldCategory::Feeling },
+    // --- 4. Objets / Besoins (Bleu) ---
+    AacPictogram { key: "water", fallback_label: "Eau", icon: Cow::Borrowed("💧"), category: FitzgeraldCategory::Object },
+    AacPictogram { key: "hot_drink", fallback_label: "Chaud", icon: Cow::Borrowed("☕"), category: FitzgeraldCategory::Object },
+    AacPictogram { key: "medicine", fallback_label: "Médicament", icon: Cow::Borrowed("💊"), category: FitzgeraldCategory::Object },
+    AacPictogram { key: "bed", fallback_label: "Lit", icon: Cow::Borrowed("🛏️"), category: FitzgeraldCategory::Object },
+    AacPictogram { key: "wheelchair", fallback_label: "Fauteuil", icon: Cow::Borrowed("🦼"), category: FitzgeraldCategory::Object },
+    AacPictogram { key: "toilet", fallback_label: "Toilettes", icon: Cow::Borrowed("🚽"), category: FitzgeraldCategory::Object },
+    AacPictogram { key: "blanket", fallback_label: "Couverture", icon: Cow::Borrowed("🧣"), category: FitzgeraldCategory::Object },
+    AacPictogram { key: "phone", fallback_label: "Téléphone", icon: Cow::Borrowed("📱"), category: FitzgeraldCategory::Object },
+    AacPictogram { key: "music", fallback_label: "Musique", icon: Cow::Borrowed("🎵"), category: FitzgeraldCategory::Object },
+    AacPictogram { key: "light", fallback_label: "Lumière", icon: Cow::Borrowed("💡"), category: FitzgeraldCategory::Object },
 
-    // --- 5. Social / Réponses (Orange) ---
-    AacPictogram { label: "Oui", icon: "✅", category: FitzgeraldCategory::Social },
-    AacPictogram { label: "Non", icon: "❌", category: FitzgeraldCategory::Social },
-    AacPictogram { label: "Merci", icon: "🙏", category: FitzgeraldCategory::Social },
-    AacPictogram { label: "S'il vous plaît", icon: "🙇", category: FitzgeraldCategory::Social },
-    AacPictogram { label: "Urgent", icon: "🚨", category: FitzgeraldCategory::Social },
-    AacPictogram { label: "Maintenant", icon: "⏱️", category: FitzgeraldCategory::Social },
+    // --- 5. Sentiments / Sensations (Rose) ---
+    AacPictogram { key: "pain", fallback_label: "Mal / Douleur", icon: Cow::Borrowed("😣"), category: FitzgeraldCategory::Feeling },
+    AacPictogram { key: "thirsty", fallback_label: "Soif", icon: Cow::Borrowed("🥛"), category: FitzgeraldCategory::Feeling },
+    AacPictogram { key: "hungry", fallback_label: "Faim", icon: Cow::Borrowed("🍲"), category: FitzgeraldCategory::Feeling },
+    AacPictogram { key: "cold", fallback_label: "Froid", icon: Cow::Borrowed("🥶"), category: FitzgeraldCategory::Feeling },
+    AacPictogram { key: "heat", fallback_label: "Chaleur", icon: Cow::Borrowed("🥵"), category: FitzgeraldCategory::Feeling },
+    AacPictogram { key: "tired", fallback_label: "Fatigué", icon: Cow::Borrowed("🥱"), category: FitzgeraldCategory::Feeling },
+    AacPictogram { key: "scared", fallback_label: "Peur / Inquiet", icon: Cow::Borrowed("😨"), category: FitzgeraldCategory::Feeling },
+    AacPictogram { key: "happy", fallback_label: "Bien / Content", icon: Cow::Borrowed("😊"), category: FitzgeraldCategory::Feeling },
+    AacPictogram { key: "love", fallback_label: "Amour", icon: Cow::Borrowed("❤️"), category: FitzgeraldCategory::Feeling },
 ];
 
 #[derive(Clone, Debug)]
@@ -192,6 +208,7 @@ pub struct AacBoardState {
     pub expanded_sentence: Option<String>,
     pub is_expanding: bool,
     pub scanning_enabled: bool,
+    pub two_switch_mode: bool,
     pub scan_cat_index: usize,
     pub scan_item_index: usize,
     pub scan_in_items: bool,
@@ -201,12 +218,29 @@ pub struct AacBoardState {
 
 impl Default for AacBoardState {
     fn default() -> Self {
+        let is_switch_active = std::env::var("SWITCH_AUTO_SCROLL")
+            .ok()
+            .or_else(|| read_env_var_from_file(".env", "SWITCH_AUTO_SCROLL"))
+            .map(|s| s.trim().eq_ignore_ascii_case("true") || s.trim() == "1")
+            .unwrap_or(false)
+            || std::env::var("DISABILITY_PRESETS")
+                .ok()
+                .or_else(|| read_env_var_from_file(".env", "DISABILITY_PRESETS"))
+                .map_or(false, |s| s.contains("switch") || s.contains("motorswitch"));
+
+        let is_two_switch = std::env::var("TWO_SWITCH_MODE")
+            .ok()
+            .or_else(|| read_env_var_from_file(".env", "TWO_SWITCH_MODE"))
+            .map(|s| s.trim().eq_ignore_ascii_case("true") || s.trim() == "1")
+            .unwrap_or(false);
+
         Self {
             selected_symbols: Vec::new(),
             active_category: None,
             expanded_sentence: None,
             is_expanding: false,
-            scanning_enabled: true,
+            scanning_enabled: is_switch_active,
+            two_switch_mode: is_two_switch,
             scan_cat_index: 0,
             scan_item_index: 0,
             scan_in_items: false,
@@ -219,6 +253,36 @@ impl Default for AacBoardState {
 static AAC_BOARD_STATE: Mutex<Option<AacBoardState>> = Mutex::new(None);
 static AAC_EXPANSION_RX: Mutex<Option<StdReceiver<(String, bool)>>> = Mutex::new(None);
 
+pub fn set_aac_scanning_enabled(enabled: bool) {
+    let mut guard = AAC_BOARD_STATE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(ref mut state) = *guard {
+        state.scanning_enabled = enabled;
+        state.last_scan_tick = Instant::now();
+        if !enabled {
+            state.scan_in_items = false;
+        }
+    } else {
+        let mut def = AacBoardState::default();
+        def.scanning_enabled = enabled;
+        *guard = Some(def);
+    }
+}
+
+pub fn set_aac_two_switch_mode(enabled: bool) {
+    let mut guard = AAC_BOARD_STATE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(ref mut state) = *guard {
+        state.two_switch_mode = enabled;
+        if enabled {
+            state.scanning_enabled = true;
+        }
+    } else {
+        let mut def = AacBoardState::default();
+        def.two_switch_mode = enabled;
+        def.scanning_enabled = true;
+        *guard = Some(def);
+    }
+}
+
 /// Moteur d'expansion générative (LLM 0.5B / 1.5B ou modèle distant)
 pub fn expand_aac_symbols_with_llm(symbols: &[AacPictogram], lang: &str, clear_after: bool) {
     if symbols.is_empty() {
@@ -230,41 +294,29 @@ pub fn expand_aac_symbols_with_llm(symbols: &[AacPictogram], lang: &str, clear_a
         *lock = Some(rx);
     }
 
-    let symbol_labels: Vec<&str> = symbols.iter().map(|s| s.label).collect();
+    let symbol_labels: Vec<String> = symbols.iter().map(|s| s.label()).collect();
     let sequence_str = symbol_labels.join(" + ");
+    let fallback_phrase = format!("{}. S'il vous plaît.", symbol_labels.join(" "));
     let lang_str = lang.to_string();
+    let keys: Vec<&'static str> = symbols.iter().map(|s| s.key).collect();
 
     std::thread::spawn(move || {
-        // 1. Essai déterministe ultra-rapide (règles de formulation courantes)
-        let fast_expansion = match sequence_str.to_lowercase().as_str() {
-            s if s.contains("moi") && s.contains("boire") && s.contains("chaud") => {
-                Some("Pourrais-je avoir une boisson chaude s'il vous plaît ?".to_string())
-            }
-            s if s.contains("moi") && s.contains("boire") && s.contains("eau") => {
-                Some("J'ai soif, puis-je avoir un verre d'eau s'il vous plaît ?".to_string())
-            }
-            s if s.contains("moi") && s.contains("dormir") => {
-                Some("Je suis fatigué, j'aimerais dormir maintenant.".to_string())
-            }
-            s if s.contains("moi") && s.contains("mal") => {
-                Some("J'ai mal, pourriez-vous m'aider s'il vous plaît ?".to_string())
-            }
-            s if s.contains("aidant") && s.contains("urgent") => {
-                Some("J'ai besoin de l'aide de mon soignant en urgence.".to_string())
-            }
-            _ => None,
-        };
-
-        if let Some(phrase) = fast_expansion {
-            let _ = tx.send((phrase, clear_after));
-            return;
-        }
 
         // 2. Appel au modèle de langage pour l'expansion générative
         let system_prompt = format!(
-            "Tu es un interprète expert de Communication Alternative et Améliorée (CAA). Ton rôle est de prendre une séquence de mots-clés issus de pictogrammes et de la transformer en une phrase complète et naturelle qui exprime l'intention ou l'état d'être de la personne.\n\
-             Recolle les mots suivants et formule la phrase la plus probable, polie et fluide en {lang_str}, prête à être prononcée oralement par une personne non-verbale.\n\
-             N'ajoute aucune explication ni guillemets, écris uniquement la phrase finale complète."
+            "Tu es un interprète expert de Communication Alternative et Améliorée (CAA).\n\
+             Ton rôle est de prendre une séquence ordonnée de pictogrammes et de la transformer en une phrase complète, naturelle et grammaticalement correcte en {lang_str}, prête à être prononcée par une synthèse vocale.\n\n\
+             RÈGLES D'OR DE GRAMMAIRE CAA (CODE FITZGERALD & SYNTAXE SVO) :\n\
+             1. RESPECTE STRICTEMENT L'ORDRE SUJET - VERBE - COMPLÉMENT (SVO) DE LA SÉQUENCE :\n\
+                - Le PREMIER pictogramme de personne/groupe est le SUJET qui effectue l'action.\n\
+                - Si la séquence commence par 'Amis', 'Famille', 'Médecin', 'Aidant', etc., ce groupe est le SUJET du verbe (ex: 'Mes amis veulent...', 'Le médecin vient...').\n\
+                - INTERDICTION de forcer la phrase à la première personne ('Je veux...') si 'Moi / Je' n'est PAS en première position !\n\
+             2. GESTION DE 'MOI / JE' EN FIN DE SÉQUENCE (COMPLÉMENT D'OBJET) :\n\
+                - Quand 'Moi / Je' apparaît APRÈS un verbe (ex: [Amis] + [Vouloir] + [Aller] + [Moi / Je]), il s'agit d'un complément d'objet ('me' / 'moi').\n\
+                - Avec un verbe de mouvement vers le locuteur (comme 'Aller' ou 'Venir' vers 'Moi'), traduis naturellement par 'venir me voir' ou 'venir vers moi'.\n\
+                - Exemple : [Amis] + [Vouloir] + [Aller] + [Moi / Je] -> « Mes amis veulent venir me voir. »\n\
+                - À l'inverse : [Moi / Je] + [Vouloir] + [Aller] + [Amis] -> « Je veux aller voir mes amis. »\n\
+             3. Formule une phrase fluide, polie et directe, sans guillemets, sans méta-commentaire ni explication."
         );
         let user_prompt = format!("Pictogrammes : [{sequence_str}]\nPhrase reformulée :");
 
@@ -301,22 +353,18 @@ pub fn expand_aac_symbols_with_llm(symbols: &[AacPictogram], lang: &str, clear_a
         };
 
         let final_text = match result {
-            Ok(text) if !text.trim().is_empty() => {
+            Ok(text) => {
                 let clean = text.trim().trim_matches(['"', '\'', '`', '«', '»']).trim();
                 if !clean.is_empty() {
                     clean.to_string()
                 } else {
-                    format!("{}. S'il vous plaît.", symbol_labels.join(" "))
+                    eprintln!("[AAC Expansion] Réponse LLM vide ou blanche reçue: '{text}'. Repli sur la concaténation.");
+                    fallback_phrase
                 }
-            }
-            Ok(empty_text) => {
-                eprintln!("[AAC Expansion] Réponse LLM vide ou blanche reçue: '{}'. Repli sur la concaténation.", empty_text);
-                format!("{}. S'il vous plaît.", symbol_labels.join(" "))
             }
             Err(e) => {
                 eprintln!("[AAC Expansion] Erreur LLM lors de l'expansion de symboles : {e}. Repli sur la concaténation.");
-                // Repli direct par concaténation soignée
-                format!("{}. S'il vous plaît.", symbol_labels.join(" "))
+                fallback_phrase
             }
         };
 
@@ -326,11 +374,11 @@ pub fn expand_aac_symbols_with_llm(symbols: &[AacPictogram], lang: &str, clear_a
 
 pub fn get_categories_ordered() -> &'static [FitzgeraldCategory] {
     &[
+        FitzgeraldCategory::Social,
         FitzgeraldCategory::Subject,
         FitzgeraldCategory::Verb,
         FitzgeraldCategory::Object,
         FitzgeraldCategory::Feeling,
-        FitzgeraldCategory::Social,
     ]
 }
 
@@ -376,7 +424,7 @@ pub fn render_aac_board_view(
     }
 
     // Balayage automatique (Auto-Scan) pour contacteur unique
-    if state.scanning_enabled && now.duration_since(state.last_scan_tick) >= state.scan_interval {
+    if state.scanning_enabled && !state.two_switch_mode && now.duration_since(state.last_scan_tick) >= state.scan_interval {
         state.last_scan_tick = now;
         if !state.scan_in_items {
             state.scan_cat_index = (state.scan_cat_index + 1) % categories.len();
@@ -388,8 +436,27 @@ pub fn render_aac_board_view(
         ui.ctx().request_repaint();
     }
 
-    // Entrée contacteur (Espace ou Entrée)
-    let switch_hit = ui.input(|i| i.key_pressed(egui::Key::Space) || i.key_pressed(egui::Key::Enter));
+    // Avancement manuel au 1er contacteur (Tab ou Espace en mode 2 contacteurs)
+    let step_hit = ui.input_mut(|i| {
+        i.consume_key(egui::Modifiers::NONE, egui::Key::Tab)
+            || (state.two_switch_mode && i.consume_key(egui::Modifiers::NONE, egui::Key::Space))
+    });
+    if step_hit {
+        state.last_scan_tick = now;
+        if !state.scan_in_items {
+            state.scan_cat_index = (state.scan_cat_index + 1) % categories.len();
+        } else {
+            let count = items_in_cat.len() + 3;
+            state.scan_item_index = (state.scan_item_index + 1) % count;
+        }
+        play_earcon(Earcon::Navigation);
+        ui.ctx().request_repaint();
+    }
+
+    // Validation au contacteur (Espace ou Entrée en 1 contacteur, Entrée en 2 contacteurs)
+    let switch_hit = ui.input(|i| {
+        i.key_pressed(egui::Key::Enter) || (!state.two_switch_mode && i.key_pressed(egui::Key::Space))
+    });
     if switch_hit {
         state.last_scan_tick = now;
         if !state.scan_in_items {
@@ -456,7 +523,7 @@ pub fn render_aac_board_view(
  else {
                     for (idx, sym) in state.selected_symbols.iter().enumerate() {
                         let tag = egui::Button::new(
-                            egui::RichText::new(format!("{} {}", sym.icon, sym.label))
+                            egui::RichText::new(format!("{} {}", sym.icon, sym.label()))
                                 .size(12.0)
                                 .color(sym.category.text_color())
                                 .strong(),
@@ -483,7 +550,7 @@ pub fn render_aac_board_view(
 
     ui.add_space(4.0);
 
-    // 2. Boutons d'action (Oraliser, Expansion IA, Effacer, Basculer Clavier)
+    // 2. Boutons d'action (Expansion IA, Effacer, Basculer Clavier)
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
 
@@ -503,15 +570,6 @@ pub fn render_aac_board_view(
             let cur_lang = get_active_app_language();
             expand_aac_symbols_with_llm(&state.selected_symbols, &cur_lang, false);
             play_earcon(Earcon::Navigation);
-        }
-
-        // Bouton Parler direct
-        let speak_btn = ui.button(egui::RichText::new(t!("aac.speak_direct")).size(12.0).strong());
-        let spk_id = ui.make_persistent_id("dwell_aac_speak_raw");
-        if (speak_btn.clicked() || apply_dwell_to_response(ui, dwell_state, spk_id, &speak_btn)) && !state.selected_symbols.is_empty() {
-            let raw_text = state.selected_symbols.iter().map(|s| s.label).collect::<Vec<_>>().join(", ");
-            output_event = Some(FloatingCardOutput::Speak(raw_text));
-            play_earcon(Earcon::Success);
         }
 
         // Effacer
@@ -537,7 +595,7 @@ pub fn render_aac_board_view(
     ui.separator();
     ui.add_space(4.0);
 
-    // 3. Onglets de Catégories Fitzgerald (Jaune, Vert, Bleu, Rose, Orange)
+    // 3. Onglets de Catégories Fitzgerald (Orange, Jaune, Vert, Bleu, Rose)
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         for (cat_idx, &cat) in categories.iter().enumerate() {
@@ -583,7 +641,7 @@ pub fn render_aac_board_view(
                     let item_id = ui.make_persistent_id(format!("dwell_aac_item_{item_idx}"));
 
                     let picto_btn = egui::Button::new(
-                        egui::RichText::new(format!("{}\n{}", item.icon, item.label))
+                        egui::RichText::new(format!("{}\n{}", item.icon, item.label()))
                             .size(14.0)
                             .color(item.category.text_color())
                             .strong(),
@@ -664,6 +722,18 @@ pub fn render_aac_board_view(
                     play_earcon(Earcon::Navigation);
                 }
             });
+    });
+
+    ui.add_space(3.0);
+    ui.horizontal(|ui| {
+        let scan_label = t!("keyboard.auto_scan").to_string();
+        ui.checkbox(&mut state.scanning_enabled, scan_label);
+        if state.scanning_enabled {
+            let mut ms = state.scan_interval.as_millis() as u64;
+            if ui.add(egui::Slider::new(&mut ms, 500..=3000).suffix(" ms")).changed() {
+                state.scan_interval = Duration::from_millis(ms);
+            }
+        }
     });
 
     if let Ok(mut guard) = AAC_BOARD_STATE.lock() {
@@ -922,6 +992,7 @@ pub enum ScanningStage {
 pub struct VirtualKeyboardState {
     pub text_buffer: String,
     pub scanning_enabled: bool,
+    pub two_switch_mode: bool,
     pub scan_stage: ScanningStage,
     pub current_row: usize,
     pub current_col: usize,
@@ -932,9 +1003,16 @@ pub struct VirtualKeyboardState {
 
 impl Default for VirtualKeyboardState {
     fn default() -> Self {
+        let is_two_switch = std::env::var("TWO_SWITCH_MODE")
+            .ok()
+            .or_else(|| read_env_var_from_file(".env", "TWO_SWITCH_MODE"))
+            .map(|s| s.trim().eq_ignore_ascii_case("true") || s.trim() == "1")
+            .unwrap_or(false);
+
         Self {
             text_buffer: String::new(),
             scanning_enabled: true,
+            two_switch_mode: is_two_switch,
             scan_stage: ScanningStage::Row,
             current_row: 0,
             current_col: 0,
@@ -956,6 +1034,23 @@ pub fn reset_keyboard_scan() {
         state.last_scan_tick = Instant::now();
     } else {
         *guard = Some(VirtualKeyboardState::default());
+    }
+}
+
+pub fn set_keyboard_two_switch_mode(enabled: bool) {
+    let mut guard = KEYBOARD_STATE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(ref mut state) = *guard {
+        state.two_switch_mode = enabled;
+        if enabled {
+            state.scanning_enabled = true;
+        }
+    } else {
+        let mut def = VirtualKeyboardState::default();
+        def.two_switch_mode = enabled;
+        if enabled {
+            def.scanning_enabled = true;
+        }
+        *guard = Some(def);
     }
 }
 
@@ -1343,7 +1438,7 @@ pub fn render_keyboard_view(
     let total_rows = 1 + letter_rows.len() + 1; // 1 (predictions) + 4 (lettres) + 1 (actions)
 
     // Avancement automatique du balayage (Auto-Scanning)
-    if state.scanning_enabled && now.duration_since(state.last_scan_tick) >= state.scan_interval {
+    if state.scanning_enabled && !state.two_switch_mode && now.duration_since(state.last_scan_tick) >= state.scan_interval {
         state.last_scan_tick = now;
         match state.scan_stage {
             ScanningStage::Row => {
@@ -1382,7 +1477,8 @@ pub fn render_keyboard_view(
         }
     };
 
-    if key_tab || key_right {
+    let step_switch = key_tab || key_right || (state.two_switch_mode && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space)));
+    if step_switch {
         state.last_scan_tick = now;
         match state.scan_stage {
             ScanningStage::Row => {
@@ -1442,9 +1538,9 @@ pub fn render_keyboard_view(
         ui.ctx().request_repaint();
     }
 
-    // Entrée contacteur physique (Espace ou Entrée)
+    // Entrée contacteur physique (Espace ou Entrée en 1-switch, uniquement Entrée en 2-switch)
     let switch_pressed = ui.input(|i| {
-        i.key_pressed(egui::Key::Space) || i.key_pressed(egui::Key::Enter)
+        i.key_pressed(egui::Key::Enter) || (!state.two_switch_mode && i.key_pressed(egui::Key::Space))
     });
 
     let mut trigger_selected_key = false;

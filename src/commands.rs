@@ -2340,13 +2340,12 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
                 const VK_MEDIA_STOP: VIRTUAL_KEY = VIRTUAL_KEY(0xB2);
                 send_hotkey(&[], VK_MEDIA_STOP);
 
-                // Isole le son en rendant muettes toutes les sessions audio tierces dans le mélangeur Windows
-                let muted = unsafe { mute_other_audio_sessions() };
-                println!("[Actions] Flux audio tiers coupés ({muted} application(s) mise(s) en sourdine). Voix de Libertide préservée.");
+                // Atténuation douce (Audio Ducking) des flux audio tiers à 18%
+                let ducked = crate::ui::duck_other_audio_sessions();
                 if let Ok(mut hist) = ACTION_HISTORY.lock() {
                     hist.push_undo(UndoOperation::UnmuteAudio);
                 }
-                feedback.push(format!("Flux audio externes mis en sourdine ({muted} application(s)). Voix de Libertide maintenue active."));
+                feedback.push(format!("Atténuation audio dynamique activée ({ducked} application(s) à 18%). Voix de Libertide au premier plan."));
             }
             AgentAction::SetVolume { command } => {
                 const VK_VOLUME_MUTE: VIRTUAL_KEY = VIRTUAL_KEY(0xAD);

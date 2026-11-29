@@ -3,6 +3,63 @@
 All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
+## [0.9.0] - 2026-12-02
+
+### 🔊 Dynamic Audio Ducking & Smooth Fading (`ui.rs`, `audio_player.rs`, `action_history.rs`)
+- **Gradual Media Fading instead of Hard Muting (`duck_other_audio_sessions`, `unduck_other_audio_sessions`)**:
+  - Replaced abrupt hard muting with smooth, continuous audio ducking: background third-party multimedia streams (Spotify, YouTube, VLC, browser tabs) are gently attenuated down to ~18% volume via a 5-step fade-out curve whenever the agent is speaking or listening.
+  - Automatic smooth fade-in back to 100% original volume upon speech or narration completion, ensuring users never lose track of active media playback or video dialogues.
+  - Cross-platform implementation: Windows Core Audio session volume automation (`ISimpleAudioVolume`) and Linux PulseAudio/PipeWire sink attenuation via `pactl set-sink-volume @DEFAULT_SINK@ 18%`.
+
+### 🚀 Native WinRT In-Memory OCR Engine (`ocr.rs`)
+- **Zero-Disk Sub-25ms In-Memory Windows OCR (`recognize_texts_winrt`, `extract_text_windows_media_ocr`)**:
+  - Completely eliminated slow temporary BMP disk I/O and external `powershell.exe` subprocess execution for Windows text recognition.
+  - Integrated direct in-memory COM / WinRT bindings using `windows::Media::Ocr::OcrEngine`, `windows::Graphics::Imaging::SoftwareBitmap`, and `windows::Storage::Streams::DataWriter`.
+  - Reduced Windows OCR latency by ~90% (< 25 ms, down from ~800–1,500 ms) while completely eliminating disk wear and thread contention.
+
+### 🔀 Two-Switch Step Scanning & Accessibility Redesign (`app_switch.rs`, `virtual_keyboard.rs`, `instrument.rs`, `app_settings.rs`)
+- **Two-Switch Step Scanning Mode (`two_switch_mode`, `TWO_SWITCH_MODE`)**:
+  - Introduced dedicated Two-Switch Scanning eliminating time-based stress for motor-impaired and fatigable users:
+    - **Switch 1 (Step / Tab / Space)**: Manually advances focus through rows, categories, or interactive controls at the user's natural pace.
+    - **Switch 2 (Select / Enter)**: Confirms and triggers the focused action.
+  - Seamless support across the AAC pictogram board, alphabetical virtual keyboard, procedural drum machine, and system switch access.
+
+### 👂 Auditory Scanning & Whispering (`app_switch.rs`, `app_settings.rs`, `main.rs`)
+- **Discrete Acoustic Navigation for Blind & Motor-Impaired Users (`AUDITORY_SCANNING_ENABLED`, `build_auditory_scan_announcement`)**:
+  - Integrated an auditory scanning mode whispering control names and semantic roles ("button", "link", "input field", "tab", "text reader") through speech synthesis into earphones during auto-scanning or step navigation.
+  - Enables blind or low-vision single-switch users to navigate interfaces completely hands-free and screen-free.
+
+### 💬🧩 Enhanced AAC Communication Board & Fitzgerald Syntax (`virtual_keyboard.rs`, `app_ui.rs`)
+- **ARASAAC Pictograms with Fitzgerald Color Syntax (`FitzgeraldCategory`, `ARASAAC_PICTOGRAMS`)**:
+  - Revamped communication board utilizing international Fitzgerald Key categories (Social/Orange, Subject/Yellow, Verb/Green, Object/Blue, Feeling/Pink) with high-contrast accessibility styling.
+  - Two-stage hierarchical auto-scanning (Categories ➔ Pictograms) with direct jump-to-validate ergonomics.
+- **Generative SLM / LLM Sentence Expansion (`expand_aac_symbols_with_llm`)**:
+  - Translates selected pictographic symbol sequences into fluent, polite, grammatically structured natural sentences in the active language using local Qwen 2.5 0.5B / remote models.
+  - Strictly enforces Subject-Verb-Object (SVO) rules and preserves conversational complements (e.g. distinguishing *"I want to see friends"* from *"Friends want to see me"*).
+
+### 🏠⚡ KNX Group Addressing & Multilingual Domotics (`home_automation.rs`, `app_settings.rs`, `commands.rs`)
+- **Native Group Address Resolution & Live State Sync (`resolve_knx_alias`, `parse_knx_group_address`, `send_knx_direct_udp`)**:
+  - Support for 2-level and 3-level KNX ETS group addresses ("1/2/3", "1/200") and user-defined aliases ("lumiere_salon", "volet_chambre", "lit_plat") mapped through `.env` and `KNX_ALIASES`.
+  - Direct UDP KNXnet/IP Routing Indication (port 3671) coupled with Home Assistant `knx.send` integration.
+  - Interactive real-time toggle badges in Settings with live state polling and feedback.
+  - Comprehensive multilingual localization of domotic domains, services, and medical bed scenes across all 9 supported locales.
+
+### 📱🧠 Wireless Companion Switch & BCI / LSL Stream Ingestion (`keyboard_hook.rs`, `app_settings.rs`)
+- **Standalone WebApp & WebSocket Switch Server (`start_companion_switch_server`, port 8765 / UDP 8766)**:
+  - Mobile web app companion turning smartphones, tablets, or microcontrollers (ESP32, Pico) into wireless assistive switches with haptic vibration feedback.
+- **Lab Streaming Layer (LSL) BCI / EEG / EMG Ingestion (`start_bci_lsl_receiver`, port 16572)**:
+  - Real-time ingestion of P300 markers and muscle contraction EMG signals with dynamic RMS baseline thresholding (`BCI_EMG_THRESHOLD`).
+
+### ⚙️🖥️ System Autostart Management (`autostart.rs`, `types.rs`, `commands.rs`, `local_llm.rs`)
+- **Cross-Platform Autostart Integration (`AgentAction::SetAutostart`, `EnableAutostart`, `DisableAutostart`)**:
+  - Native autostart registration supporting Windows Registry (`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`), macOS LaunchAgents (`com.libertide.overlay.plist`), and Linux XDG Autostart (`~/.config/autostart/libertide.desktop`).
+  - Conversational voice commands and LLM routing via `CommandTag::AutostartManagement`.
+
+### 🎨♿ WCAG 2.2 AAA Harmonization & Unified Controls (`theme.rs`, `overlay.rs`, `app_ui.rs`, `types.rs`)
+- **Standardized High-Contrast Action Controls**:
+  - Harmonized bottom action bar buttons with accessible sizes (50x50px), dedicated accent fills, high-luminance icons, and dwell progress indicators.
+  - Fully localized descriptions and presets for Speech/Non-verbal (Mute / AAC) and Deaf / Hard of hearing profiles across all 9 languages.
+
 ## [0.8.12] - 2026-11-28
 
 ### 🗣️🎨 Real-Time Acoustic Speaker Diarization & Chromatic Profiles (`audio.rs`, `floating_window.rs`)

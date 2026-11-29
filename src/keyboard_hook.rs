@@ -21,7 +21,7 @@ use crate::window_util::clear_screen_numbered_badges;
 #[cfg(windows)]
 use windows::core::w;
 #[cfg(windows)]
-use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 #[cfg(windows)]
 use windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY;
 #[cfg(windows)]
@@ -483,7 +483,7 @@ fn parse_and_dispatch_companion_action(raw_action: &str) -> bool {
             inject_switch_event(SwitchKeyEvent::Select);
             true
         }
-        "next" | "suivant" | "right" | "down" | "tab" => {
+        "step" | "avancer" | "next" | "suivant" | "right" | "down" | "tab" => {
             inject_switch_event(SwitchKeyEvent::Next);
             true
         }
@@ -555,12 +555,19 @@ const COMPANION_HTML_PAGE: &str = r#"<!DOCTYPE html>
   .status { font-size: 13px; font-weight: bold; color: #00E676; display: flex; align-items: center; gap: 6px; }
   .status-dot { width: 10px; height: 10px; border-radius: 50%; background: #00E676; }
   .status-dot.disconnected { background: #FF3D00; }
-  .switch-main-btn {
-    flex: 1; background: #FFD600; color: #000000; border: none; border-radius: 20px;
-    font-size: 32px; font-weight: 900; text-transform: uppercase; letter-spacing: 1px;
+  .two-switch-container { display: flex; flex-direction: column; gap: 8px; flex: 1; margin-bottom: 10px; }
+  .switch-step-btn {
+    flex: 1; background: #00E5FF; color: #000000; border: none; border-radius: 16px;
+    font-size: 26px; font-weight: 900; text-transform: uppercase; letter-spacing: 1px;
     display: flex; flex-direction: column; align-items: center; justify-content: center;
-    box-shadow: 0 10px 25px rgba(255, 214, 0, 0.4); margin-bottom: 10px; cursor: pointer;
-    transition: transform 0.06s ease, background 0.06s ease;
+    box-shadow: 0 8px 20px rgba(0, 229, 255, 0.35); cursor: pointer;
+  }
+  .switch-step-btn:active { transform: scale(0.97); background: #00B0FF; }
+  .switch-main-btn {
+    flex: 1; background: #FFD600; color: #000000; border: none; border-radius: 16px;
+    font-size: 28px; font-weight: 900; text-transform: uppercase; letter-spacing: 1px;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    box-shadow: 0 8px 20px rgba(255, 214, 0, 0.4); cursor: pointer;
   }
   .switch-main-btn:active { transform: scale(0.97); background: #FFAB00; }
   .switch-main-btn .sub { font-size: 14px; font-weight: 600; opacity: 0.8; margin-top: 4px; }
@@ -590,10 +597,16 @@ const COMPANION_HTML_PAGE: &str = r#"<!DOCTYPE html>
     <div class="status" id="status"><span class="status-dot" id="dot"></span><span id="st-txt">Connecté</span></div>
   </div>
 
-  <button class="switch-main-btn" id="btn-select">
-    <span>CONTACTEUR</span>
-    <span class="sub">Toucher / Clic Principal (Sélection)</span>
-  </button>
+  <div class="two-switch-container">
+    <button class="switch-step-btn" id="btn-step">
+      <span>1. AVANCER (STEP)</span>
+      <span class="sub">Contacteur 1 : Déplacer le focus à son rythme</span>
+    </button>
+    <button class="switch-main-btn" id="btn-select">
+      <span>2. VALIDER (SELECT)</span>
+      <span class="sub">Contacteur 2 : Déclencher l'action</span>
+    </button>
+  </div>
 
   <div class="nav-grid">
     <button class="nav-btn" id="btn-prev">⬅ PRÉC</button>
@@ -669,6 +682,7 @@ const COMPANION_HTML_PAGE: &str = r#"<!DOCTYPE html>
   initWs();
 
   document.getElementById('btn-select').addEventListener('pointerdown', (e) => { e.preventDefault(); sendCmd('select'); });
+  document.getElementById('btn-step').addEventListener('pointerdown', (e) => { e.preventDefault(); sendCmd('step'); });
   document.getElementById('btn-next').addEventListener('pointerdown', (e) => { e.preventDefault(); sendCmd('next'); });
   document.getElementById('btn-prev').addEventListener('pointerdown', (e) => { e.preventDefault(); sendCmd('prev'); });
   document.getElementById('btn-back').addEventListener('pointerdown', (e) => { e.preventDefault(); sendCmd('back'); });
@@ -1719,7 +1733,23 @@ static MOUSE_ANCHOR_POS: Mutex<Option<POINT>> = Mutex::new(None);
 #[cfg(windows)]
 static MOUSE_BUTTON_DOWN: AtomicBool = AtomicBool::new(false);
 #[cfg(windows)]
-static LAST_STABLE_MOUSE_POS: Mutex<Option<(POINT, Instant)>> = Mutex::new(None);
+static MOUSE_DRAG_UNLOCKED: AtomicBool = AtomicBool::new(false);
+#[cfg(windows)]
+static LAST_FILTERED_SET_POS: Mutex<Option<(POINT, Instant)>> = Mutex::new(None);
+
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug)]
+struct TremorFilterState {
+    filtered_x: f32,
+    filtered_y: f32,
+    last_dx: f32,
+    last_dy: f32,
+    continuous_steps: u32,
+    last_time: Instant,
+}
+
+#[cfg(windows)]
+static TREMOR_FILTER_STATE: Mutex<Option<TremorFilterState>> = Mutex::new(None);
 #[cfg(windows)]
 static LAST_RAW_MOUSE_POS: Mutex<Option<(POINT, Instant)>> = Mutex::new(None);
 
@@ -1748,11 +1778,15 @@ pub fn reset_switch_keys() {
     #[cfg(windows)]
     {
         MOUSE_BUTTON_DOWN.store(false, Ordering::Relaxed);
+        MOUSE_DRAG_UNLOCKED.store(false, Ordering::Relaxed);
         if let Ok(mut a) = MOUSE_ANCHOR_POS.lock() {
             *a = None;
         }
-        if let Ok(mut s) = LAST_STABLE_MOUSE_POS.lock() {
-            *s = None;
+        if let Ok(mut synth) = LAST_FILTERED_SET_POS.lock() {
+            *synth = None;
+        }
+        if let Ok(mut tf) = TREMOR_FILTER_STATE.lock() {
+            *tf = None;
         }
         if let Ok(mut r) = LAST_RAW_MOUSE_POS.lock() {
             *r = None;
@@ -2373,22 +2407,41 @@ unsafe extern "system" fn switch_mouse_hook_proc(
                 trigger_repaint();
             }
 
+            // Laisser passer sans retraitement le mouvement si généré par notre propre lissage
+            if msg == WM_MOUSEMOVE {
+                if let Ok(mut synth) = LAST_FILTERED_SET_POS.lock() {
+                    if let Some((target_pt, synth_time)) = *synth {
+                        if ms.pt.x == target_pt.x && ms.pt.y == target_pt.y {
+                            *synth = None;
+                            return CallNextHookEx(None, code, wparam, lparam);
+                        } else if synth_time.elapsed() > Duration::from_millis(50) {
+                            *synth = None;
+                        }
+                    }
+                }
+            }
+
             // 1 & 2. Steady-Click & Drag-Lock Guard (Pression physique sur bouton souris)
             if msg == WM_LBUTTONDOWN || msg == WM_RBUTTONDOWN || msg == WM_MBUTTONDOWN {
                 MOUSE_BUTTON_DOWN.store(true, Ordering::Relaxed);
+                MOUSE_DRAG_UNLOCKED.store(false, Ordering::Relaxed);
                 if let Ok(mut anchor) = MOUSE_ANCHOR_POS.lock() {
                     *anchor = Some(ms.pt);
                 }
             } else if msg == WM_LBUTTONUP || msg == WM_RBUTTONUP || msg == WM_MBUTTONUP {
                 MOUSE_BUTTON_DOWN.store(false, Ordering::Relaxed);
+                let was_drag = MOUSE_DRAG_UNLOCKED.swap(false, Ordering::Relaxed);
                 let anchor_pt = if let Ok(mut anchor) = MOUSE_ANCHOR_POS.lock() {
                     anchor.take()
                 } else {
                     None
                 };
-                if is_steady_click_enabled() {
+                // Ne fige sur l'ancre que si le clic était stationnaire (pas de glisser-déposer / sélection)
+                if is_steady_click_enabled() && !was_drag {
                     if let Some(anchor) = anchor_pt {
-                        let _ = SetCursorPos(anchor.x, anchor.y);
+                        if anchor.x != ms.pt.x || anchor.y != ms.pt.y {
+                            let _ = SetCursorPos(anchor.x, anchor.y);
+                        }
                     }
                 }
             } else if msg == WM_MOUSEMOVE {
@@ -2397,14 +2450,39 @@ unsafe extern "system" fn switch_mouse_hook_proc(
                     let steady_on = is_steady_click_enabled();
                     let prevent_drag_on = is_prevent_accidental_drag();
 
-                    let mods = get_currently_pressed_modifiers();
-                    let voluntary_drag = (mods & (MOD_CTRL | MOD_SHIFT)) != 0;
+                    if steady_on || prevent_drag_on {
+                        if !MOUSE_DRAG_UNLOCKED.load(Ordering::Relaxed) {
+                            let mods = get_currently_pressed_modifiers();
+                            let voluntary_drag = (mods & (MOD_CTRL | MOD_SHIFT)) != 0;
 
-                    if (steady_on || prevent_drag_on) && !voluntary_drag {
-                        if let Ok(anchor) = MOUSE_ANCHOR_POS.lock() {
-                            if let Some(pt) = *anchor {
-                                let _ = SetCursorPos(pt.x, pt.y);
-                                return windows::Win32::Foundation::LRESULT(1);
+                            let (dist_sq, has_anchor) = if let Ok(anchor) = MOUSE_ANCHOR_POS.lock() {
+                                if let Some(pt) = *anchor {
+                                    let dx = ms.pt.x - pt.x;
+                                    let dy = ms.pt.y - pt.y;
+                                    (dx * dx + dy * dy, true)
+                                } else {
+                                    (0, false)
+                                }
+                            } else {
+                                (0, false)
+                            };
+
+                            // Seuil de déverrouillage de glissement (drag breakout) :
+                            // Un déplacement supérieur à ~10 px déverrouille immédiatement le glisser-déposer
+                            // pour permettre la sélection de texte et le redimensionnement fluide.
+                            const DRAG_BREAKOUT_THRESHOLD_SQ: i32 = 100; // 10^2 px
+
+                            if voluntary_drag || dist_sq > DRAG_BREAKOUT_THRESHOLD_SQ || !has_anchor {
+                                MOUSE_DRAG_UNLOCKED.store(true, Ordering::Relaxed);
+                            } else {
+                                if let Ok(anchor) = MOUSE_ANCHOR_POS.lock() {
+                                    if let Some(pt) = *anchor {
+                                        if pt.x != ms.pt.x || pt.y != ms.pt.y {
+                                            let _ = SetCursorPos(pt.x, pt.y);
+                                            return windows::Win32::Foundation::LRESULT(1);
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -2412,7 +2490,7 @@ unsafe extern "system" fn switch_mouse_hook_proc(
 
                 let now = Instant::now();
 
-                // 5. Absorbeur de Choc / Myoclonies (Spasm Shock Guard)
+                // 3. Absorbeur de Choc / Myoclonies (Spasm Shock Guard)
                 if is_spasm_shock_guard() {
                     if let Ok(mut last_raw) = LAST_RAW_MOUSE_POS.lock() {
                         if let Some((prev_pt, prev_time)) = *last_raw {
@@ -2433,27 +2511,86 @@ unsafe extern "system" fn switch_mouse_hook_proc(
                     }
                 }
 
-                // 4. Filtre Anti-Tremblement Souris (Tremor Deadzone)
+                // 4. Filtre Anti-Tremblement Adaptatif (Dynamic Smoothing & Deadzone adaptative)
                 if is_tremor_filter_enabled() {
-                    if let Ok(mut last_stable) = LAST_STABLE_MOUSE_POS.lock() {
-                        if let Some((stable_pt, stable_time)) = *last_stable {
-                            let dx = ms.pt.x - stable_pt.x;
-                            let dy = ms.pt.y - stable_pt.y;
-                            let dist_sq = dx * dx + dy * dy;
-                            // Rayon de 7 px (7 * 7 = 49)
-                            if dist_sq <= 49 {
-                                if now.duration_since(stable_time) < Duration::from_millis(250) {
-                                    let _ = SetCursorPos(stable_pt.x, stable_pt.y);
-                                    return windows::Win32::Foundation::LRESULT(1);
-                                } else {
-                                    *last_stable = Some((ms.pt, now));
-                                }
-                            } else {
-                                *last_stable = Some((ms.pt, now));
-                            }
+                    let mut state_guard = match TREMOR_FILTER_STATE.lock() {
+                        Ok(g) => g,
+                        Err(e) => e.into_inner(),
+                    };
+
+                    let (out_x, out_y) = if let Some(mut state) = *state_guard {
+                        let dt = now.duration_since(state.last_time).as_secs_f32().clamp(0.001, 0.1);
+                        let raw_x = ms.pt.x as f32;
+                        let raw_y = ms.pt.y as f32;
+                        let dx = raw_x - state.filtered_x;
+                        let dy = raw_y - state.filtered_y;
+                        let dist = dx.hypot(dy);
+
+                        // Détection de continuité directionnelle (mouvement intentionnel vs oscillation)
+                        let dot = dx * state.last_dx + dy * state.last_dy;
+                        if dot > 0.0 {
+                            state.continuous_steps = (state.continuous_steps + 1).min(10);
                         } else {
-                            *last_stable = Some((ms.pt, now));
+                            state.continuous_steps = 0;
                         }
+
+                        // Seuil de deadzone adaptatif :
+                        // - Déplacement libre : 2.4 px
+                        // - Clic / sélection / redimensionnement (bouton enfoncé) : réduit à 1.2 px
+                        // - Mouvement continu (même direction >= 2 frames) : réduit à ~0.4-0.8 px
+                        let base_deadzone = if button_is_down { 1.2 } else { 2.4 };
+                        let adaptive_deadzone = if state.continuous_steps >= 2 {
+                            base_deadzone * 0.35
+                        } else {
+                            base_deadzone
+                        };
+
+                        if dist < adaptive_deadzone {
+                            state.last_time = now;
+                            *state_guard = Some(state);
+                            (state.filtered_x.round() as i32, state.filtered_y.round() as i32)
+                        } else {
+                            // Lissage dynamique progressif selon la vitesse :
+                            // Vitesse lente = lissage soyeux ; Vitesse rapide = réactivité instantanée
+                            let speed = dist / dt;
+                            let speed_factor = (speed / 350.0).clamp(0.0, 1.0);
+                            let alpha = (0.45 + 0.55 * speed_factor).clamp(0.35, 1.0);
+
+                            let new_fx = state.filtered_x + alpha * dx;
+                            let new_fy = state.filtered_y + alpha * dy;
+
+                            state.filtered_x = new_fx;
+                            state.filtered_y = new_fy;
+                            state.last_dx = dx;
+                            state.last_dy = dy;
+                            state.last_time = now;
+                            *state_guard = Some(state);
+
+                            (new_fx.round() as i32, new_fy.round() as i32)
+                        }
+                    } else {
+                        let init_state = TremorFilterState {
+                            filtered_x: ms.pt.x as f32,
+                            filtered_y: ms.pt.y as f32,
+                            last_dx: 0.0,
+                            last_dy: 0.0,
+                            continuous_steps: 0,
+                            last_time: now,
+                        };
+                        *state_guard = Some(init_state);
+                        (ms.pt.x, ms.pt.y)
+                    };
+
+                    if out_x != ms.pt.x || out_y != ms.pt.y {
+                        if let Ok(mut synth) = LAST_FILTERED_SET_POS.lock() {
+                            *synth = Some((POINT { x: out_x, y: out_y }, now));
+                        }
+                        let _ = SetCursorPos(out_x, out_y);
+                        return windows::Win32::Foundation::LRESULT(1);
+                    }
+                } else {
+                    if let Ok(mut s) = TREMOR_FILTER_STATE.lock() {
+                        *s = None;
                     }
                 }
             }

@@ -257,25 +257,24 @@ pub fn execute_undo_operation(op: UndoOperation) -> (String, Option<UndoOperatio
         UndoOperation::MuteAudio => {
             #[cfg(windows)]
             {
-                let _ = unsafe { mute_other_audio_sessions() };
+                let _ = crate::ui::duck_other_audio_sessions();
             }
             #[cfg(not(windows))]
             {
                 let _ = execute_system_actions(&[AgentAction::MuteAudio], 0);
             }
-            ("Audio mis en sourdine.".to_string(), Some(UndoOperation::UnmuteAudio))
+            ("Audio atténué.".to_string(), Some(UndoOperation::UnmuteAudio))
         }
         UndoOperation::UnmuteAudio => {
             #[cfg(windows)]
             {
-                const VK_VOLUME_MUTE: VIRTUAL_KEY = VIRTUAL_KEY(0xAD);
-                send_hotkey(&[], VK_VOLUME_MUTE);
+                let _ = crate::ui::unduck_other_audio_sessions();
             }
             #[cfg(not(windows))]
             {
-                let _ = execute_system_actions(&[AgentAction::SetVolume { command: "unmute".to_string() }], 0);
+                let _ = crate::ui::unduck_other_audio_sessions();
             }
-            ("Audio réactivé.".to_string(), Some(UndoOperation::MuteAudio))
+            ("Volume d'origine restauré en fondu.".to_string(), Some(UndoOperation::MuteAudio))
         }
         UndoOperation::CustomPrompt(prompt) => {
             (format!("Annulation via consigne : {prompt}"), None)
