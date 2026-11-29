@@ -282,7 +282,7 @@ pub fn build_knx_routing_indication(group_addr: u16, value: u8) -> [u8; 17] {
 /// Envoi direct d'un télégramme KNXnet/IP UDP sur le réseau local (Multicast standard ou IP dédiée)
 pub fn send_knx_direct_udp(group_addr: &str, value: u8) -> Result<(), String> {
     let addr_u16 = parse_knx_group_address(group_addr)
-        .ok_or_else(|| format!("Format d'adresse de groupe KNX invalide (attendu: 1/2/3 ou 1/200) : '{group_addr}'"))?;
+        .ok_or_else(|| t!("home_automation.knx_err_invalid_addr").to_string())?;
 
     let telegram = build_knx_routing_indication(addr_u16, value);
     let target_dest = get_knx_gateway_ip();
@@ -293,12 +293,12 @@ pub fn send_knx_direct_udp(group_addr: &str, value: u8) -> Result<(), String> {
     };
 
     let socket = UdpSocket::bind("0.0.0.0:0")
-        .map_err(|e| format!("Erreur socket UDP KNX: {e}"))?;
+        .map_err(|e| format!("{}: {e}", t!("home_automation.knx_socket_err")))?;
     socket.set_multicast_loop_v4(true).ok();
     socket.set_multicast_ttl_v4(4).ok();
 
     socket.send_to(&telegram, &target_addr)
-        .map_err(|e| format!("Erreur envoi datagramme KNX vers {target_addr}: {e}"))?;
+        .map_err(|e| format!("{}: {e}", t!("home_automation.knx_send_err")))?;
     set_knx_state(group_addr, value != 0);
     Ok(())
 }
@@ -775,12 +775,13 @@ pub fn call_home_control_multi(
                     }
                 }
                 let res_hass = call_home_assistant_service("knx", "send", None, Some(&knx_data));
-                if !res_hass.to_lowercase().contains("erreur") && !res_hass.to_lowercase().contains("impossible") {
+                let res_lower = res_hass.to_lowercase();
+                if !res_lower.contains("erreur") && !res_lower.contains("error") && !res_lower.contains("impossible") {
                     set_knx_state(grp_addr, val_u8 != 0);
                     if let Some(r_addr) = raw_addr {
                         set_knx_state(r_addr, val_u8 != 0);
                     }
-                    return format!("✓ Télégramme KNX transmis à l'adresse {} (valeur: {}) via Home Assistant.", grp_addr, val_u8);
+                    return t!("home_automation.knx_sent_hass", addr = grp_addr, value = val_u8).to_string();
                 }
             }
 
@@ -791,22 +792,24 @@ pub fn call_home_control_multi(
                     if let Some(r_addr) = raw_addr {
                         set_knx_state(r_addr, val_u8 != 0);
                     }
-                    format!("✓ Ordre KNX émis en direct sur le bus (groupe: {}, valeur: {}).", grp_addr, val_u8)
+                    t!("home_automation.knx_sent_direct", addr = grp_addr, value = val_u8).to_string()
                 },
-                Err(err) => format!("✕ Échec de transmission KNX : {err}"),
+                Err(err) => t!("home_automation.knx_send_failed", err = err).to_string(),
             }
         } else if let Some(ent) = entity_id {
             call_home_assistant_service("light", service, Some(ent), data)
         } else {
-            "Précisez une adresse de groupe KNX (ex: 1/2/3) ou une entité Home Assistant.".to_string()
+            t!("home_automation.knx_specify_addr").to_string()
         }
     } else if is_bacnet {
         // 2. Branche BACnet/IP
-        let ent_desc = entity_id.unwrap_or("équipement BACnet/IP");
+        let default_device = t!("home_automation.bacnet_default_device").to_string();
+        let ent_desc = entity_id.unwrap_or(&default_device);
         let s_norm = normalize_ha_service(service);
         let res = call_home_assistant_service(domain, s_norm, entity_id, data);
-        if !res.to_lowercase().contains("erreur") && !res.to_lowercase().contains("impossible") {
-            format!("✓ Ordre BACnet/IP transmis avec succès à {ent_desc}.")
+        let res_lower = res.to_lowercase();
+        if !res_lower.contains("erreur") && !res_lower.contains("error") && !res_lower.contains("impossible") {
+            t!("home_automation.bacnet_sent_success", entity = ent_desc).to_string()
         } else {
             res
         }
@@ -921,7 +924,7 @@ pub fn execute_sleep_scene() -> String {
     // 5. Verrouillage de la session
     lock_workstation_os();
 
-    "🌙 Mode Sommeil activé : Lit médicalisé incliné à plat, volets fermés, lumières éteintes, audio mis en sourdine et écran verrouillé.".to_string()
+    t!("home_automation.scene_sleep_activated").to_string()
 }
 
 /// Exécute le scénario Mode Repas / Travail

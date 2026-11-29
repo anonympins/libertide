@@ -2663,10 +2663,6 @@ impl OverlayApp {
                                 ui.separator();
                                 ui.add_space(6.0);
 
-                                ui.add_space(8.0);
-                                ui.separator();
-                                ui.add_space(6.0);
-
                                 ui.label(egui::RichText::new(t!("ui.macros_active_title", count = self.macros.len()).to_string()).size(11.5).strong().color(egui::Color32::WHITE));
                                 ui.add_space(4.0);
 
@@ -3732,7 +3728,8 @@ impl OverlayApp {
 
                                         if let Some(ref feedback) = self.hass_status_feedback {
                                             ui.add_space(4.0);
-                                            let is_err = feedback.to_lowercase().contains("erreur") || feedback.to_lowercase().contains("échec") || feedback.to_lowercase().contains("non configuré");
+                                            let fb_low = feedback.to_lowercase();
+                                            let is_err = fb_low.contains("erreur") || fb_low.contains("error") || fb_low.contains("fehler") || fb_low.contains("fallo") || fb_low.contains("errore") || fb_low.contains("falha") || fb_low.contains("ошибка") || fb_low.contains("エラー") || fb_low.contains("失败") || fb_low.contains('✕');
                                             let color = if is_err { Color32::from_rgb(255, 110, 110) } else { Color32::from_rgb(0, 230, 118) };
                                             ui.label(egui::RichText::new(feedback).size(10.5).color(color));
                                         }
@@ -4130,6 +4127,16 @@ impl OverlayApp {
                                                 self.hass_status_feedback = Some(res);
                                                 play_earcon(Earcon::Success);
                                             }
+                                            let relax_btn = ui.button(t!("home_automation.btn_test_relax"))
+                                                .on_hover_text(t!("home_automation.relax_tooltip"));
+                                            let relax_id = ui.make_persistent_id("dwell_test_mode_relax_btn");
+                                            if make_widget_accessible_and_activated(ui, &relax_btn, theme.accent)
+                                                || apply_dwell_to_response(ui, &mut self.dwell_state, relax_id, &relax_btn)
+                                            {
+                                                let res = crate::home_automation::execute_medical_scene("relax");
+                                                self.hass_status_feedback = Some(res);
+                                                play_earcon(Earcon::Success);
+                                            }
                                         });
                                     });
 
@@ -4151,6 +4158,7 @@ impl OverlayApp {
                                                 ui.label(egui::RichText::new(t!("home_automation.example_knx_alias")).size(10.5).color(theme.text_secondary));
                                                 ui.label(egui::RichText::new(t!("home_automation.example_climate")).size(10.5).color(theme.text_secondary));
                                                 ui.label(egui::RichText::new(t!("home_automation.example_bed")).size(10.5).color(theme.text_secondary));
+                                                ui.label(egui::RichText::new(t!("home_automation.example_relax")).size(10.5).color(theme.text_secondary));
                                     });
 
                                 ui.add_space(6.0);
