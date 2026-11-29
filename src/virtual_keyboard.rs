@@ -82,6 +82,8 @@ static ASYNC_PREDICTIONS_CACHE: Mutex<Option<(String, Vec<String>)>> = Mutex::ne
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum FitzgeraldCategory {
+    /// Mots de liaison, réponses sociales -> Orange / Blanc (#FF9100)
+    Social,
     /// Personnes, pronoms, sujets -> Jaune (#FFD600)
     Subject,
     /// Actions, verbes -> Vert (#00E676)
@@ -90,8 +92,6 @@ pub enum FitzgeraldCategory {
     Object,
     /// Douleurs, sensations, sentiments -> Rose / Magenta (#FF4081)
     Feeling,
-    /// Mots de liaison, réponses sociales -> Orange / Blanc (#FF9100)
-    Social,
 }
 
 impl FitzgeraldCategory {
@@ -135,15 +135,24 @@ pub struct AacPictogram {
 }
 
 pub const ARASAAC_PICTOGRAMS: &[AacPictogram] = &[
+    // --- 1. Social / Réponses (Orange) ---
+    AacPictogram { label: Cow::Borrowed("Oui"), icon: Cow::Borrowed("✅"), category: FitzgeraldCategory::Social },
+    AacPictogram { label: Cow::Borrowed("Non"), icon: Cow::Borrowed("❌"), category: FitzgeraldCategory::Social },
+    AacPictogram { label: Cow::Borrowed("Merci"), icon: Cow::Borrowed("🙏"), category: FitzgeraldCategory::Social },
+    AacPictogram { label: Cow::Borrowed("S'il vous plaît"), icon: Cow::Borrowed("🙇"), category: FitzgeraldCategory::Social },
+    AacPictogram { label: Cow::Borrowed("Urgent"), icon: Cow::Borrowed("🚨"), category: FitzgeraldCategory::Social },
+    AacPictogram { label: Cow::Borrowed("Maintenant"), icon: Cow::Borrowed("⏱️"), category: FitzgeraldCategory::Social },
+
     // --- 1. Sujets / Pronoms (Jaune) ---
     AacPictogram { label: Cow::Borrowed("Moi / Je"), icon: Cow::Borrowed("🙋‍♂️"), category: FitzgeraldCategory::Subject },
     AacPictogram { label: Cow::Borrowed("Tu / Toi"), icon: Cow::Borrowed("👉"), category: FitzgeraldCategory::Subject },
     AacPictogram { label: Cow::Borrowed("Aidant"), icon: Cow::Borrowed("🧑‍⚕️"), category: FitzgeraldCategory::Subject },
     AacPictogram { label: Cow::Borrowed("Médecin"), icon: Cow::Borrowed("👨‍⚕️"), category: FitzgeraldCategory::Subject },
     AacPictogram { label: Cow::Borrowed("Famille"), icon: Cow::Borrowed("👨‍👩‍👧"), category: FitzgeraldCategory::Subject },
+    AacPictogram { label: Cow::Borrowed("Amis"), icon: Cow::Borrowed("🧑‍🤝‍🧑"), category: FitzgeraldCategory::Subject },
     AacPictogram { label: Cow::Borrowed("Nous"), icon: Cow::Borrowed("👥"), category: FitzgeraldCategory::Subject },
 
-    // --- 2. Actions / Verbes (Vert) ---
+    // --- 3. Actions / Verbes (Vert) ---
     AacPictogram { label: Cow::Borrowed("Vouloir"), icon: Cow::Borrowed("🤲"), category: FitzgeraldCategory::Verb },
     AacPictogram { label: Cow::Borrowed("Avoir"), icon: Cow::Borrowed("✊"), category: FitzgeraldCategory::Verb },
     AacPictogram { label: Cow::Borrowed("Boire"), icon: Cow::Borrowed("🥤"), category: FitzgeraldCategory::Verb },
@@ -154,8 +163,10 @@ pub const ARASAAC_PICTOGRAMS: &[AacPictogram] = &[
     AacPictogram { label: Cow::Borrowed("Tourner"), icon: Cow::Borrowed("🔄"), category: FitzgeraldCategory::Verb },
     AacPictogram { label: Cow::Borrowed("Arrêter"), icon: Cow::Borrowed("🛑"), category: FitzgeraldCategory::Verb },
     AacPictogram { label: Cow::Borrowed("Aller"), icon: Cow::Borrowed("🚶"), category: FitzgeraldCategory::Verb },
+    AacPictogram { label: Cow::Borrowed("Venir"), icon: Cow::Borrowed("🙋"), category: FitzgeraldCategory::Verb },
+    AacPictogram { label: Cow::Borrowed("Voir"), icon: Cow::Borrowed("👀"), category: FitzgeraldCategory::Verb },
 
-    // --- 3. Objets / Besoins (Bleu) ---
+    // --- 4. Objets / Besoins (Bleu) ---
     AacPictogram { label: Cow::Borrowed("Eau"), icon: Cow::Borrowed("💧"), category: FitzgeraldCategory::Object },
     AacPictogram { label: Cow::Borrowed("Chaud"), icon: Cow::Borrowed("☕"), category: FitzgeraldCategory::Object },
     AacPictogram { label: Cow::Borrowed("Médicament"), icon: Cow::Borrowed("💊"), category: FitzgeraldCategory::Object },
@@ -167,7 +178,7 @@ pub const ARASAAC_PICTOGRAMS: &[AacPictogram] = &[
     AacPictogram { label: Cow::Borrowed("Musique"), icon: Cow::Borrowed("🎵"), category: FitzgeraldCategory::Object },
     AacPictogram { label: Cow::Borrowed("Lumière"), icon: Cow::Borrowed("💡"), category: FitzgeraldCategory::Object },
 
-    // --- 4. Sentiments / Sensations (Rose) ---
+    // --- 5. Sentiments / Sensations (Rose) ---
     AacPictogram { label: Cow::Borrowed("Mal / Douleur"), icon: Cow::Borrowed("😣"), category: FitzgeraldCategory::Feeling },
     AacPictogram { label: Cow::Borrowed("Soif"), icon: Cow::Borrowed("🥛"), category: FitzgeraldCategory::Feeling },
     AacPictogram { label: Cow::Borrowed("Faim"), icon: Cow::Borrowed("🍲"), category: FitzgeraldCategory::Feeling },
@@ -176,14 +187,7 @@ pub const ARASAAC_PICTOGRAMS: &[AacPictogram] = &[
     AacPictogram { label: Cow::Borrowed("Fatigué"), icon: Cow::Borrowed("🥱"), category: FitzgeraldCategory::Feeling },
     AacPictogram { label: Cow::Borrowed("Peur / Inquiet"), icon: Cow::Borrowed("😨"), category: FitzgeraldCategory::Feeling },
     AacPictogram { label: Cow::Borrowed("Bien / Content"), icon: Cow::Borrowed("😊"), category: FitzgeraldCategory::Feeling },
-
-    // --- 5. Social / Réponses (Orange) ---
-    AacPictogram { label: Cow::Borrowed("Oui"), icon: Cow::Borrowed("✅"), category: FitzgeraldCategory::Social },
-    AacPictogram { label: Cow::Borrowed("Non"), icon: Cow::Borrowed("❌"), category: FitzgeraldCategory::Social },
-    AacPictogram { label: Cow::Borrowed("Merci"), icon: Cow::Borrowed("🙏"), category: FitzgeraldCategory::Social },
-    AacPictogram { label: Cow::Borrowed("S'il vous plaît"), icon: Cow::Borrowed("🙇"), category: FitzgeraldCategory::Social },
-    AacPictogram { label: Cow::Borrowed("Urgent"), icon: Cow::Borrowed("🚨"), category: FitzgeraldCategory::Social },
-    AacPictogram { label: Cow::Borrowed("Maintenant"), icon: Cow::Borrowed("⏱️"), category: FitzgeraldCategory::Social },
+    AacPictogram { label: Cow::Borrowed("Amour"), icon: Cow::Borrowed("❤️"), category: FitzgeraldCategory::Feeling },
 ];
 
 #[derive(Clone, Debug)]
@@ -263,24 +267,31 @@ pub fn expand_aac_symbols_with_llm(symbols: &[AacPictogram], lang: &str, clear_a
 
     std::thread::spawn(move || {
         // 1. Essai déterministe ultra-rapide (règles de formulation courantes)
-        let fast_expansion = match sequence_str.to_lowercase().as_str() {
-            s if s.contains("moi") && s.contains("boire") && s.contains("chaud") => {
+        let seq_lower = sequence_str.to_lowercase();
+        let fast_expansion = if seq_lower.starts_with("amis") && seq_lower.contains("vouloir") && (seq_lower.contains("aller") || seq_lower.contains("venir")) && (seq_lower.ends_with("moi") || seq_lower.ends_with("moi / je")) {
+            Some("Mes amis veulent venir me voir.".to_string())
+        } else if seq_lower.starts_with("famille") && seq_lower.contains("vouloir") && (seq_lower.contains("aller") || seq_lower.contains("venir")) && (seq_lower.ends_with("moi") || seq_lower.ends_with("moi / je")) {
+            Some("Ma famille veut venir me voir.".to_string())
+        } else if seq_lower.starts_with("moi") && seq_lower.contains("vouloir") && seq_lower.contains("aller") && seq_lower.ends_with("amis") {
+            Some("Je veux aller voir mes amis.".to_string())
+        } else { match seq_lower.as_str() {
+            s if s.starts_with("moi") && s.contains("boire") && s.contains("chaud") => {
                 Some("Pourrais-je avoir une boisson chaude s'il vous plaît ?".to_string())
             }
-            s if s.contains("moi") && s.contains("boire") && s.contains("eau") => {
+            s if s.starts_with("moi") && s.contains("boire") && s.contains("eau") => {
                 Some("J'ai soif, puis-je avoir un verre d'eau s'il vous plaît ?".to_string())
             }
-            s if s.contains("moi") && s.contains("dormir") => {
+            s if s.starts_with("moi") && s.contains("dormir") => {
                 Some("Je suis fatigué, j'aimerais dormir maintenant.".to_string())
             }
-            s if s.contains("moi") && s.contains("mal") => {
+            s if s.starts_with("moi") && s.contains("mal") => {
                 Some("J'ai mal, pourriez-vous m'aider s'il vous plaît ?".to_string())
             }
             s if s.contains("aidant") && s.contains("urgent") => {
                 Some("J'ai besoin de l'aide de mon soignant en urgence.".to_string())
             }
             _ => None,
-        };
+        } };
 
         if let Some(phrase) = fast_expansion {
             let _ = tx.send((phrase, clear_after));
@@ -289,9 +300,19 @@ pub fn expand_aac_symbols_with_llm(symbols: &[AacPictogram], lang: &str, clear_a
 
         // 2. Appel au modèle de langage pour l'expansion générative
         let system_prompt = format!(
-            "Tu es un interprète expert de Communication Alternative et Améliorée (CAA). Ton rôle est de prendre une séquence de mots-clés issus de pictogrammes et de la transformer en une phrase complète et naturelle qui exprime l'intention ou l'état d'être de la personne.\n\
-             Recolle les mots suivants et formule la phrase la plus probable, polie et fluide en {lang_str}, prête à être prononcée oralement par une personne non-verbale.\n\
-             N'ajoute aucune explication ni guillemets, écris uniquement la phrase finale complète."
+            "Tu es un interprète expert de Communication Alternative et Améliorée (CAA).\n\
+             Ton rôle est de prendre une séquence ordonnée de pictogrammes et de la transformer en une phrase complète, naturelle et grammaticalement correcte en {lang_str}, prête à être prononcée par une synthèse vocale.\n\n\
+             RÈGLES D'OR DE GRAMMAIRE CAA (CODE FITZGERALD & SYNTAXE SVO) :\n\
+             1. RESPECTE STRICTEMENT L'ORDRE SUJET - VERBE - COMPLÉMENT (SVO) DE LA SÉQUENCE :\n\
+                - Le PREMIER pictogramme de personne/groupe est le SUJET qui effectue l'action.\n\
+                - Si la séquence commence par 'Amis', 'Famille', 'Médecin', 'Aidant', etc., ce groupe est le SUJET du verbe (ex: 'Mes amis veulent...', 'Le médecin vient...').\n\
+                - INTERDICTION de forcer la phrase à la première personne ('Je veux...') si 'Moi / Je' n'est PAS en première position !\n\
+             2. GESTION DE 'MOI / JE' EN FIN DE SÉQUENCE (COMPLÉMENT D'OBJET) :\n\
+                - Quand 'Moi / Je' apparaît APRÈS un verbe (ex: [Amis] + [Vouloir] + [Aller] + [Moi / Je]), il s'agit d'un complément d'objet ('me' / 'moi').\n\
+                - Avec un verbe de mouvement vers le locuteur (comme 'Aller' ou 'Venir' vers 'Moi'), traduis naturellement par 'venir me voir' ou 'venir vers moi'.\n\
+                - Exemple : [Amis] + [Vouloir] + [Aller] + [Moi / Je] -> « Mes amis veulent venir me voir. »\n\
+                - À l'inverse : [Moi / Je] + [Vouloir] + [Aller] + [Amis] -> « Je veux aller voir mes amis. »\n\
+             3. Formule une phrase fluide, polie et directe, sans guillemets, sans méta-commentaire ni explication."
         );
         let user_prompt = format!("Pictogrammes : [{sequence_str}]\nPhrase reformulée :");
 
@@ -349,11 +370,11 @@ pub fn expand_aac_symbols_with_llm(symbols: &[AacPictogram], lang: &str, clear_a
 
 pub fn get_categories_ordered() -> &'static [FitzgeraldCategory] {
     &[
+        FitzgeraldCategory::Social,
         FitzgeraldCategory::Subject,
         FitzgeraldCategory::Verb,
         FitzgeraldCategory::Object,
         FitzgeraldCategory::Feeling,
-        FitzgeraldCategory::Social,
     ]
 }
 
@@ -506,7 +527,7 @@ pub fn render_aac_board_view(
 
     ui.add_space(4.0);
 
-    // 2. Boutons d'action (Oraliser, Expansion IA, Effacer, Basculer Clavier)
+    // 2. Boutons d'action (Expansion IA, Effacer, Basculer Clavier)
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
 
@@ -526,15 +547,6 @@ pub fn render_aac_board_view(
             let cur_lang = get_active_app_language();
             expand_aac_symbols_with_llm(&state.selected_symbols, &cur_lang, false);
             play_earcon(Earcon::Navigation);
-        }
-
-        // Bouton Parler direct
-        let speak_btn = ui.button(egui::RichText::new(t!("aac.speak_direct")).size(12.0).strong());
-        let spk_id = ui.make_persistent_id("dwell_aac_speak_raw");
-        if (speak_btn.clicked() || apply_dwell_to_response(ui, dwell_state, spk_id, &speak_btn)) && !state.selected_symbols.is_empty() {
-            let raw_text = state.selected_symbols.iter().map(|s| s.label.as_ref()).collect::<Vec<_>>().join(", ");
-            output_event = Some(FloatingCardOutput::Speak(raw_text));
-            play_earcon(Earcon::Success);
         }
 
         // Effacer
@@ -560,7 +572,7 @@ pub fn render_aac_board_view(
     ui.separator();
     ui.add_space(4.0);
 
-    // 3. Onglets de Catégories Fitzgerald (Jaune, Vert, Bleu, Rose, Orange)
+    // 3. Onglets de Catégories Fitzgerald (Orange, Jaune, Vert, Bleu, Rose)
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 6.0;
         for (cat_idx, &cat) in categories.iter().enumerate() {

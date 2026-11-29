@@ -1273,8 +1273,27 @@ impl OverlayApp {
                                     .show(ui, |ui| {
                                         for &preset in DisabilityPreset::ALL {
                                             let mut is_checked = self.active_disability_presets.contains(&preset);
+                                            let preset_label = match preset {
+                                                DisabilityPreset::Mute => {
+                                                    let name = preset.display_name();
+                                                    if name.contains('🔇') || name.contains('🗣') || name.contains('🤐') {
+                                                        name
+                                                    } else {
+                                                        format!("🔇 {name}")
+                                                    }
+                                                }
+                                                DisabilityPreset::Deaf => {
+                                                    let name = preset.display_name();
+                                                    if name.contains('🧏') || name.contains('🦻') || name.contains('👂') {
+                                                        name
+                                                    } else {
+                                                        format!("🧏 {name}")
+                                                    }
+                                                }
+                                                _ => preset.display_name(),
+                                            };
                                             ui.horizontal_wrapped(|ui| {
-                                                let chk_resp = ui.checkbox(&mut is_checked, preset.display_name());
+                                                let chk_resp = ui.checkbox(&mut is_checked, preset_label);
                                                 let chk_id = ui.make_persistent_id(format!("dwell_preset_{:?}", preset));
                                                 let is_toggle_hit = make_toggle_accessible(ui, &chk_resp, theme.accent);
                                                 if chk_resp.changed() || apply_dwell_to_response(ui, &mut self.dwell_state, chk_id, &chk_resp) || is_toggle_hit {
