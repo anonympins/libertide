@@ -385,15 +385,19 @@ impl OverlayApp {
         let mut z1_targets = Vec::new();
 
         let btn_y = control_top + 40;
-        let btn_labels = [
+        let mut btn_labels = vec![
             ("Analyser l'écran (🔍)", "bouton"),
-            ("Microphone (🎙)", "bouton"),
+        ];
+        if self.should_show_mic_button() {
+            btn_labels.push(("Microphone (🎙)", "bouton"));
+        }
+        btn_labels.extend_from_slice(&[
             ("Sous-titres en direct (💬)", "bouton"),
             ("Joindre un fichier (📎)", "bouton"),
             ("Mode Survol (🎯)", "bouton"),
             ("Réglages (⚙)", "bouton"),
             ("Effacer le contexte (🗑)", "bouton"),
-        ];
+        ]);
 
         let start_x = win_x + 16;
         for (i, &(name, role)) in btn_labels.iter().enumerate() {
@@ -540,6 +544,20 @@ impl OverlayApp {
             self.active_tab = ActiveTab::Chat;
         } else if lower.contains("saisie") || lower.contains("prompt") {
             self.enter_dictation_mode();
+        } else if lower.contains("clavier") {
+            self.open_keyboard_card();
+        } else if lower.contains("caa") || lower.contains("pictogramme") {
+            if self.is_aac_open() {
+                let vp_id = eframe::egui::ViewportId::from_hash_of("caa_board");
+                if let Some(card) = self.floating_cards.iter_mut().find(|c| c.id == "caa_board") {
+                    card.open = false;
+                }
+                self.floating_cards.retain(|c| c.id != "caa_board");
+                crate::floating_window::update_open_floating_cards(&self.floating_cards);
+                play_earcon(Earcon::MicClose);
+            } else {
+                self.open_aac_card();
+            }
         } else if lower.contains("lecture") {
             if let Some(last_msg) = self.chat_history.last() {
                 let speech = crate::tts::sanitize_for_tts(&last_msg.text);

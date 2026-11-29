@@ -630,7 +630,10 @@ pub async fn call_llm_prompt(
                 .ok()
                 .or_else(|| crate::fs_util::read_env_var_from_file(".env", "AUTO_READ_MESSAGES"))
                 .map(|s| !s.trim().eq_ignore_ascii_case("false") && s.trim() != "0")
-                .unwrap_or(true);
+                .unwrap_or(true)
+                && !std::env::var("DISABILITY_PRESETS").ok()
+                    .or_else(|| crate::fs_util::read_env_var_from_file(".env", "DISABILITY_PRESETS"))
+                    .map_or(false, |p| p.contains("mute") || p.contains("deaf"));
 
             let effective_tts_sender = if auto_read_messages { Some(&tts_tx) } else { None };
 

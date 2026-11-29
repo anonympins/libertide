@@ -280,7 +280,6 @@ impl OverlayApp {
         } else {
             initial_subtitle.clone()
         };
-        let _ = tts_sender.send(TtsCommand::Speak(initial_speech));
 
         let dwell_millis = std::env::var("DWELL_TIME_MS")
             .ok()
@@ -368,6 +367,10 @@ impl OverlayApp {
             .or_else(|| read_env_var_from_file(".env", "AUTO_READ_MESSAGES"))
             .map(|s| !s.trim().eq_ignore_ascii_case("false") && s.trim() != "0")
             .unwrap_or(true);
+
+        if !active_disability_presets.contains(&DisabilityPreset::Mute) && auto_read_agent_messages {
+            let _ = tts_sender.send(TtsCommand::Speak(initial_speech));
+        }
 
         let auto_read_suggestions = std::env::var("AUTO_READ_SUGGESTIONS")
             .ok()
@@ -551,6 +554,19 @@ impl OverlayApp {
             app.mic_manually_disabled = false;
             app.continuous_mode = true;
             app.start_recording(None, true);
+        } else if app.has_mute_disability() {
+            app.mic_manually_disabled = true;
+            app.auto_read_agent_messages = false;
+            app.auto_read_suggestions = false;
+            app.continuous_mode = false;
+        } else if app.has_deaf_disability() {
+            app.mic_manually_disabled = true;
+            app.continuous_mode = false;
+            app.auto_read_agent_messages = false;
+            app.auto_read_suggestions = false;
+            app.earcons_enabled = false;
+            crate::overlay::EARCONS_ENABLED.store(false, Ordering::Relaxed);
+            crate::audio_player::set_auditory_beacon_map_enabled(false);
         }
 
         app
@@ -595,6 +611,33 @@ impl OverlayApp {
 
     pub fn has_visual_disability(&self) -> bool {
         self.active_disability_presets.contains(&DisabilityPreset::Visual)
+    }
+
+    pub fn has_mute_disability(&self) -> bool {
+        self.active_disability_presets.contains(&DisabilityPreset::Mute)
+    }
+
+    pub fn has_deaf_disability(&self) -> bool {
+        self.active_disability_presets.contains(&DisabilityPreset::Deaf)
+    }
+
+    pub fn should_show_rhythm_button(&self) -> bool {
+        !self.has_deaf_disability()
+    }
+
+    pub fn should_show_mic_button(&self) -> bool {
+        !self.has_mute_disability() && !self.has_deaf_disability()
+    }
+
+    pub fn should_narrate(&self) -> bool {
+        self.auto_read_agent_messages && !self.has_mute_disability()
+    }
+
+    pub fn should_show_aac_button(&self) -> bool {
+        self.has_motor_disability()
+            || self.has_mute_disability()
+            || self.has_deaf_disability()
+            || self.is_aac_open()
     }
 
     pub fn should_show_hover_mode_button(&self) -> bool {
@@ -648,6 +691,7 @@ impl OverlayApp {
     pub fn open_aac_card(&mut self) {
         let title = t!("aac.card_summary").to_string();
         let card = FloatingCard::new("caa_board", title, FloatingContentType::AacBoard);
+        crate::virtual_keyboard::set_aac_scanning_enabled(self.is_single_switch_mode());
         if let Some(existing) = self.floating_cards.iter_mut().find(|c| c.id == "caa_board") {
             existing.open = true;
         } else {
@@ -655,6 +699,10 @@ impl OverlayApp {
         }
         update_open_floating_cards(&self.floating_cards);
         play_earcon(Earcon::Success);
+    }
+
+    pub fn is_aac_open(&self) -> bool {
+        self.floating_cards.iter().any(|c| c.id == "caa_board" && c.open)
     }
 
     pub fn is_subtitles_open(&self) -> bool {
@@ -1093,7 +1141,7 @@ impl OverlayApp {
     }
 
     pub fn start_recording<'a>(&mut self, _ctx: impl Into<Option<&'a egui::Context>>, play_sound: bool) {
-        if self.status == AgentStatus::EmergencyStopped || self.voice_is_recording_sample || self.mic_manually_disabled {
+        if self.status == AgentStatus::EmergencyStopped || self.voice_is_recording_sample || self.mic_manually_disabled || self.has_mute_disability() || self.has_deaf_disability() {
             return;
         }
         self.stop_speaking();
@@ -1123,7 +1171,7 @@ impl OverlayApp {
     }
 
     pub fn toggle_recording<'a>(&mut self, ctx: impl Into<Option<&'a egui::Context>>) {
-        if self.voice_is_recording_sample {
+        if self.voice_is_recording_sample || self.has_mute_disability() || self.has_deaf_disability() {
             return;
         }
         if self.is_recording {

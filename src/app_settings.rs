@@ -238,6 +238,17 @@ impl OverlayApp {
         set_bounce_keys_enabled(false);
         set_tremor_filter_enabled(false);
         set_spasm_shock_guard(false);
+        crate::virtual_keyboard::set_aac_scanning_enabled(false);
+        let _ = write_env_var_to_file(".env", "TREMOR_FILTER_ENABLED", "false");
+        std::env::set_var("TREMOR_FILTER_ENABLED", "false");
+        let _ = write_env_var_to_file(".env", "STEADY_CLICK_ENABLED", "false");
+        std::env::set_var("STEADY_CLICK_ENABLED", "false");
+        let _ = write_env_var_to_file(".env", "PREVENT_ACCIDENTAL_DRAG", "false");
+        std::env::set_var("PREVENT_ACCIDENTAL_DRAG", "false");
+        let _ = write_env_var_to_file(".env", "BOUNCE_KEYS_ENABLED", "false");
+        std::env::set_var("BOUNCE_KEYS_ENABLED", "false");
+        let _ = write_env_var_to_file(".env", "SPASM_SHOCK_GUARD", "false");
+        std::env::set_var("SPASM_SHOCK_GUARD", "false");
     }
 
     pub fn select_exclusive_disability_preset(&mut self, preset: DisabilityPreset, ctx: &egui::Context) {
@@ -273,6 +284,8 @@ impl OverlayApp {
         let has_switch = self.active_disability_presets.contains(&DisabilityPreset::MotorSwitch);
         let has_tremor = self.active_disability_presets.contains(&DisabilityPreset::Tremor);
         let has_cognitive = self.active_disability_presets.contains(&DisabilityPreset::Cognitive);
+        let has_mute = self.active_disability_presets.contains(&DisabilityPreset::Mute);
+        let has_deaf = self.active_disability_presets.contains(&DisabilityPreset::Deaf);
 
         // 1. Thème d'affichage cumulatif
         if has_visual {
@@ -317,6 +330,25 @@ impl OverlayApp {
             if !self.is_recording && self.status != AgentStatus::EmergencyStopped && !self.voice_is_recording_sample {
                 self.start_recording(Some(ctx), true);
             }
+        } else if has_mute {
+            self.auto_read_agent_messages = false;
+            self.auto_read_suggestions = false;
+        } else if has_deaf {
+            self.auto_read_agent_messages = false;
+            self.auto_read_suggestions = false;
+            self.earcons_enabled = false;
+            self.mic_manually_disabled = true;
+            self.continuous_mode = false;
+            if self.is_recording {
+                self.stop_recording();
+            }
+            crate::overlay::set_earcons_enabled(false);
+            crate::audio_player::set_auditory_beacon_map_enabled(false);
+            self.stop_speaking();
+            if self.is_instrument_open() {
+                self.floating_cards.retain(|c| c.id != "instrument_toy");
+                crate::floating_window::update_open_floating_cards(&self.floating_cards);
+            }
         } else if has_cognitive || has_tremor {
             self.auto_read_agent_messages = true;
             self.auto_read_suggestions = false;
@@ -354,6 +386,33 @@ impl OverlayApp {
             SWITCH_DEBOUNCE_MS.store(220, Ordering::Relaxed);
             SWITCH_LONG_PRESS_MS.store(1200, Ordering::Relaxed);
             self.switch_auto_scroll = true;
+            set_steady_click_enabled(false);
+            set_prevent_accidental_drag(false);
+            set_bounce_keys_enabled(false);
+            set_tremor_filter_enabled(false);
+            set_spasm_shock_guard(false);
+        } else {
+            set_steady_click_enabled(false);
+            set_prevent_accidental_drag(false);
+            set_bounce_keys_enabled(false);
+            set_tremor_filter_enabled(false);
+            set_spasm_shock_guard(false);
+        }
+
+        crate::virtual_keyboard::set_aac_scanning_enabled(self.is_single_switch_mode());
+
+        if has_mute || has_deaf {
+            self.auto_read_agent_messages = false;
+            self.auto_read_suggestions = false;
+            self.mic_manually_disabled = true;
+            self.stop_speaking();
+            if self.is_recording {
+                self.stop_recording();
+            }
+            self.continuous_mode = false;
+            if !self.is_aac_open() {
+                self.open_aac_card();
+            }
         }
 
         // Sauvegarde groupée en arrière-plan pour éviter de bloquer l'UI par de multiples accès disque
@@ -364,13 +423,26 @@ impl OverlayApp {
         let auto_msgs = if self.auto_read_agent_messages { "true" } else { "false" };
         let auto_sugs = if self.auto_read_suggestions { "true" } else { "false" };
 
+        let tremor_str = if has_tremor { "true" } else { "false" };
+        let _ = write_env_var_to_file(".env", "TREMOR_FILTER_ENABLED", tremor_str);
+        std::env::set_var("TREMOR_FILTER_ENABLED", tremor_str);
+        let _ = write_env_var_to_file(".env", "STEADY_CLICK_ENABLED", tremor_str);
+        std::env::set_var("STEADY_CLICK_ENABLED", tremor_str);
+        let _ = write_env_var_to_file(".env", "PREVENT_ACCIDENTAL_DRAG", tremor_str);
+        std::env::set_var("PREVENT_ACCIDENTAL_DRAG", tremor_str);
+        let _ = write_env_var_to_file(".env", "BOUNCE_KEYS_ENABLED", tremor_str);
+        std::env::set_var("BOUNCE_KEYS_ENABLED", tremor_str);
+        let _ = write_env_var_to_file(".env", "SPASM_SHOCK_GUARD", tremor_str);
+        std::env::set_var("SPASM_SHOCK_GUARD", tremor_str);
         let _ = write_env_var_to_file(".env", "DISABILITY_PRESETS", &keys_str);
         let _ = write_env_var_to_file(".env", "DWELL_TIME_MS", &dwell_ms);
         let _ = write_env_var_to_file(".env", "DWELL_ACTIVATION_DELAY_MS", &act_delay_ms);
         let _ = write_env_var_to_file(".env", "SWITCH_DEBOUNCE_MS", &debounce_ms);
         let _ = write_env_var_to_file(".env", "SWITCH_LONG_PRESS_MS", &long_press_ms);
         let _ = write_env_var_to_file(".env", "AUTO_READ_MESSAGES", auto_msgs);
+        std::env::set_var("AUTO_READ_MESSAGES", auto_msgs);
         let _ = write_env_var_to_file(".env", "AUTO_READ_SUGGESTIONS", auto_sugs);
+        std::env::set_var("AUTO_READ_SUGGESTIONS", auto_sugs);
     }
 
     pub fn current_agent_model_display_name(&self) -> String {
@@ -1235,15 +1307,17 @@ impl OverlayApp {
                                                 self.apply_active_disability_presets(ctx);
                                                 play_earcon(Earcon::Success);
                                             }
-                                            let open_inst_btn = ui.small_button(t!("ui.a11y_btn_rhythm"))
-                                                .on_hover_text(t!("instrument.open_btn_tooltip"));
-                                            let inst_id = ui.make_persistent_id("dwell_open_inst_btn");
-                                            if make_widget_accessible_and_activated(ui, &open_inst_btn, theme.accent)
-                                                || apply_dwell_to_response(ui, &mut self.dwell_state, inst_id, &open_inst_btn)
-                                            {
-                                                self.open_instrument_card();
-                                                self.show_api_key_modal = false;
-                                                play_earcon(Earcon::Success);
+                                            if !self.has_deaf_disability() {
+                                                let open_inst_btn = ui.small_button(t!("ui.a11y_btn_rhythm"))
+                                                    .on_hover_text(t!("instrument.open_btn_tooltip"));
+                                                let inst_id = ui.make_persistent_id("dwell_open_inst_btn");
+                                                if make_widget_accessible_and_activated(ui, &open_inst_btn, theme.accent)
+                                                    || apply_dwell_to_response(ui, &mut self.dwell_state, inst_id, &open_inst_btn)
+                                                {
+                                                    self.open_instrument_card();
+                                                    self.show_api_key_modal = false;
+                                                    play_earcon(Earcon::Success);
+                                                }
                                             }
                                             let open_kbd_btn = ui.small_button(t!("ui.a11y_btn_keyboard"))
                                                 .on_hover_text(t!("keyboard.open_btn_tooltip"));
@@ -1252,6 +1326,32 @@ impl OverlayApp {
                                                 || apply_dwell_to_response(ui, &mut self.dwell_state, kbd_id, &open_kbd_btn)
                                             {
                                                 self.open_keyboard_card();
+                                                self.show_api_key_modal = false;
+                                                play_earcon(Earcon::Success);
+                                            }
+                                            let aac_btn_label = {
+                                                let tr = t!("ui.a11y_btn_aac").to_string();
+                                                if tr == "ui.a11y_btn_aac" || tr.is_empty() {
+                                                    "💬 Grille CAA".to_string()
+                                                } else {
+                                                    tr
+                                                }
+                                            };
+                                            let aac_btn_tooltip = {
+                                                let tr = t!("aac.open_btn_tooltip").to_string();
+                                                if tr == "aac.open_btn_tooltip" || tr.is_empty() {
+                                                    "Ouvrir la grille de communication par pictogrammes (CAA / ARASAAC)".to_string()
+                                                } else {
+                                                    tr
+                                                }
+                                            };
+                                            let open_aac_btn = ui.small_button(aac_btn_label)
+                                                .on_hover_text(aac_btn_tooltip);
+                                            let aac_id = ui.make_persistent_id("dwell_open_aac_btn");
+                                            if make_widget_accessible_and_activated(ui, &open_aac_btn, theme.accent)
+                                                || apply_dwell_to_response(ui, &mut self.dwell_state, aac_id, &open_aac_btn)
+                                            {
+                                                self.open_aac_card();
                                                 self.show_api_key_modal = false;
                                                 play_earcon(Earcon::Success);
                                             }
@@ -1493,6 +1593,9 @@ impl OverlayApp {
                                         if resp_tremor.changed() || apply_dwell_to_response(ui, &mut self.dwell_state, id_tremor, &resp_tremor) {
                                             if !resp_tremor.changed() { tremor_filter = !tremor_filter; }
                                             set_tremor_filter_enabled(tremor_filter);
+                                            let val_str = if tremor_filter { "true" } else { "false" };
+                                            let _ = write_env_var_to_file(".env", "TREMOR_FILTER_ENABLED", val_str);
+                                            std::env::set_var("TREMOR_FILTER_ENABLED", val_str);
                                             play_earcon(Earcon::Success);
                                         }
 

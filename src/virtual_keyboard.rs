@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -128,61 +129,61 @@ impl FitzgeraldCategory {
 
 #[derive(Clone, Debug)]
 pub struct AacPictogram {
-    pub label: &'static str,
-    pub icon: &'static str,
+    pub label: Cow<'static, str>,
+    pub icon: Cow<'static, str>,
     pub category: FitzgeraldCategory,
 }
 
 pub const ARASAAC_PICTOGRAMS: &[AacPictogram] = &[
     // --- 1. Sujets / Pronoms (Jaune) ---
-    AacPictogram { label: "Moi / Je", icon: "🙋‍♂️", category: FitzgeraldCategory::Subject },
-    AacPictogram { label: "Tu / Toi", icon: "👉", category: FitzgeraldCategory::Subject },
-    AacPictogram { label: "Aidant", icon: "🧑‍⚕️", category: FitzgeraldCategory::Subject },
-    AacPictogram { label: "Médecin", icon: "👨‍⚕️", category: FitzgeraldCategory::Subject },
-    AacPictogram { label: "Famille", icon: "👨‍👩‍👧", category: FitzgeraldCategory::Subject },
-    AacPictogram { label: "Nous", icon: "👥", category: FitzgeraldCategory::Subject },
+    AacPictogram { label: Cow::Borrowed("Moi / Je"), icon: Cow::Borrowed("🙋‍♂️"), category: FitzgeraldCategory::Subject },
+    AacPictogram { label: Cow::Borrowed("Tu / Toi"), icon: Cow::Borrowed("👉"), category: FitzgeraldCategory::Subject },
+    AacPictogram { label: Cow::Borrowed("Aidant"), icon: Cow::Borrowed("🧑‍⚕️"), category: FitzgeraldCategory::Subject },
+    AacPictogram { label: Cow::Borrowed("Médecin"), icon: Cow::Borrowed("👨‍⚕️"), category: FitzgeraldCategory::Subject },
+    AacPictogram { label: Cow::Borrowed("Famille"), icon: Cow::Borrowed("👨‍👩‍👧"), category: FitzgeraldCategory::Subject },
+    AacPictogram { label: Cow::Borrowed("Nous"), icon: Cow::Borrowed("👥"), category: FitzgeraldCategory::Subject },
 
     // --- 2. Actions / Verbes (Vert) ---
-    AacPictogram { label: "Vouloir", icon: "🤲", category: FitzgeraldCategory::Verb },
-    AacPictogram { label: "Avoir", icon: "✊", category: FitzgeraldCategory::Verb },
-    AacPictogram { label: "Boire", icon: "🥤", category: FitzgeraldCategory::Verb },
-    AacPictogram { label: "Manger", icon: "🍽️", category: FitzgeraldCategory::Verb },
-    AacPictogram { label: "Aider", icon: "🤝", category: FitzgeraldCategory::Verb },
-    AacPictogram { label: "Dormir", icon: "😴", category: FitzgeraldCategory::Verb },
-    AacPictogram { label: "Respirer", icon: "🫁", category: FitzgeraldCategory::Verb },
-    AacPictogram { label: "Tourner", icon: "🔄", category: FitzgeraldCategory::Verb },
-    AacPictogram { label: "Arrêter", icon: "🛑", category: FitzgeraldCategory::Verb },
-    AacPictogram { label: "Aller", icon: "🚶", category: FitzgeraldCategory::Verb },
+    AacPictogram { label: Cow::Borrowed("Vouloir"), icon: Cow::Borrowed("🤲"), category: FitzgeraldCategory::Verb },
+    AacPictogram { label: Cow::Borrowed("Avoir"), icon: Cow::Borrowed("✊"), category: FitzgeraldCategory::Verb },
+    AacPictogram { label: Cow::Borrowed("Boire"), icon: Cow::Borrowed("🥤"), category: FitzgeraldCategory::Verb },
+    AacPictogram { label: Cow::Borrowed("Manger"), icon: Cow::Borrowed("🍽️"), category: FitzgeraldCategory::Verb },
+    AacPictogram { label: Cow::Borrowed("Aider"), icon: Cow::Borrowed("🤝"), category: FitzgeraldCategory::Verb },
+    AacPictogram { label: Cow::Borrowed("Dormir"), icon: Cow::Borrowed("😴"), category: FitzgeraldCategory::Verb },
+    AacPictogram { label: Cow::Borrowed("Respirer"), icon: Cow::Borrowed("🫁"), category: FitzgeraldCategory::Verb },
+    AacPictogram { label: Cow::Borrowed("Tourner"), icon: Cow::Borrowed("🔄"), category: FitzgeraldCategory::Verb },
+    AacPictogram { label: Cow::Borrowed("Arrêter"), icon: Cow::Borrowed("🛑"), category: FitzgeraldCategory::Verb },
+    AacPictogram { label: Cow::Borrowed("Aller"), icon: Cow::Borrowed("🚶"), category: FitzgeraldCategory::Verb },
 
     // --- 3. Objets / Besoins (Bleu) ---
-    AacPictogram { label: "Eau", icon: "💧", category: FitzgeraldCategory::Object },
-    AacPictogram { label: "Chaud", icon: "☕", category: FitzgeraldCategory::Object },
-    AacPictogram { label: "Médicament", icon: "💊", category: FitzgeraldCategory::Object },
-    AacPictogram { label: "Lit", icon: "🛏️", category: FitzgeraldCategory::Object },
-    AacPictogram { label: "Fauteuil", icon: "🦼", category: FitzgeraldCategory::Object },
-    AacPictogram { label: "Toilettes", icon: "🚽", category: FitzgeraldCategory::Object },
-    AacPictogram { label: "Couverture", icon: "🧣", category: FitzgeraldCategory::Object },
-    AacPictogram { label: "Téléphone", icon: "📱", category: FitzgeraldCategory::Object },
-    AacPictogram { label: "Musique", icon: "🎵", category: FitzgeraldCategory::Object },
-    AacPictogram { label: "Lumière", icon: "💡", category: FitzgeraldCategory::Object },
+    AacPictogram { label: Cow::Borrowed("Eau"), icon: Cow::Borrowed("💧"), category: FitzgeraldCategory::Object },
+    AacPictogram { label: Cow::Borrowed("Chaud"), icon: Cow::Borrowed("☕"), category: FitzgeraldCategory::Object },
+    AacPictogram { label: Cow::Borrowed("Médicament"), icon: Cow::Borrowed("💊"), category: FitzgeraldCategory::Object },
+    AacPictogram { label: Cow::Borrowed("Lit"), icon: Cow::Borrowed("🛏️"), category: FitzgeraldCategory::Object },
+    AacPictogram { label: Cow::Borrowed("Fauteuil"), icon: Cow::Borrowed("🦼"), category: FitzgeraldCategory::Object },
+    AacPictogram { label: Cow::Borrowed("Toilettes"), icon: Cow::Borrowed("🚽"), category: FitzgeraldCategory::Object },
+    AacPictogram { label: Cow::Borrowed("Couverture"), icon: Cow::Borrowed("🧣"), category: FitzgeraldCategory::Object },
+    AacPictogram { label: Cow::Borrowed("Téléphone"), icon: Cow::Borrowed("📱"), category: FitzgeraldCategory::Object },
+    AacPictogram { label: Cow::Borrowed("Musique"), icon: Cow::Borrowed("🎵"), category: FitzgeraldCategory::Object },
+    AacPictogram { label: Cow::Borrowed("Lumière"), icon: Cow::Borrowed("💡"), category: FitzgeraldCategory::Object },
 
     // --- 4. Sentiments / Sensations (Rose) ---
-    AacPictogram { label: "Mal / Douleur", icon: "😣", category: FitzgeraldCategory::Feeling },
-    AacPictogram { label: "Soif", icon: "🥛", category: FitzgeraldCategory::Feeling },
-    AacPictogram { label: "Faim", icon: "🍲", category: FitzgeraldCategory::Feeling },
-    AacPictogram { label: "Froid", icon: "🥶", category: FitzgeraldCategory::Feeling },
-    AacPictogram { label: "Chaleur", icon: "🥵", category: FitzgeraldCategory::Feeling },
-    AacPictogram { label: "Fatigué", icon: "🥱", category: FitzgeraldCategory::Feeling },
-    AacPictogram { label: "Peur / Inquiet", icon: "😨", category: FitzgeraldCategory::Feeling },
-    AacPictogram { label: "Bien / Content", icon: "😊", category: FitzgeraldCategory::Feeling },
+    AacPictogram { label: Cow::Borrowed("Mal / Douleur"), icon: Cow::Borrowed("😣"), category: FitzgeraldCategory::Feeling },
+    AacPictogram { label: Cow::Borrowed("Soif"), icon: Cow::Borrowed("🥛"), category: FitzgeraldCategory::Feeling },
+    AacPictogram { label: Cow::Borrowed("Faim"), icon: Cow::Borrowed("🍲"), category: FitzgeraldCategory::Feeling },
+    AacPictogram { label: Cow::Borrowed("Froid"), icon: Cow::Borrowed("🥶"), category: FitzgeraldCategory::Feeling },
+    AacPictogram { label: Cow::Borrowed("Chaleur"), icon: Cow::Borrowed("🥵"), category: FitzgeraldCategory::Feeling },
+    AacPictogram { label: Cow::Borrowed("Fatigué"), icon: Cow::Borrowed("🥱"), category: FitzgeraldCategory::Feeling },
+    AacPictogram { label: Cow::Borrowed("Peur / Inquiet"), icon: Cow::Borrowed("😨"), category: FitzgeraldCategory::Feeling },
+    AacPictogram { label: Cow::Borrowed("Bien / Content"), icon: Cow::Borrowed("😊"), category: FitzgeraldCategory::Feeling },
 
     // --- 5. Social / Réponses (Orange) ---
-    AacPictogram { label: "Oui", icon: "✅", category: FitzgeraldCategory::Social },
-    AacPictogram { label: "Non", icon: "❌", category: FitzgeraldCategory::Social },
-    AacPictogram { label: "Merci", icon: "🙏", category: FitzgeraldCategory::Social },
-    AacPictogram { label: "S'il vous plaît", icon: "🙇", category: FitzgeraldCategory::Social },
-    AacPictogram { label: "Urgent", icon: "🚨", category: FitzgeraldCategory::Social },
-    AacPictogram { label: "Maintenant", icon: "⏱️", category: FitzgeraldCategory::Social },
+    AacPictogram { label: Cow::Borrowed("Oui"), icon: Cow::Borrowed("✅"), category: FitzgeraldCategory::Social },
+    AacPictogram { label: Cow::Borrowed("Non"), icon: Cow::Borrowed("❌"), category: FitzgeraldCategory::Social },
+    AacPictogram { label: Cow::Borrowed("Merci"), icon: Cow::Borrowed("🙏"), category: FitzgeraldCategory::Social },
+    AacPictogram { label: Cow::Borrowed("S'il vous plaît"), icon: Cow::Borrowed("🙇"), category: FitzgeraldCategory::Social },
+    AacPictogram { label: Cow::Borrowed("Urgent"), icon: Cow::Borrowed("🚨"), category: FitzgeraldCategory::Social },
+    AacPictogram { label: Cow::Borrowed("Maintenant"), icon: Cow::Borrowed("⏱️"), category: FitzgeraldCategory::Social },
 ];
 
 #[derive(Clone, Debug)]
@@ -201,12 +202,22 @@ pub struct AacBoardState {
 
 impl Default for AacBoardState {
     fn default() -> Self {
+        let is_switch_active = std::env::var("SWITCH_AUTO_SCROLL")
+            .ok()
+            .or_else(|| read_env_var_from_file(".env", "SWITCH_AUTO_SCROLL"))
+            .map(|s| s.trim().eq_ignore_ascii_case("true") || s.trim() == "1")
+            .unwrap_or(false)
+            || std::env::var("DISABILITY_PRESETS")
+                .ok()
+                .or_else(|| read_env_var_from_file(".env", "DISABILITY_PRESETS"))
+                .map_or(false, |s| s.contains("switch") || s.contains("motorswitch"));
+
         Self {
             selected_symbols: Vec::new(),
             active_category: None,
             expanded_sentence: None,
             is_expanding: false,
-            scanning_enabled: true,
+            scanning_enabled: is_switch_active,
             scan_cat_index: 0,
             scan_item_index: 0,
             scan_in_items: false,
@@ -219,6 +230,21 @@ impl Default for AacBoardState {
 static AAC_BOARD_STATE: Mutex<Option<AacBoardState>> = Mutex::new(None);
 static AAC_EXPANSION_RX: Mutex<Option<StdReceiver<(String, bool)>>> = Mutex::new(None);
 
+pub fn set_aac_scanning_enabled(enabled: bool) {
+    let mut guard = AAC_BOARD_STATE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(ref mut state) = *guard {
+        state.scanning_enabled = enabled;
+        state.last_scan_tick = Instant::now();
+        if !enabled {
+            state.scan_in_items = false;
+        }
+    } else {
+        let mut def = AacBoardState::default();
+        def.scanning_enabled = enabled;
+        *guard = Some(def);
+    }
+}
+
 /// Moteur d'expansion générative (LLM 0.5B / 1.5B ou modèle distant)
 pub fn expand_aac_symbols_with_llm(symbols: &[AacPictogram], lang: &str, clear_after: bool) {
     if symbols.is_empty() {
@@ -230,8 +256,9 @@ pub fn expand_aac_symbols_with_llm(symbols: &[AacPictogram], lang: &str, clear_a
         *lock = Some(rx);
     }
 
-    let symbol_labels: Vec<&str> = symbols.iter().map(|s| s.label).collect();
+    let symbol_labels: Vec<&str> = symbols.iter().map(|s| s.label.as_ref()).collect();
     let sequence_str = symbol_labels.join(" + ");
+    let fallback_phrase = format!("{}. S'il vous plaît.", symbol_labels.join(" "));
     let lang_str = lang.to_string();
 
     std::thread::spawn(move || {
@@ -301,22 +328,18 @@ pub fn expand_aac_symbols_with_llm(symbols: &[AacPictogram], lang: &str, clear_a
         };
 
         let final_text = match result {
-            Ok(text) if !text.trim().is_empty() => {
+            Ok(text) => {
                 let clean = text.trim().trim_matches(['"', '\'', '`', '«', '»']).trim();
                 if !clean.is_empty() {
                     clean.to_string()
                 } else {
-                    format!("{}. S'il vous plaît.", symbol_labels.join(" "))
+                    eprintln!("[AAC Expansion] Réponse LLM vide ou blanche reçue: '{text}'. Repli sur la concaténation.");
+                    fallback_phrase
                 }
-            }
-            Ok(empty_text) => {
-                eprintln!("[AAC Expansion] Réponse LLM vide ou blanche reçue: '{}'. Repli sur la concaténation.", empty_text);
-                format!("{}. S'il vous plaît.", symbol_labels.join(" "))
             }
             Err(e) => {
                 eprintln!("[AAC Expansion] Erreur LLM lors de l'expansion de symboles : {e}. Repli sur la concaténation.");
-                // Repli direct par concaténation soignée
-                format!("{}. S'il vous plaît.", symbol_labels.join(" "))
+                fallback_phrase
             }
         };
 
@@ -509,7 +532,7 @@ pub fn render_aac_board_view(
         let speak_btn = ui.button(egui::RichText::new(t!("aac.speak_direct")).size(12.0).strong());
         let spk_id = ui.make_persistent_id("dwell_aac_speak_raw");
         if (speak_btn.clicked() || apply_dwell_to_response(ui, dwell_state, spk_id, &speak_btn)) && !state.selected_symbols.is_empty() {
-            let raw_text = state.selected_symbols.iter().map(|s| s.label).collect::<Vec<_>>().join(", ");
+            let raw_text = state.selected_symbols.iter().map(|s| s.label.as_ref()).collect::<Vec<_>>().join(", ");
             output_event = Some(FloatingCardOutput::Speak(raw_text));
             play_earcon(Earcon::Success);
         }
@@ -664,6 +687,18 @@ pub fn render_aac_board_view(
                     play_earcon(Earcon::Navigation);
                 }
             });
+    });
+
+    ui.add_space(3.0);
+    ui.horizontal(|ui| {
+        let scan_label = t!("keyboard.auto_scan").to_string();
+        ui.checkbox(&mut state.scanning_enabled, scan_label);
+        if state.scanning_enabled {
+            let mut ms = state.scan_interval.as_millis() as u64;
+            if ui.add(egui::Slider::new(&mut ms, 500..=3000).suffix(" ms")).changed() {
+                state.scan_interval = Duration::from_millis(ms);
+            }
+        }
     });
 
     if let Ok(mut guard) = AAC_BOARD_STATE.lock() {

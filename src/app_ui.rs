@@ -2830,40 +2830,96 @@ impl OverlayApp {
                                     }
                                 }
 
-                                // 5. Musique / Rythme
-                                let rhythm_id = ui.make_persistent_id("dwell_btn_rhythm");
-                                let rhythm_prog = self.dwell_state.get_progress(rhythm_id);
-                                let is_open = self.is_instrument_open();
-                                let rhythm_resp = render_accessible_icon_button(
-                                    ui,
-                                    "🎵",
-                                    &t!("instrument.btn_rhythm"),
-                                    &t!("instrument.btn_rhythm_tooltip"),
-                                    is_open,
-                                    rhythm_prog,
-                                    Some(egui::Color32::from_rgb(180, 70, 240)),
-                                    Some(egui::Color32::from_rgb(205, 95, 255)),
-                                );
-                                let (rhythm_dwell, _) = self.dwell_state.update(rhythm_id, rhythm_resp.hovered());
-                                let is_rhythm_key = rhythm_resp.has_focus() && ui.input(|i| {
-                                    i.events.iter().any(|ev| match ev {
-                                        egui::Event::Key { key, pressed: true, repeat: false, .. } => *key == egui::Key::Space || *key == egui::Key::Enter,
-                                        egui::Event::Text(t) => t == " " || t == "\n" || t == "\r",
-                                        _ => false,
-                                    })
-                                });
-                                if rhythm_resp.clicked() || rhythm_dwell || is_rhythm_key {
-                                    if is_open {
-                                        let vp_id = egui::ViewportId::from_hash_of("instrument_toy");
-                                        ctx.send_viewport_cmd_to(vp_id, egui::ViewportCommand::Close);
-                                        if let Some(card) = self.floating_cards.iter_mut().find(|c| c.id == "instrument_toy") {
-                                            card.open = false;
-                                        }
-                                        self.floating_cards.retain(|c| c.id != "instrument_toy");
-                                        crate::floating_window::update_open_floating_cards(&self.floating_cards);
-                                        play_earcon(Earcon::MicClose);
+                                // 4b. Grille de communication CAA (activable selon handicap moteur, muet ou si déjà ouverte)
+                                if self.should_show_aac_button() {
+                                    let aac_id = ui.make_persistent_id("dwell_btn_aac");
+                                    let aac_prog = self.dwell_state.get_progress(aac_id);
+                                    let is_aac_open = self.is_aac_open();
+                                    let aac_sub = if is_aac_open {
+                                        let tr = t!("ui.btn_aac_active").to_string();
+                                        if tr == "ui.btn_aac_active" || tr.is_empty() { "CAA actif".to_string() } else { tr }
                                     } else {
-                                        self.open_instrument_card();
+                                        let tr = t!("ui.btn_aac").to_string();
+                                        if tr == "ui.btn_aac" || tr.is_empty() { "CAA".to_string() } else { tr }
+                                    };
+                                    let aac_tooltip = {
+                                        let tr = t!("ui.btn_aac_tooltip").to_string();
+                                        if tr == "ui.btn_aac_tooltip" || tr.is_empty() {
+                                            "Grille de communication CAA (Pictogrammes ARASAAC & synthèse vocale)".to_string()
+                                        } else {
+                                            tr
+                                        }
+                                    };
+                                    let aac_resp = render_accessible_icon_button(
+                                        ui,
+                                        "💬",
+                                        &aac_sub,
+                                        &aac_tooltip,
+                                        is_aac_open,
+                                        aac_prog,
+                                        Some(egui::Color32::from_rgb(255, 145, 0)),
+                                        Some(egui::Color32::from_rgb(255, 175, 40)),
+                                    );
+                                    let (aac_dwell, _) = self.dwell_state.update(aac_id, aac_resp.hovered());
+                                    let is_aac_key = aac_resp.has_focus() && ui.input(|i| {
+                                        i.events.iter().any(|ev| match ev {
+                                            egui::Event::Key { key, pressed: true, repeat: false, .. } => *key == egui::Key::Space || *key == egui::Key::Enter,
+                                            egui::Event::Text(t) => t == " " || t == "\n" || t == "\r",
+                                            _ => false,
+                                        })
+                                    });
+                                    if aac_resp.clicked() || aac_dwell || is_aac_key {
+                                        if is_aac_open {
+                                            let vp_id = egui::ViewportId::from_hash_of("caa_board");
+                                            ctx.send_viewport_cmd_to(vp_id, egui::ViewportCommand::Close);
+                                            if let Some(card) = self.floating_cards.iter_mut().find(|c| c.id == "caa_board") {
+                                                card.open = false;
+                                            }
+                                            self.floating_cards.retain(|c| c.id != "caa_board");
+                                            crate::floating_window::update_open_floating_cards(&self.floating_cards);
+                                            play_earcon(Earcon::MicClose);
+                                        } else {
+                                            self.open_aac_card();
+                                        }
+                                    }
+                                }
+
+                                // 5. Musique / Rythme (masqué si handicap sourd / malentendant)
+                                if self.should_show_rhythm_button() {
+                                    let rhythm_id = ui.make_persistent_id("dwell_btn_rhythm");
+                                    let rhythm_prog = self.dwell_state.get_progress(rhythm_id);
+                                    let is_open = self.is_instrument_open();
+                                    let rhythm_resp = render_accessible_icon_button(
+                                        ui,
+                                        "🎵",
+                                        &t!("instrument.btn_rhythm"),
+                                        &t!("instrument.btn_rhythm_tooltip"),
+                                        is_open,
+                                        rhythm_prog,
+                                        Some(egui::Color32::from_rgb(180, 70, 240)),
+                                        Some(egui::Color32::from_rgb(205, 95, 255)),
+                                    );
+                                    let (rhythm_dwell, _) = self.dwell_state.update(rhythm_id, rhythm_resp.hovered());
+                                    let is_rhythm_key = rhythm_resp.has_focus() && ui.input(|i| {
+                                        i.events.iter().any(|ev| match ev {
+                                            egui::Event::Key { key, pressed: true, repeat: false, .. } => *key == egui::Key::Space || *key == egui::Key::Enter,
+                                            egui::Event::Text(t) => t == " " || t == "\n" || t == "\r",
+                                            _ => false,
+                                        })
+                                    });
+                                    if rhythm_resp.clicked() || rhythm_dwell || is_rhythm_key {
+                                        if is_open {
+                                            let vp_id = egui::ViewportId::from_hash_of("instrument_toy");
+                                            ctx.send_viewport_cmd_to(vp_id, egui::ViewportCommand::Close);
+                                            if let Some(card) = self.floating_cards.iter_mut().find(|c| c.id == "instrument_toy") {
+                                                card.open = false;
+                                            }
+                                            self.floating_cards.retain(|c| c.id != "instrument_toy");
+                                            crate::floating_window::update_open_floating_cards(&self.floating_cards);
+                                            play_earcon(Earcon::MicClose);
+                                        } else {
+                                            self.open_instrument_card();
+                                        }
                                     }
                                 }
 
