@@ -1,7 +1,8 @@
 use std::io::{Read, Write};
 use std::net::{TcpStream, UdpSocket};
-use std::sync::Mutex;
-use std::time::Duration;
+use std::sync::{atomic::{AtomicBool, Ordering}, Arc, Mutex};
+use std::sync::mpsc::Sender;
+use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use rust_i18n::t;
 
@@ -10,6 +11,7 @@ use windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY;
 #[cfg(not(windows))]
 use crate::automation::VIRTUAL_KEY;
 
+use crate::types::AgentEvent;
 use crate::fs_util::{read_env_var_from_file, write_env_var_to_file};
 
 /// Entité Home Assistant résumée
@@ -303,8 +305,20 @@ pub fn send_knx_direct_udp(group_addr: &str, value: u8) -> Result<(), String> {
     Ok(())
 }
 
-/// Extrait le couple (hôte, port) à partir d'une URL HTTP ou WebSocket
-fn parse_host_port(url_str: &str, default_port: u16) -> (String, u16) {
+/// Informations de connexion extraites d'une URL Home Assistant
+#[derive(Debug, Clone)]
+pub struct HaConnectionInfo {
+    pub is_tls: bool,
+    pub host: String,
+    pub port: u16,
+}
+
+/// Extrait le couple (hôte, port, tls) à partir d'une URL HTTP, HTTPS, WS ou WSS
+pub fn parse_ha_connection_info(url_str: &str) -> HaConnectionInfo {
+    let clean = url_str.trim();
+    let is_tls = clean.starts_with("https://") || clean.starts_with("wss://");
+    let default_port = if is_tls { 443 } else { 8123 };
+
     let without_scheme = url_str
         .strip_prefix("http://")
         .or_else(|| url_str.strip_prefix("ws://"))
@@ -315,14 +329,97 @@ fn parse_host_port(url_str: &str, default_port: u16) -> (String, u16) {
     let host_and_port = without_scheme.split('/').next().unwrap_or(without_scheme);
     if let Some((host, port_str)) = host_and_port.split_once(':') {
         let port = port_str.parse::<u16>().unwrap_or(default_port);
-        (host.to_string(), port)
+        HaConnectionInfo { is_tls, host: host.to_string(), port }
     } else {
-        (host_and_port.to_string(), default_port)
+        HaConnectionInfo { is_tls, host: host_and_port.to_string(), port: default_port }
     }
 }
 
+/// Type abstrait de flux WebSocket (en clair ou chiffré TLS)
+pub enum WsStream {
+    Plain(TcpStream),
+    #[cfg(feature = "native-tls")]
+    Tls(native_tls::TlsStream<TcpStream>),
+}
+
+impl Read for WsStream {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        match self {
+            WsStream::Plain(s) => s.read(buf),
+            #[cfg(feature = "native-tls")]
+            WsStream::Tls(s) => s.read(buf),
+        }
+    }
+}
+
+impl Write for WsStream {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        match self {
+            WsStream::Plain(s) => s.write(buf),
+            #[cfg(feature = "native-tls")]
+            WsStream::Tls(s) => s.write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        match self {
+            WsStream::Plain(s) => s.flush(),
+            #[cfg(feature = "native-tls")]
+            WsStream::Tls(s) => s.flush(),
+        }
+    }
+}
+
+impl WsStream {
+    pub fn set_read_timeout(&self, dur: Option<Duration>) -> std::io::Result<()> {
+        match self {
+            WsStream::Plain(s) => s.set_read_timeout(dur),
+            #[cfg(feature = "native-tls")]
+            WsStream::Tls(s) => s.get_ref().set_read_timeout(dur),
+        }
+    }
+
+    pub fn set_write_timeout(&self, dur: Option<Duration>) -> std::io::Result<()> {
+        match self {
+            WsStream::Plain(s) => s.set_write_timeout(dur),
+            #[cfg(feature = "native-tls")]
+            WsStream::Tls(s) => s.get_ref().set_write_timeout(dur),
+        }
+    }
+}
+
+/// Établit la connexion TCP/TLS et finalise le handshake WebSocket
+fn connect_ws_stream(info: &HaConnectionInfo) -> Result<WsStream, String> {
+    let tcp = TcpStream::connect((info.host.as_str(), info.port))
+        .map_err(|e| format!("Connexion impossible vers {}:{} : {e}", info.host, info.port))?;
+    tcp.set_read_timeout(Some(Duration::from_millis(3500))).map_err(|e| e.to_string())?;
+    tcp.set_write_timeout(Some(Duration::from_millis(3500))).map_err(|e| e.to_string())?;
+
+    if info.is_tls {
+        #[cfg(feature = "native-tls")]
+        {
+            let connector = native_tls::TlsConnector::builder()
+                .danger_accept_invalid_certs(false)
+                .build()
+                .map_err(|e| format!("Erreur initialisation TLS: {e}"))?;
+            let tls_stream = connector.connect(&info.host, tcp)
+                .map_err(|e| format!("Échec négociation TLS vers {}: {e}", info.host))?;
+            return Ok(WsStream::Tls(tls_stream));
+        }
+        #[cfg(not(feature = "native-tls"))]
+        {
+            return Err(format!(
+                "L'URL spécifie un chiffrement TLS (wss://{}) mais la fonctionnalité native-tls n'est pas activée.",
+                info.host
+            ));
+        }
+    }
+
+    Ok(WsStream::Plain(tcp))
+}
+
 /// Envoie une trame WebSocket masquée côté client (RFC 6455)
-fn send_ws_masked_text_frame(stream: &mut TcpStream, text: &str) -> std::io::Result<()> {
+fn send_ws_masked_text_frame<W: Write>(stream: &mut W, text: &str) -> std::io::Result<()> {
     let payload = text.as_bytes();
     let len = payload.len();
     let mut header = Vec::with_capacity(10);
@@ -357,7 +454,7 @@ fn send_ws_masked_text_frame(stream: &mut TcpStream, text: &str) -> std::io::Res
 }
 
 /// Lit une trame texte WebSocket depuis le serveur Home Assistant
-fn read_ws_frame(stream: &mut TcpStream) -> std::io::Result<String> {
+fn read_ws_frame<R: Read>(stream: &mut R) -> std::io::Result<String> {
     let mut hdr = [0u8; 2];
     stream.read_exact(&mut hdr)?;
 
@@ -408,23 +505,21 @@ pub fn call_home_assistant_websocket(
     }
 
     let base_url = get_home_assistant_url();
-    let (host, port) = parse_host_port(&base_url, 8123);
+    let conn_info = parse_ha_connection_info(&base_url);
 
-    let mut stream = TcpStream::connect((host.as_str(), port))
-        .map_err(|e| format!("Connexion TCP impossible vers {host}:{port} : {e}"))?;
-    stream.set_read_timeout(Some(Duration::from_millis(2500)))
-        .map_err(|e| e.to_string())?;
-    stream.set_write_timeout(Some(Duration::from_millis(2500)))
-        .map_err(|e| e.to_string())?;
+    let mut stream = connect_ws_stream(&conn_info)?;
+    stream.set_read_timeout(Some(Duration::from_millis(2500))).map_err(|e| e.to_string())?;
+    stream.set_write_timeout(Some(Duration::from_millis(2500))).map_err(|e| e.to_string())?;
 
     // 1. Handshake HTTP Upgrade vers WebSocket
     let handshake_req = format!(
         "GET /api/websocket HTTP/1.1\r\n\
-         Host: {host}:{port}\r\n\
+         Host: {}:{}\r\n\
          Upgrade: websocket\r\n\
          Connection: Upgrade\r\n\
          Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n\
-         Sec-WebSocket-Version: 13\r\n\r\n"
+         Sec-WebSocket-Version: 13\r\n\r\n",
+        conn_info.host, conn_info.port
     );
     stream.write_all(handshake_req.as_bytes()).map_err(|e| e.to_string())?;
     stream.flush().map_err(|e| e.to_string())?;
@@ -501,6 +596,163 @@ pub fn call_home_assistant_websocket(
     }
 }
 
+static HA_EVENT_LISTENER_ACTIVE: AtomicBool = AtomicBool::new(false);
+
+/// Démarre en tâche de fond l'écoute temps réel des événements et alertes Home Assistant (chutes, capteurs, alarmes)
+pub fn start_home_assistant_event_listener(event_tx: Sender<AgentEvent>) {
+    if HA_EVENT_LISTENER_ACTIVE.swap(true, Ordering::SeqCst) {
+        return;
+    }
+
+    std::thread::Builder::new()
+        .name("ha_event_listener".to_string())
+        .spawn(move || {
+            let mut backoff_secs = 2;
+            loop {
+                let token = get_home_assistant_token();
+                let base_url = get_home_assistant_url();
+                if token.is_empty() || base_url.is_empty() {
+                    std::thread::sleep(Duration::from_secs(5));
+                    continue;
+                }
+
+                let conn_info = parse_ha_connection_info(&base_url);
+                match run_event_listener_loop(&conn_info, &token, &event_tx) {
+                    Ok(()) => {
+                        backoff_secs = 2;
+                    }
+                    Err(err) => {
+                        eprintln!("[HA Listener] Déconnexion / Erreur : {err}. Nouvelle tentative dans {backoff_secs}s...");
+                        std::thread::sleep(Duration::from_secs(backoff_secs));
+                        backoff_secs = (backoff_secs * 2).min(30);
+                    }
+                }
+            }
+        })
+        .ok();
+}
+
+/// Boucle principale de réception et de traitement des événements Home Assistant
+fn run_event_listener_loop(
+    conn_info: &HaConnectionInfo,
+    token: &str,
+    event_tx: &Sender<AgentEvent>,
+) -> Result<(), String> {
+    let mut stream = connect_ws_stream(conn_info)?;
+    // Timeout de lecture de 45 secondes pour tolérer les pings périodiques du serveur HA
+    stream.set_read_timeout(Some(Duration::from_secs(45))).map_err(|e| e.to_string())?;
+
+    // 1. Handshake
+    let handshake_req = format!(
+        "GET /api/websocket HTTP/1.1\r\n\
+         Host: {}:{}\r\n\
+         Upgrade: websocket\r\n\
+         Connection: Upgrade\r\n\
+         Sec-WebSocket-Key: bGlicmV0aWRlZXZlbnRz\r\n\
+         Sec-WebSocket-Version: 13\r\n\r\n",
+        conn_info.host, conn_info.port
+    );
+    stream.write_all(handshake_req.as_bytes()).map_err(|e| e.to_string())?;
+    stream.flush().map_err(|e| e.to_string())?;
+
+    let mut response_buf = [0u8; 1024];
+    let bytes_read = stream.read(&mut response_buf).map_err(|e| e.to_string())?;
+    let resp_str = String::from_utf8_lossy(&response_buf[..bytes_read]);
+    if !resp_str.contains("101") {
+        return Err(format!("Handshake rejeté : {}", resp_str.lines().next().unwrap_or("")));
+    }
+
+    // 2. Auth Required
+    let auth_req_msg = read_ws_frame(&mut stream).map_err(|e| e.to_string())?;
+    let v: serde_json::Value = serde_json::from_str(&auth_req_msg).unwrap_or_default();
+    if v.get("type").and_then(|t| t.as_str()) != Some("auth_required") {
+        return Err("Attente auth_required échouée".to_string());
+    }
+
+    // 3. Envoi token
+    let auth_payload = serde_json::json!({ "type": "auth", "access_token": token }).to_string();
+    send_ws_masked_text_frame(&mut stream, &auth_payload).map_err(|e| e.to_string())?;
+
+    // 4. Auth OK
+    let auth_ok_msg = read_ws_frame(&mut stream).map_err(|e| e.to_string())?;
+    let ok_val: serde_json::Value = serde_json::from_str(&auth_ok_msg).unwrap_or_default();
+    if ok_val.get("type").and_then(|t| t.as_str()) != Some("auth_ok") {
+        return Err("Auth refusée".to_string());
+    }
+
+    println!("[HA Listener] Connecté avec succès à {} (TLS: {})", conn_info.host, conn_info.is_tls);
+
+    // 5. Abonnement aux événements de changement d'état (state_changed)
+    let sub_payload = serde_json::json!({
+        "id": 2,
+        "type": "subscribe_events",
+        "event_type": "state_changed"
+    }).to_string();
+    send_ws_masked_text_frame(&mut stream, &sub_payload).map_err(|e| e.to_string())?;
+
+    // 6. Boucle d'écoute
+    loop {
+        let frame = match read_ws_frame(&mut stream) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::TimedOut || e.kind() == std::io::ErrorKind::WouldBlock => {
+                // Envoi d'un ping pour garder la connexion active
+                let ping_msg = serde_json::json!({ "id": 99, "type": "ping" }).to_string();
+                if send_ws_masked_text_frame(&mut stream, &ping_msg).is_err() {
+                    return Err("Échec du ping WebSocket".to_string());
+                }
+                continue;
+            }
+            Err(e) => return Err(format!("Erreur flux: {e}")),
+        };
+
+        if let Ok(json_msg) = serde_json::from_str::<serde_json::Value>(&frame) {
+            if json_msg.get("type").and_then(|t| t.as_str()) == Some("event") {
+                process_ha_incoming_event(&json_msg, event_tx);
+            }
+        }
+    }
+}
+
+/// Analyse les événements entrants et notifie immédiatement Libertide en cas d'alerte critique
+fn process_ha_incoming_event(event_msg: &serde_json::Value, event_tx: &Sender<AgentEvent>) {
+    let event_data = match event_msg.pointer("/event/data") {
+        Some(d) => d,
+        None => return,
+    };
+
+    let entity_id = event_data.get("entity_id").and_then(|e| e.as_str()).unwrap_or("");
+    let new_state = event_data.pointer("/new_state/state").and_then(|s| s.as_str()).unwrap_or("");
+    let friendly_name = event_data.pointer("/new_state/attributes/friendly_name")
+        .and_then(|f| f.as_str())
+        .unwrap_or(entity_id);
+
+    let ent_low = entity_id.to_lowercase();
+    let state_low = new_state.to_lowercase();
+
+    // Détection des alertes de sécurité & santé : Chutes, Détecteur de fumée/CO, Appel soignant, Sonnette
+    let is_alert_state = state_low == "on" || state_low == "problem" || state_low == "alarm" || state_low == "detected" || state_low == "true";
+
+    if is_alert_state {
+        let alert_text = if ent_low.contains("fall") || ent_low.contains("chute") {
+            Some(format!("🚨 ALERTE MÉDICALE : Chute détectée ({friendly_name}) !"))
+        } else if ent_low.contains("smoke") || ent_low.contains("fumee") || ent_low.contains("fumée") || ent_low.contains("fire") || ent_low.contains("incendie") {
+            Some(format!("🔥 ALERTE INCENDIE : Détection de fumée sur {friendly_name} !"))
+        } else if ent_low.contains("co_") || ent_low.contains("carbon_monoxide") || ent_low.contains("monoxyde") {
+            Some(format!("⚠️ DANGER : Alerte monoxyde de carbone sur {friendly_name} !"))
+        } else if ent_low.contains("doorbell") || ent_low.contains("sonnette") {
+            Some(format!("🔔 On sonne à la porte ({friendly_name})."))
+        } else if ent_low.contains("call") || ent_low.contains("appel") || ent_low.contains("sos") || ent_low.contains("urgence") {
+            Some(format!("🆘 Appel d'urgence soignant activé ({friendly_name}) !"))
+        } else {
+            None
+        };
+
+        if let Some(msg) = alert_text {
+            eprintln!("[HA Alerte Sécurité] {msg}");
+            let _ = event_tx.send(AgentEvent::SilentNarration(msg));
+        }
+    }
+}
 /// Exécute un appel de service via l'API REST locale (`POST /api/services/{domain}/{service}`)
 pub fn call_home_assistant_rest(
     domain: &str,
