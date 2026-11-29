@@ -21,7 +21,7 @@ use crate::window_util::clear_screen_numbered_badges;
 #[cfg(windows)]
 use windows::core::w;
 #[cfg(windows)]
-use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, WPARAM};
 #[cfg(windows)]
 use windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY;
 #[cfg(windows)]
@@ -483,7 +483,7 @@ fn parse_and_dispatch_companion_action(raw_action: &str) -> bool {
             inject_switch_event(SwitchKeyEvent::Select);
             true
         }
-        "next" | "suivant" | "right" | "down" | "tab" => {
+        "step" | "avancer" | "next" | "suivant" | "right" | "down" | "tab" => {
             inject_switch_event(SwitchKeyEvent::Next);
             true
         }
@@ -555,12 +555,19 @@ const COMPANION_HTML_PAGE: &str = r#"<!DOCTYPE html>
   .status { font-size: 13px; font-weight: bold; color: #00E676; display: flex; align-items: center; gap: 6px; }
   .status-dot { width: 10px; height: 10px; border-radius: 50%; background: #00E676; }
   .status-dot.disconnected { background: #FF3D00; }
-  .switch-main-btn {
-    flex: 1; background: #FFD600; color: #000000; border: none; border-radius: 20px;
-    font-size: 32px; font-weight: 900; text-transform: uppercase; letter-spacing: 1px;
+  .two-switch-container { display: flex; flex-direction: column; gap: 8px; flex: 1; margin-bottom: 10px; }
+  .switch-step-btn {
+    flex: 1; background: #00E5FF; color: #000000; border: none; border-radius: 16px;
+    font-size: 26px; font-weight: 900; text-transform: uppercase; letter-spacing: 1px;
     display: flex; flex-direction: column; align-items: center; justify-content: center;
-    box-shadow: 0 10px 25px rgba(255, 214, 0, 0.4); margin-bottom: 10px; cursor: pointer;
-    transition: transform 0.06s ease, background 0.06s ease;
+    box-shadow: 0 8px 20px rgba(0, 229, 255, 0.35); cursor: pointer;
+  }
+  .switch-step-btn:active { transform: scale(0.97); background: #00B0FF; }
+  .switch-main-btn {
+    flex: 1; background: #FFD600; color: #000000; border: none; border-radius: 16px;
+    font-size: 28px; font-weight: 900; text-transform: uppercase; letter-spacing: 1px;
+    display: flex; flex-direction: column; align-items: center; justify-content: center;
+    box-shadow: 0 8px 20px rgba(255, 214, 0, 0.4); cursor: pointer;
   }
   .switch-main-btn:active { transform: scale(0.97); background: #FFAB00; }
   .switch-main-btn .sub { font-size: 14px; font-weight: 600; opacity: 0.8; margin-top: 4px; }
@@ -590,10 +597,16 @@ const COMPANION_HTML_PAGE: &str = r#"<!DOCTYPE html>
     <div class="status" id="status"><span class="status-dot" id="dot"></span><span id="st-txt">Connecté</span></div>
   </div>
 
-  <button class="switch-main-btn" id="btn-select">
-    <span>CONTACTEUR</span>
-    <span class="sub">Toucher / Clic Principal (Sélection)</span>
-  </button>
+  <div class="two-switch-container">
+    <button class="switch-step-btn" id="btn-step">
+      <span>1. AVANCER (STEP)</span>
+      <span class="sub">Contacteur 1 : Déplacer le focus à son rythme</span>
+    </button>
+    <button class="switch-main-btn" id="btn-select">
+      <span>2. VALIDER (SELECT)</span>
+      <span class="sub">Contacteur 2 : Déclencher l'action</span>
+    </button>
+  </div>
 
   <div class="nav-grid">
     <button class="nav-btn" id="btn-prev">⬅ PRÉC</button>
@@ -669,6 +682,7 @@ const COMPANION_HTML_PAGE: &str = r#"<!DOCTYPE html>
   initWs();
 
   document.getElementById('btn-select').addEventListener('pointerdown', (e) => { e.preventDefault(); sendCmd('select'); });
+  document.getElementById('btn-step').addEventListener('pointerdown', (e) => { e.preventDefault(); sendCmd('step'); });
   document.getElementById('btn-next').addEventListener('pointerdown', (e) => { e.preventDefault(); sendCmd('next'); });
   document.getElementById('btn-prev').addEventListener('pointerdown', (e) => { e.preventDefault(); sendCmd('prev'); });
   document.getElementById('btn-back').addEventListener('pointerdown', (e) => { e.preventDefault(); sendCmd('back'); });

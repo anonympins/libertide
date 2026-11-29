@@ -1,12 +1,10 @@
 use std::borrow::Cow;
-use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{channel, Receiver as StdReceiver, Sender as StdSender};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use eframe::egui;
-use llama_cpp_2::model::LlamaModel;
 use rust_i18n::t;
 use crate::clipboard::*;
 use crate::floating_window::FloatingCardOutput;
@@ -210,6 +208,7 @@ pub struct AacBoardState {
     pub expanded_sentence: Option<String>,
     pub is_expanding: bool,
     pub scanning_enabled: bool,
+    pub two_switch_mode: bool,
     pub scan_cat_index: usize,
     pub scan_item_index: usize,
     pub scan_in_items: bool,
@@ -229,12 +228,19 @@ impl Default for AacBoardState {
                 .or_else(|| read_env_var_from_file(".env", "DISABILITY_PRESETS"))
                 .map_or(false, |s| s.contains("switch") || s.contains("motorswitch"));
 
+        let is_two_switch = std::env::var("TWO_SWITCH_MODE")
+            .ok()
+            .or_else(|| read_env_var_from_file(".env", "TWO_SWITCH_MODE"))
+            .map(|s| s.trim().eq_ignore_ascii_case("true") || s.trim() == "1")
+            .unwrap_or(false);
+
         Self {
             selected_symbols: Vec::new(),
             active_category: None,
             expanded_sentence: None,
             is_expanding: false,
             scanning_enabled: is_switch_active,
+            two_switch_mode: is_two_switch,
             scan_cat_index: 0,
             scan_item_index: 0,
             scan_in_items: false,
@@ -258,6 +264,21 @@ pub fn set_aac_scanning_enabled(enabled: bool) {
     } else {
         let mut def = AacBoardState::default();
         def.scanning_enabled = enabled;
+        *guard = Some(def);
+    }
+}
+
+pub fn set_aac_two_switch_mode(enabled: bool) {
+    let mut guard = AAC_BOARD_STATE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(ref mut state) = *guard {
+        state.two_switch_mode = enabled;
+        if enabled {
+            state.scanning_enabled = true;
+        }
+    } else {
+        let mut def = AacBoardState::default();
+        def.two_switch_mode = enabled;
+        def.scanning_enabled = true;
         *guard = Some(def);
     }
 }
@@ -403,7 +424,7 @@ pub fn render_aac_board_view(
     }
 
     // Balayage automatique (Auto-Scan) pour contacteur unique
-    if state.scanning_enabled && now.duration_since(state.last_scan_tick) >= state.scan_interval {
+    if state.scanning_enabled && !state.two_switch_mode && now.duration_since(state.last_scan_tick) >= state.scan_interval {
         state.last_scan_tick = now;
         if !state.scan_in_items {
             state.scan_cat_index = (state.scan_cat_index + 1) % categories.len();
@@ -415,8 +436,27 @@ pub fn render_aac_board_view(
         ui.ctx().request_repaint();
     }
 
-    // Entrée contacteur (Espace ou Entrée)
-    let switch_hit = ui.input(|i| i.key_pressed(egui::Key::Space) || i.key_pressed(egui::Key::Enter));
+    // Avancement manuel au 1er contacteur (Tab ou Espace en mode 2 contacteurs)
+    let step_hit = ui.input_mut(|i| {
+        i.consume_key(egui::Modifiers::NONE, egui::Key::Tab)
+            || (state.two_switch_mode && i.consume_key(egui::Modifiers::NONE, egui::Key::Space))
+    });
+    if step_hit {
+        state.last_scan_tick = now;
+        if !state.scan_in_items {
+            state.scan_cat_index = (state.scan_cat_index + 1) % categories.len();
+        } else {
+            let count = items_in_cat.len() + 3;
+            state.scan_item_index = (state.scan_item_index + 1) % count;
+        }
+        play_earcon(Earcon::Navigation);
+        ui.ctx().request_repaint();
+    }
+
+    // Validation au contacteur (Espace ou Entrée en 1 contacteur, Entrée en 2 contacteurs)
+    let switch_hit = ui.input(|i| {
+        i.key_pressed(egui::Key::Enter) || (!state.two_switch_mode && i.key_pressed(egui::Key::Space))
+    });
     if switch_hit {
         state.last_scan_tick = now;
         if !state.scan_in_items {
@@ -952,6 +992,7 @@ pub enum ScanningStage {
 pub struct VirtualKeyboardState {
     pub text_buffer: String,
     pub scanning_enabled: bool,
+    pub two_switch_mode: bool,
     pub scan_stage: ScanningStage,
     pub current_row: usize,
     pub current_col: usize,
@@ -962,9 +1003,16 @@ pub struct VirtualKeyboardState {
 
 impl Default for VirtualKeyboardState {
     fn default() -> Self {
+        let is_two_switch = std::env::var("TWO_SWITCH_MODE")
+            .ok()
+            .or_else(|| read_env_var_from_file(".env", "TWO_SWITCH_MODE"))
+            .map(|s| s.trim().eq_ignore_ascii_case("true") || s.trim() == "1")
+            .unwrap_or(false);
+
         Self {
             text_buffer: String::new(),
             scanning_enabled: true,
+            two_switch_mode: is_two_switch,
             scan_stage: ScanningStage::Row,
             current_row: 0,
             current_col: 0,
@@ -986,6 +1034,23 @@ pub fn reset_keyboard_scan() {
         state.last_scan_tick = Instant::now();
     } else {
         *guard = Some(VirtualKeyboardState::default());
+    }
+}
+
+pub fn set_keyboard_two_switch_mode(enabled: bool) {
+    let mut guard = KEYBOARD_STATE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(ref mut state) = *guard {
+        state.two_switch_mode = enabled;
+        if enabled {
+            state.scanning_enabled = true;
+        }
+    } else {
+        let mut def = VirtualKeyboardState::default();
+        def.two_switch_mode = enabled;
+        if enabled {
+            def.scanning_enabled = true;
+        }
+        *guard = Some(def);
     }
 }
 
@@ -1373,7 +1438,7 @@ pub fn render_keyboard_view(
     let total_rows = 1 + letter_rows.len() + 1; // 1 (predictions) + 4 (lettres) + 1 (actions)
 
     // Avancement automatique du balayage (Auto-Scanning)
-    if state.scanning_enabled && now.duration_since(state.last_scan_tick) >= state.scan_interval {
+    if state.scanning_enabled && !state.two_switch_mode && now.duration_since(state.last_scan_tick) >= state.scan_interval {
         state.last_scan_tick = now;
         match state.scan_stage {
             ScanningStage::Row => {
@@ -1412,7 +1477,8 @@ pub fn render_keyboard_view(
         }
     };
 
-    if key_tab || key_right {
+    let step_switch = key_tab || key_right || (state.two_switch_mode && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space)));
+    if step_switch {
         state.last_scan_tick = now;
         match state.scan_stage {
             ScanningStage::Row => {
@@ -1472,9 +1538,9 @@ pub fn render_keyboard_view(
         ui.ctx().request_repaint();
     }
 
-    // Entrée contacteur physique (Espace ou Entrée)
+    // Entrée contacteur physique (Espace ou Entrée en 1-switch, uniquement Entrée en 2-switch)
     let switch_pressed = ui.input(|i| {
-        i.key_pressed(egui::Key::Space) || i.key_pressed(egui::Key::Enter)
+        i.key_pressed(egui::Key::Enter) || (!state.two_switch_mode && i.key_pressed(egui::Key::Space))
     });
 
     let mut trigger_selected_key = false;

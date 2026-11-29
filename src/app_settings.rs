@@ -1761,296 +1761,6 @@ impl OverlayApp {
                                     });
 
                                 ui.add_space(8.0);
-                                ui.separator();
-                                ui.add_space(6.0);
-
-                                // 4. Contrôle par le regard (Eye-Tracking webcam sans matériel)
-                                ui.label(
-                                    egui::RichText::new(t!("eyetracking.title"))
-                                        .size(12.0)
-                                        .color(theme.accent)
-                                        .strong(),
-                                );
-                                ui.add_space(4.0);
-
-                                egui::Frame::new()
-                                    .fill(theme.control_bg)
-                                    .stroke(egui::Stroke::new(1.0, theme.border_subtle))
-                                    .corner_radius(egui::CornerRadius::same(8))
-                                    .inner_margin(egui::Margin::symmetric(10, 8))
-                                    .show(ui, |ui| {
-                                                // Sélecteur de source de tracking (Webcam vs Hardware)
-                                                let cur_source = crate::eyetracking::get_eye_tracker_source();
-                                                ui.horizontal(|ui| {
-                                                    ui.label(egui::RichText::new(t!("eyetracking.source_header")).size(11.0).color(egui::Color32::WHITE).strong());
-                                                });
-                                                ui.add_space(2.0);
-                                                ui.horizontal_wrapped(|ui| {
-                                                    let is_webcam = cur_source == crate::eyetracking::EyeTrackerSource::WebcamNeural;
-                                                    let btn_wc = ui.selectable_label(is_webcam, t!("eyetracking.source_webcam"));
-                                                    let wc_id = ui.make_persistent_id("dwell_eye_source_webcam");
-                                                    if (btn_wc.clicked() || apply_dwell_to_response(ui, &mut self.dwell_state, wc_id, &btn_wc)) && !is_webcam {
-                                                        crate::eyetracking::set_eye_tracker_source(crate::eyetracking::EyeTrackerSource::WebcamNeural);
-                                                        play_earcon(Earcon::Success);
-                                                    }
-                                                    let is_opengaze = cur_source == crate::eyetracking::EyeTrackerSource::OpenGazeTcp;
-                                                    let btn_og = ui.selectable_label(is_opengaze, t!("eyetracking.source_opengaze"));
-                                                    let og_id = ui.make_persistent_id("dwell_eye_source_opengaze");
-                                                    if (btn_og.clicked() || apply_dwell_to_response(ui, &mut self.dwell_state, og_id, &btn_og)) && !is_opengaze {
-                                                        crate::eyetracking::set_eye_tracker_source(crate::eyetracking::EyeTrackerSource::OpenGazeTcp);
-                                                        play_earcon(Earcon::Success);
-                                                    }
-                                                    let is_opentrack = cur_source == crate::eyetracking::EyeTrackerSource::OpenTrackUdp;
-                                                    let btn_ot = ui.selectable_label(is_opentrack, t!("eyetracking.source_opentrack"));
-                                                    let ot_id = ui.make_persistent_id("dwell_eye_source_opentrack");
-                                                    if (btn_ot.clicked() || apply_dwell_to_response(ui, &mut self.dwell_state, ot_id, &btn_ot)) && !is_opentrack {
-                                                        crate::eyetracking::set_eye_tracker_source(crate::eyetracking::EyeTrackerSource::OpenTrackUdp);
-                                                        play_earcon(Earcon::Success);
-                                                    }
-                                                });
-                                                ui.add_space(4.0);
-                                                ui.separator();
-                                                ui.add_space(4.0);
-
-                                        let mut eye_on = crate::eyetracking::is_eye_tracking_enabled();
-                                        if ui.checkbox(&mut eye_on, t!("eyetracking.enable_checkbox")).changed() {
-                                            crate::eyetracking::set_eye_tracking_enabled(eye_on);
-                                            play_earcon(Earcon::Success);
-                                        }
-                                        ui.add_space(3.0);
-
-                                        let mut auto_calib_on = crate::eyetracking::is_auto_calibration_enabled();
-                                        let auto_calib_label = t!("eyetracking.auto_calib_checkbox").to_string();
-                                        let auto_calib_tooltip = t!("eyetracking.auto_calib_tooltip").to_string();
-                                        if ui.checkbox(&mut auto_calib_on, auto_calib_label).on_hover_text(auto_calib_tooltip).changed() {
-                                            crate::eyetracking::set_auto_calibration_enabled(auto_calib_on);
-                                            play_earcon(Earcon::Success);
-                                        }
-                                        ui.add_space(3.0);
-
-                                        // Réglage fin du Pitch caméra / hauteur du regard
-                                        let current_pitch = crate::eyetracking::get_camera_pitch_offset();
-                                        let mut pitch_val = current_pitch;
-                                        ui.horizontal(|ui| {
-                                            ui.label(egui::RichText::new(t!("eyetracking.pitch_label")).size(11.0).color(theme.text_secondary));
-                                            let btn_minus = ui.small_button("➖").on_hover_text(t!("eyetracking.pitch_minus_tooltip"));
-                                            let minus_id = ui.make_persistent_id("dwell_pitch_minus");
-                                            if btn_minus.clicked() || apply_dwell_to_response(ui, &mut self.dwell_state, minus_id, &btn_minus) {
-                                                crate::eyetracking::set_camera_pitch_offset(current_pitch - 1.0);
-                                            }
-                                            let slider = egui::Slider::new(&mut pitch_val, -60.0..=30.0)
-                                                .step_by(0.5)
-                                                .suffix("°")
-                                                .show_value(true);
-                                            if ui.add(slider).on_hover_text(t!("eyetracking.pitch_slider_tooltip")).changed() {
-                                                crate::eyetracking::set_camera_pitch_offset(pitch_val);
-                                            }
-                                            let btn_plus = ui.small_button("➕").on_hover_text(t!("eyetracking.pitch_plus_tooltip"));
-                                            let plus_id = ui.make_persistent_id("dwell_pitch_plus");
-                                            if btn_plus.clicked() || apply_dwell_to_response(ui, &mut self.dwell_state, plus_id, &btn_plus) {
-                                                crate::eyetracking::set_camera_pitch_offset(current_pitch + 1.0);
-                                            }
-                                            let btn_tare = ui.small_button(t!("eyetracking.pitch_tare_btn")).on_hover_text(t!("eyetracking.pitch_tare_tooltip"));
-                                            let tare_id = ui.make_persistent_id("dwell_pitch_tare");
-                                            if btn_tare.clicked() || apply_dwell_to_response(ui, &mut self.dwell_state, tare_id, &btn_tare) {
-                                                crate::eyetracking::tare_camera_pitch_to_current_gaze();
-                                            }
-                                        });
-                                        ui.add_space(3.0);
-
-                                        ui.horizontal(|ui| {
-                                            let mut inv_x = crate::eyetracking::is_eye_invert_x();
-                                            if ui.checkbox(&mut inv_x, t!("eyetracking.invert_x")).on_hover_text(t!("eyetracking.invert_x_tooltip")).changed() {
-                                                crate::eyetracking::set_eye_invert_x(inv_x);
-                                            }
-                                            let mut inv_y = crate::eyetracking::is_eye_invert_y();
-                                            if ui.checkbox(&mut inv_y, t!("eyetracking.invert_y")).on_hover_text(t!("eyetracking.invert_y_tooltip")).changed() {
-                                                crate::eyetracking::set_eye_invert_y(inv_y);
-                                            }
-                                        });
-                                        ui.add_space(3.0);
-
-                                        // Sensibilité d'échelle du regard
-                                        let mut sens = crate::eyetracking::get_eye_tracking_sensitivity();
-                                        let prev_sens = sens;
-                                        ui.horizontal(|ui| {
-                                            ui.label(egui::RichText::new(t!("eyetracking.sensitivity_label")).size(11.0).color(theme.text_secondary));
-                                            let slider = egui::Slider::new(&mut sens, 0.20..=2.00)
-                                                .step_by(0.05)
-                                                .custom_formatter(|v, _| format!("{:.2}x", v));
-                                            ui.add(slider).on_hover_text(t!("eyetracking.sensitivity_tooltip"));
-                                            let btn_reset_sens = ui.small_button("0.75").on_hover_text(t!("eyetracking.sensitivity_reset_tooltip"));
-                                            let reset_sens_id = ui.make_persistent_id("dwell_eye_reset_sens");
-                                            if btn_reset_sens.clicked() || apply_dwell_to_response(ui, &mut self.dwell_state, reset_sens_id, &btn_reset_sens) {
-                                                sens = 0.75;
-                                            }
-                                        });
-                                        if (sens - prev_sens).abs() > 0.001 {
-                                            crate::eyetracking::set_eye_tracking_sensitivity(sens);
-                                            self.eye_tracker.sensitivity = sens;
-                                        }
-                                        ui.add_space(3.0);
-
-                                        let mut snapping_on = crate::eyetracking::is_eye_snapping_enabled();
-                                        if ui.checkbox(&mut snapping_on, t!("eyetracking.snapping_checkbox")).changed() {
-                                            crate::eyetracking::set_eye_snapping_enabled(snapping_on);
-                                            self.eye_tracker.snapping_enabled = snapping_on;
-                                            play_earcon(Earcon::Success);
-                                        }
-                                        ui.add_space(3.0);
-
-                                        if snapping_on {
-                                            ui.horizontal(|ui| {
-                                                ui.label(egui::RichText::new(t!("eyetracking.snap_radius_label")).size(11.0).color(theme.text_secondary));
-                                                let slider = egui::Slider::new(&mut self.eye_tracker.snap_radius, 40.0..=220.0)
-                                                    .suffix(" px")
-                                                    .step_by(5.0);
-                                                if ui.add(slider).on_hover_text(t!("eyetracking.snap_radius_tooltip")).changed() {
-                                                    let val_str = format!("{:.0}", self.eye_tracker.snap_radius);
-                                                    let _ = write_env_var_to_file(".env", "EYE_SNAP_RADIUS", &val_str);
-                                                    std::env::set_var("EYE_SNAP_RADIUS", &val_str);
-                                                }
-                                            });
-                                            ui.add_space(3.0);
-                                        }
-                                        ui.add_space(3.0);
-
-                                            let mut debounce_ms = self.eye_tracker.mouse_override_debounce.as_millis() as u64;
-                                            let prev_ms = debounce_ms;
-                                            ui.horizontal(|ui| {
-                                                ui.label(egui::RichText::new(t!("eyetracking.mouse_debounce_label")).size(11.0).color(theme.text_secondary));
-                                                let slider = egui::Slider::new(&mut debounce_ms, 500..=5000)
-                                                    .suffix(" ms")
-                                                    .step_by(250.0);
-                                                ui.add(slider).on_hover_text(t!("eyetracking.mouse_debounce_tooltip"));
-                                            });
-                                            if debounce_ms != prev_ms {
-                                                self.eye_tracker.mouse_override_debounce = Duration::from_millis(debounce_ms);
-                                                let val_str = debounce_ms.to_string();
-                                                let _ = write_env_var_to_file(".env", "EYE_MOUSE_DEBOUNCE_MS", &val_str);
-                                                std::env::set_var("EYE_MOUSE_DEBOUNCE_MS", &val_str);
-                                            }
-                                            ui.add_space(2.0);
-                                            ui.label(egui::RichText::new(t!("eyetracking.escape_tip")).size(10.0).italics().color(theme.text_secondary));
-                                            ui.add_space(3.0);
-
-                                        // Statut de la calibration persistée
-                                        let is_trained = self.eye_tracker.model.is_trained;
-                                        ui.horizontal(|ui| {
-                                            if is_trained {
-                                                let rms = self.eye_tracker.model.rms_error_px;
-                                                let prec = (100.0 - (rms / 250.0 * 100.0)).clamp(10.0, 99.0);
-                                                let calib_str = t!("eyetracking.calibrated_status", precision = format!("{:.0}", prec), rms = format!("{:.1}", rms)).to_string();
-                                                ui.label(egui::RichText::new(calib_str).size(11.0).color(egui::Color32::from_rgb(0, 230, 118)).strong());
-                                                let btn_del_cal = ui.small_button("🗑").on_hover_text(t!("eyetracking.delete_calib_tooltip"));
-                                                let del_cal_id = ui.make_persistent_id("dwell_eye_del_calib");
-                                                if btn_del_cal.clicked() || apply_dwell_to_response(ui, &mut self.dwell_state, del_cal_id, &btn_del_cal) {
-                                                    self.eye_tracker.reset_calibration();
-                                                }
-                                            } else {
-                                                ui.label(egui::RichText::new(t!("eyetracking.uncalibrated_status")).size(11.0).color(theme.text_secondary));
-                                            }
-                                        });
-                                        ui.add_space(4.0);
-
-                                        let cam_active = crate::eyetracking::is_camera_active();
-                                        let cam_name = crate::eyetracking::get_camera_device_name();
-                                        ui.horizontal(|ui| {
-                                            if cam_active {
-                                                let display = if !cam_name.is_empty() { cam_name } else { t!("eyetracking.camera_default_name").to_string() };
-                                                let active_cam_str = t!("eyetracking.camera_active", name = display).to_string();
-                                                ui.label(egui::RichText::new(active_cam_str).size(11.0).color(egui::Color32::from_rgb(0, 230, 118)).strong());
-                                            } else {
-                                                ui.label(egui::RichText::new(t!("eyetracking.camera_idle")).size(11.0).color(theme.text_secondary));
-                                            }
-                                        });
-
-                                        if let Some(measurement) = crate::eyetracking::get_latest_raw_gaze() {
-                                            ui.add_space(2.0);
-                                            let iris_str = t!(
-                                                "eyetracking.iris_detected",
-                                                x = format!("{:+.2}", measurement.eye_x),
-                                                y = format!("{:+.2}", measurement.eye_y),
-                                                yaw = format!("{:+.2}", measurement.head_yaw)
-                                            ).to_string();
-                                            ui.label(
-                                                egui::RichText::new(iris_str)
-                                                .size(10.5)
-                                                .color(theme.accent),
-                                            );
-                                        }
-
-                                        ui.add_space(4.0);
-                                        ui.label(
-                                            egui::RichText::new(t!("eyetracking.tech_description"))
-                                                .size(10.5)
-                                                .color(theme.text_secondary),
-                                        );
-                                        ui.add_space(6.0);
-
-                                        let is_installed = crate::eyetracking::is_eyetracking_model_installed();
-                                        let is_downloading = self.active_download.as_ref().map_or(false, |dl| dl.label.contains("Eye-Tracking") || dl.label.contains("Iris"));
-
-                                        if is_downloading {
-                                            if let Some(ref dl) = self.active_download {
-                                                let prog_str = t!(
-                                                    "eyetracking.model_downloading",
-                                                    percent = format!("{:.1}", dl.percent),
-                                                    downloaded = format!("{:.1}", dl.downloaded_mb),
-                                                    total = format!("{:.1}", dl.total_mb),
-                                                    speed = format!("{:.1}", dl.speed_mb_s)
-                                                ).to_string();
-                                                ui.add(egui::ProgressBar::new(dl.percent / 100.0).text(prog_str).animate(true));
-                                            }
-                                        } else if is_installed {
-                                            ui.horizontal(|ui| {
-                                                ui.label(egui::RichText::new(t!("eyetracking.model_installed")).size(11.0).color(egui::Color32::from_rgb(100, 225, 130)).strong());
-                                                let btn_del_model = ui.small_button("🗑").on_hover_text(t!("eyetracking.model_delete_tooltip"));
-                                                let del_model_id = ui.make_persistent_id("dwell_eye_del_model");
-                                                if btn_del_model.clicked() || apply_dwell_to_response(ui, &mut self.dwell_state, del_model_id, &btn_del_model) {
-                                                    let _ = crate::eyetracking::delete_eyetracking_model();
-                                                    play_earcon(Earcon::Success);
-                                                }
-                                            });
-                                        } else {
-                                            ui.horizontal(|ui| {
-                                                let event_tx_clone = self.event_sender.clone();
-                                                let btn_dl_model = ui.button(egui::RichText::new(t!("eyetracking.download_model_btn")).strong().color(theme.accent)).on_hover_text(t!("eyetracking.download_model_tooltip"));
-                                                let dl_model_id = ui.make_persistent_id("dwell_eye_dl_model");
-                                                if btn_dl_model.clicked() || apply_dwell_to_response(ui, &mut self.dwell_state, dl_model_id, &btn_dl_model) {
-                                                    std::thread::spawn(move || {
-                                                        let _ = crate::eyetracking::ensure_eyetracking_model_downloaded(&event_tx_clone);
-                                                    });
-                                                    play_earcon(Earcon::Navigation);
-                                                }
-                                            });
-                                        }
-
-                                        ui.add_space(6.0);
-                                        ui.horizontal(|ui| {
-                                            let btn_calib9 = ui.button(t!("eyetracking.calibration_9_btn")).on_hover_text(t!("eyetracking.calibration_9_tooltip"));
-                                            let calib9_id = ui.make_persistent_id("dwell_eye_start_calib9");
-                                            if btn_calib9.clicked() || apply_dwell_to_response(ui, &mut self.dwell_state, calib9_id, &btn_calib9) {
-                                                self.eye_tracker.start_calibration();
-                                                crate::eyetracking::ensure_camera_worker_running();
-                                                self.show_api_key_modal = false;
-                                                play_earcon(Earcon::Success);
-                                            }
-
-                                            let (screen_w, screen_h) = {
-                                                let wa = crate::overlay::get_desktop_work_area_scaled(ui.ctx());
-                                                (wa.w, wa.h)
-                                            };
-                                            let btn_calib1 = ui.button(t!("eyetracking.recenter_1_btn")).on_hover_text(t!("eyetracking.recenter_1_tooltip"));
-                                            let calib1_id = ui.make_persistent_id("dwell_eye_recenter_1");
-                                            if btn_calib1.clicked() || apply_dwell_to_response(ui, &mut self.dwell_state, calib1_id, &btn_calib1) {
-                                                self.eye_tracker.recenter_center_gaze(screen_w, screen_h);
-                                                self.show_api_key_modal = false;
-                                            }
-                                        });
-                                    });
-
-                                ui.add_space(8.0);
                                 ui.horizontal(|ui| {
                                     let close_a11y_btn = ui.button(t!("ui.btn_close"));
                                     let close_a11y_id = ui.make_persistent_id("dwell_close_a11y_tab");
@@ -3054,6 +2764,296 @@ impl OverlayApp {
                                                 }
                                             }
                                         }
+                                    });
+
+                                ui.add_space(8.0);
+                                ui.separator();
+                                ui.add_space(6.0);
+
+                                // Contrôle par le regard (Eye-Tracking webcam sans matériel)
+                                ui.label(
+                                    egui::RichText::new(t!("eyetracking.title"))
+                                        .size(12.0)
+                                        .color(theme.accent)
+                                        .strong(),
+                                );
+                                ui.add_space(4.0);
+
+                                egui::Frame::new()
+                                    .fill(theme.control_bg)
+                                    .stroke(egui::Stroke::new(1.0, theme.border_subtle))
+                                    .corner_radius(egui::CornerRadius::same(8))
+                                    .inner_margin(egui::Margin::symmetric(10, 8))
+                                    .show(ui, |ui| {
+                                        // Sélecteur de source de tracking (Webcam vs Hardware)
+                                        let cur_source = crate::eyetracking::get_eye_tracker_source();
+                                        ui.horizontal(|ui| {
+                                            ui.label(egui::RichText::new(t!("eyetracking.source_header")).size(11.0).color(egui::Color32::WHITE).strong());
+                                        });
+                                        ui.add_space(2.0);
+                                        ui.horizontal_wrapped(|ui| {
+                                            let is_webcam = cur_source == crate::eyetracking::EyeTrackerSource::WebcamNeural;
+                                            let btn_wc = ui.selectable_label(is_webcam, t!("eyetracking.source_webcam"));
+                                            let wc_id = ui.make_persistent_id("dwell_eye_source_webcam");
+                                            if (btn_wc.clicked() || apply_dwell_to_response(ui, &mut self.dwell_state, wc_id, &btn_wc)) && !is_webcam {
+                                                crate::eyetracking::set_eye_tracker_source(crate::eyetracking::EyeTrackerSource::WebcamNeural);
+                                                play_earcon(Earcon::Success);
+                                            }
+                                            let is_opengaze = cur_source == crate::eyetracking::EyeTrackerSource::OpenGazeTcp;
+                                            let btn_og = ui.selectable_label(is_opengaze, t!("eyetracking.source_opengaze"));
+                                            let og_id = ui.make_persistent_id("dwell_eye_source_opengaze");
+                                            if (btn_og.clicked() || apply_dwell_to_response(ui, &mut self.dwell_state, og_id, &btn_og)) && !is_opengaze {
+                                                crate::eyetracking::set_eye_tracker_source(crate::eyetracking::EyeTrackerSource::OpenGazeTcp);
+                                                play_earcon(Earcon::Success);
+                                            }
+                                            let is_opentrack = cur_source == crate::eyetracking::EyeTrackerSource::OpenTrackUdp;
+                                            let btn_ot = ui.selectable_label(is_opentrack, t!("eyetracking.source_opentrack"));
+                                            let ot_id = ui.make_persistent_id("dwell_eye_source_opentrack");
+                                            if (btn_ot.clicked() || apply_dwell_to_response(ui, &mut self.dwell_state, ot_id, &btn_ot)) && !is_opentrack {
+                                                crate::eyetracking::set_eye_tracker_source(crate::eyetracking::EyeTrackerSource::OpenTrackUdp);
+                                                play_earcon(Earcon::Success);
+                                            }
+                                        });
+                                        ui.add_space(4.0);
+                                        ui.separator();
+                                        ui.add_space(4.0);
+
+                                        let mut eye_on = crate::eyetracking::is_eye_tracking_enabled();
+                                        if ui.checkbox(&mut eye_on, t!("eyetracking.enable_checkbox")).changed() {
+                                            crate::eyetracking::set_eye_tracking_enabled(eye_on);
+                                            play_earcon(Earcon::Success);
+                                        }
+                                        ui.add_space(3.0);
+
+                                        let mut auto_calib_on = crate::eyetracking::is_auto_calibration_enabled();
+                                        let auto_calib_label = t!("eyetracking.auto_calib_checkbox").to_string();
+                                        let auto_calib_tooltip = t!("eyetracking.auto_calib_tooltip").to_string();
+                                        if ui.checkbox(&mut auto_calib_on, auto_calib_label).on_hover_text(auto_calib_tooltip).changed() {
+                                            crate::eyetracking::set_auto_calibration_enabled(auto_calib_on);
+                                            play_earcon(Earcon::Success);
+                                        }
+                                        ui.add_space(3.0);
+
+                                        // Réglage fin du Pitch caméra / hauteur du regard
+                                        let current_pitch = crate::eyetracking::get_camera_pitch_offset();
+                                        let mut pitch_val = current_pitch;
+                                        ui.horizontal(|ui| {
+                                            ui.label(egui::RichText::new(t!("eyetracking.pitch_label")).size(11.0).color(theme.text_secondary));
+                                            let btn_minus = ui.small_button("➖").on_hover_text(t!("eyetracking.pitch_minus_tooltip"));
+                                            let minus_id = ui.make_persistent_id("dwell_pitch_minus");
+                                            if btn_minus.clicked() || apply_dwell_to_response(ui, &mut self.dwell_state, minus_id, &btn_minus) {
+                                                crate::eyetracking::set_camera_pitch_offset(current_pitch - 1.0);
+                                            }
+                                            let slider = egui::Slider::new(&mut pitch_val, -60.0..=30.0)
+                                                .step_by(0.5)
+                                                .suffix("°")
+                                                .show_value(true);
+                                            if ui.add(slider).on_hover_text(t!("eyetracking.pitch_slider_tooltip")).changed() {
+                                                crate::eyetracking::set_camera_pitch_offset(pitch_val);
+                                            }
+                                            let btn_plus = ui.small_button("➕").on_hover_text(t!("eyetracking.pitch_plus_tooltip"));
+                                            let plus_id = ui.make_persistent_id("dwell_pitch_plus");
+                                            if btn_plus.clicked() || apply_dwell_to_response(ui, &mut self.dwell_state, plus_id, &btn_plus) {
+                                                crate::eyetracking::set_camera_pitch_offset(current_pitch + 1.0);
+                                            }
+                                            let btn_tare = ui.small_button(t!("eyetracking.pitch_tare_btn")).on_hover_text(t!("eyetracking.pitch_tare_tooltip"));
+                                            let tare_id = ui.make_persistent_id("dwell_pitch_tare");
+                                            if btn_tare.clicked() || apply_dwell_to_response(ui, &mut self.dwell_state, tare_id, &btn_tare) {
+                                                crate::eyetracking::tare_camera_pitch_to_current_gaze();
+                                            }
+                                        });
+                                        ui.add_space(3.0);
+
+                                        ui.horizontal(|ui| {
+                                            let mut inv_x = crate::eyetracking::is_eye_invert_x();
+                                            if ui.checkbox(&mut inv_x, t!("eyetracking.invert_x")).on_hover_text(t!("eyetracking.invert_x_tooltip")).changed() {
+                                                crate::eyetracking::set_eye_invert_x(inv_x);
+                                            }
+                                            let mut inv_y = crate::eyetracking::is_eye_invert_y();
+                                            if ui.checkbox(&mut inv_y, t!("eyetracking.invert_y")).on_hover_text(t!("eyetracking.invert_y_tooltip")).changed() {
+                                                crate::eyetracking::set_eye_invert_y(inv_y);
+                                            }
+                                        });
+                                        ui.add_space(3.0);
+
+                                        // Sensibilité d'échelle du regard
+                                        let mut sens = crate::eyetracking::get_eye_tracking_sensitivity();
+                                        let prev_sens = sens;
+                                        ui.horizontal(|ui| {
+                                            ui.label(egui::RichText::new(t!("eyetracking.sensitivity_label")).size(11.0).color(theme.text_secondary));
+                                            let slider = egui::Slider::new(&mut sens, 0.20..=2.00)
+                                                .step_by(0.05)
+                                                .custom_formatter(|v, _| format!("{:.2}x", v));
+                                            ui.add(slider).on_hover_text(t!("eyetracking.sensitivity_tooltip"));
+                                            let btn_reset_sens = ui.small_button("0.75").on_hover_text(t!("eyetracking.sensitivity_reset_tooltip"));
+                                            let reset_sens_id = ui.make_persistent_id("dwell_eye_reset_sens");
+                                            if btn_reset_sens.clicked() || apply_dwell_to_response(ui, &mut self.dwell_state, reset_sens_id, &btn_reset_sens) {
+                                                sens = 0.75;
+                                            }
+                                        });
+                                        if (sens - prev_sens).abs() > 0.001 {
+                                            crate::eyetracking::set_eye_tracking_sensitivity(sens);
+                                            self.eye_tracker.sensitivity = sens;
+                                        }
+                                        ui.add_space(3.0);
+
+                                        let mut snapping_on = crate::eyetracking::is_eye_snapping_enabled();
+                                        if ui.checkbox(&mut snapping_on, t!("eyetracking.snapping_checkbox")).changed() {
+                                            crate::eyetracking::set_eye_snapping_enabled(snapping_on);
+                                            self.eye_tracker.snapping_enabled = snapping_on;
+                                            play_earcon(Earcon::Success);
+                                        }
+                                        ui.add_space(3.0);
+
+                                        if snapping_on {
+                                            ui.horizontal(|ui| {
+                                                ui.label(egui::RichText::new(t!("eyetracking.snap_radius_label")).size(11.0).color(theme.text_secondary));
+                                                let slider = egui::Slider::new(&mut self.eye_tracker.snap_radius, 40.0..=220.0)
+                                                    .suffix(" px")
+                                                    .step_by(5.0);
+                                                if ui.add(slider).on_hover_text(t!("eyetracking.snap_radius_tooltip")).changed() {
+                                                    let val_str = format!("{:.0}", self.eye_tracker.snap_radius);
+                                                    let _ = write_env_var_to_file(".env", "EYE_SNAP_RADIUS", &val_str);
+                                                    std::env::set_var("EYE_SNAP_RADIUS", &val_str);
+                                                }
+                                            });
+                                            ui.add_space(3.0);
+                                        }
+                                        ui.add_space(3.0);
+
+                                        let mut debounce_ms = self.eye_tracker.mouse_override_debounce.as_millis() as u64;
+                                        let prev_ms = debounce_ms;
+                                        ui.horizontal(|ui| {
+                                            ui.label(egui::RichText::new(t!("eyetracking.mouse_debounce_label")).size(11.0).color(theme.text_secondary));
+                                            let slider = egui::Slider::new(&mut debounce_ms, 500..=5000)
+                                                .suffix(" ms")
+                                                .step_by(250.0);
+                                            ui.add(slider).on_hover_text(t!("eyetracking.mouse_debounce_tooltip"));
+                                        });
+                                        if debounce_ms != prev_ms {
+                                            self.eye_tracker.mouse_override_debounce = Duration::from_millis(debounce_ms);
+                                            let val_str = debounce_ms.to_string();
+                                            let _ = write_env_var_to_file(".env", "EYE_MOUSE_DEBOUNCE_MS", &val_str);
+                                            std::env::set_var("EYE_MOUSE_DEBOUNCE_MS", &val_str);
+                                        }
+                                        ui.add_space(2.0);
+                                        ui.label(egui::RichText::new(t!("eyetracking.escape_tip")).size(10.0).italics().color(theme.text_secondary));
+                                        ui.add_space(3.0);
+
+                                        // Statut de la calibration persistée
+                                        let is_trained = self.eye_tracker.model.is_trained;
+                                        ui.horizontal(|ui| {
+                                            if is_trained {
+                                                let rms = self.eye_tracker.model.rms_error_px;
+                                                let prec = (100.0 - (rms / 250.0 * 100.0)).clamp(10.0, 99.0);
+                                                let calib_str = t!("eyetracking.calibrated_status", precision = format!("{:.0}", prec), rms = format!("{:.1}", rms)).to_string();
+                                                ui.label(egui::RichText::new(calib_str).size(11.0).color(egui::Color32::from_rgb(0, 230, 118)).strong());
+                                                let btn_del_cal = ui.small_button("🗑").on_hover_text(t!("eyetracking.delete_calib_tooltip"));
+                                                let del_cal_id = ui.make_persistent_id("dwell_eye_del_calib");
+                                                if btn_del_cal.clicked() || apply_dwell_to_response(ui, &mut self.dwell_state, del_cal_id, &btn_del_cal) {
+                                                    self.eye_tracker.reset_calibration();
+                                                }
+                                            } else {
+                                                ui.label(egui::RichText::new(t!("eyetracking.uncalibrated_status")).size(11.0).color(theme.text_secondary));
+                                            }
+                                        });
+                                        ui.add_space(4.0);
+
+                                        let cam_active = crate::eyetracking::is_camera_active();
+                                        let cam_name = crate::eyetracking::get_camera_device_name();
+                                        ui.horizontal(|ui| {
+                                            if cam_active {
+                                                let display = if !cam_name.is_empty() { cam_name } else { t!("eyetracking.camera_default_name").to_string() };
+                                                let active_cam_str = t!("eyetracking.camera_active", name = display).to_string();
+                                                ui.label(egui::RichText::new(active_cam_str).size(11.0).color(egui::Color32::from_rgb(0, 230, 118)).strong());
+                                            } else {
+                                                ui.label(egui::RichText::new(t!("eyetracking.camera_idle")).size(11.0).color(theme.text_secondary));
+                                            }
+                                        });
+
+                                        if let Some(measurement) = crate::eyetracking::get_latest_raw_gaze() {
+                                            ui.add_space(2.0);
+                                            let iris_str = t!(
+                                                "eyetracking.iris_detected",
+                                                x = format!("{:+.2}", measurement.eye_x),
+                                                y = format!("{:+.2}", measurement.eye_y),
+                                                yaw = format!("{:+.2}", measurement.head_yaw)
+                                            ).to_string();
+                                            ui.label(
+                                                egui::RichText::new(iris_str)
+                                                .size(10.5)
+                                                .color(theme.accent),
+                                            );
+                                        }
+
+                                        ui.add_space(4.0);
+                                        ui.label(
+                                            egui::RichText::new(t!("eyetracking.tech_description"))
+                                                .size(10.5)
+                                                .color(theme.text_secondary),
+                                        );
+                                        ui.add_space(6.0);
+
+                                        let is_installed = crate::eyetracking::is_eyetracking_model_installed();
+                                        let is_downloading = self.active_download.as_ref().map_or(false, |dl| dl.label.contains("Eye-Tracking") || dl.label.contains("Iris"));
+
+                                        if is_downloading {
+                                            if let Some(ref dl) = self.active_download {
+                                                let prog_str = t!(
+                                                    "eyetracking.model_downloading",
+                                                    percent = format!("{:.1}", dl.percent),
+                                                    downloaded = format!("{:.1}", dl.downloaded_mb),
+                                                    total = format!("{:.1}", dl.total_mb),
+                                                    speed = format!("{:.1}", dl.speed_mb_s)
+                                                ).to_string();
+                                                ui.add(egui::ProgressBar::new(dl.percent / 100.0).text(prog_str).animate(true));
+                                            }
+                                        } else if is_installed {
+                                            ui.horizontal(|ui| {
+                                                ui.label(egui::RichText::new(t!("eyetracking.model_installed")).size(11.0).color(egui::Color32::from_rgb(100, 225, 130)).strong());
+                                                let btn_del_model = ui.small_button("🗑").on_hover_text(t!("eyetracking.model_delete_tooltip"));
+                                                let del_model_id = ui.make_persistent_id("dwell_eye_del_model");
+                                                if btn_del_model.clicked() || apply_dwell_to_response(ui, &mut self.dwell_state, del_model_id, &btn_del_model) {
+                                                    let _ = crate::eyetracking::delete_eyetracking_model();
+                                                    play_earcon(Earcon::Success);
+                                                }
+                                            });
+                                        } else {
+                                            ui.horizontal(|ui| {
+                                                let event_tx_clone = self.event_sender.clone();
+                                                let btn_dl_model = ui.button(egui::RichText::new(t!("eyetracking.download_model_btn")).strong().color(theme.accent)).on_hover_text(t!("eyetracking.download_model_tooltip"));
+                                                let dl_model_id = ui.make_persistent_id("dwell_eye_dl_model");
+                                                if btn_dl_model.clicked() || apply_dwell_to_response(ui, &mut self.dwell_state, dl_model_id, &btn_dl_model) {
+                                                    std::thread::spawn(move || {
+                                                        let _ = crate::eyetracking::ensure_eyetracking_model_downloaded(&event_tx_clone);
+                                                    });
+                                                    play_earcon(Earcon::Navigation);
+                                                }
+                                            });
+                                        }
+
+                                        ui.add_space(6.0);
+                                        ui.horizontal(|ui| {
+                                            let btn_calib9 = ui.button(t!("eyetracking.calibration_9_btn")).on_hover_text(t!("eyetracking.calibration_9_tooltip"));
+                                            let calib9_id = ui.make_persistent_id("dwell_eye_start_calib9");
+                                            if btn_calib9.clicked() || apply_dwell_to_response(ui, &mut self.dwell_state, calib9_id, &btn_calib9) {
+                                                self.eye_tracker.start_calibration();
+                                                crate::eyetracking::ensure_camera_worker_running();
+                                                self.show_api_key_modal = false;
+                                                play_earcon(Earcon::Success);
+                                            }
+
+                                            let (screen_w, screen_h) = {
+                                                let wa = crate::overlay::get_desktop_work_area_scaled(ui.ctx());
+                                                (wa.w, wa.h)
+                                            };
+                                            let btn_calib1 = ui.button(t!("eyetracking.recenter_1_btn")).on_hover_text(t!("eyetracking.recenter_1_tooltip"));
+                                            let calib1_id = ui.make_persistent_id("dwell_eye_recenter_1");
+                                            if btn_calib1.clicked() || apply_dwell_to_response(ui, &mut self.dwell_state, calib1_id, &btn_calib1) {
+                                                self.eye_tracker.recenter_center_gaze(screen_w, screen_h);
+                                                self.show_api_key_modal = false;
+                                            }
+                                        });
                                     });
 
                                 ui.add_space(8.0);

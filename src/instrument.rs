@@ -424,6 +424,7 @@ pub struct InstrumentState {
     pub bank: SoundBank,
     pub bpm: u32,
     pub single_switch_mode: bool,
+    pub two_switch_mode: bool,
     pub auto_scan: bool,
     pub active_pad_index: usize,
     pub last_scan_tick: Instant,
@@ -445,10 +446,17 @@ pub struct InstrumentState {
 impl Default for InstrumentState {
     fn default() -> Self {
         let past = Instant::now() - Duration::from_secs(10);
+        let two_switch_mode = std::env::var("TWO_SWITCH_MODE")
+            .ok()
+            .or_else(|| crate::fs_util::read_env_var_from_file(".env", "TWO_SWITCH_MODE"))
+            .map(|s| s.trim().eq_ignore_ascii_case("true") || s.trim() == "1")
+            .unwrap_or(false);
+
         Self {
             bank: SoundBank::ElectroBeat,
             bpm: 105,
             single_switch_mode: true,
+            two_switch_mode,
             auto_scan: true,
             active_pad_index: 0,
             last_scan_tick: Instant::now(),
@@ -470,6 +478,18 @@ impl Default for InstrumentState {
 }
 
 pub static INSTRUMENT_STATE: Mutex<Option<InstrumentState>> = Mutex::new(None);
+
+pub fn set_instrument_two_switch_mode(enabled: bool) {
+    let mut guard = INSTRUMENT_STATE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(ref mut state) = *guard {
+        state.two_switch_mode = enabled;
+        state.active_pad_index = 0;
+    } else {
+        let mut def = InstrumentState::default();
+        def.two_switch_mode = enabled;
+        *guard = Some(def);
+    }
+}
 
 impl InstrumentState {
     pub fn trigger_pad(&mut self, pad_idx: usize, hold_secs: f32) {
@@ -549,7 +569,7 @@ impl InstrumentState {
         }
 
         // Balayage automatique : ne défile que si l'utilisateur n'appuie plus pendant au moins 4 temps
-        if self.single_switch_mode && self.auto_scan {
+        if self.single_switch_mode && self.auto_scan && !self.two_switch_mode {
             if self.press_start.is_some() {
                 self.last_interaction_tick = now;
                 self.last_scan_tick = now;
@@ -664,6 +684,19 @@ pub fn render_instrument_view(ui: &mut egui::Ui, dwell_state: &mut DwellState, t
 
     let now = Instant::now();
 
+    // En mode 2 contacteurs : Contacteur 1 (Step / Tab / Flèche) avance le pad manuellement
+    let step_hit = ui.input_mut(|i| {
+        i.consume_key(egui::Modifiers::NONE, egui::Key::Tab)
+            || i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight)
+    });
+    if step_hit || (state.two_switch_mode && ui.input(|i| i.key_pressed(egui::Key::Tab))) {
+        state.active_pad_index = (state.active_pad_index + 1) % 8;
+        state.last_interaction_tick = now;
+        state.last_scan_tick = now;
+        crate::overlay::play_earcon(crate::overlay::Earcon::Navigation);
+        ui.ctx().request_repaint();
+    }
+
     // 1. Barre supérieure
     ui.horizontal(|ui| {
         ui.label(egui::RichText::new(t!("instrument.sound_bank")).strong().size(11.5).color(theme.accent));
@@ -675,6 +708,7 @@ pub fn render_instrument_view(ui: &mut egui::Ui, dwell_state: &mut DwellState, t
         if b3.clicked() { state.bank = SoundBank::RetroArcade; }
 
         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            ui.checkbox(&mut state.two_switch_mode, "Mode 2 contacteurs");
             ui.checkbox(&mut state.quantize_4_4, t!("instrument.quantize_4_4"));
             ui.checkbox(&mut state.echo_enabled, t!("instrument.echo"));
             ui.checkbox(&mut state.auto_beat, t!("instrument.beat_looper"));

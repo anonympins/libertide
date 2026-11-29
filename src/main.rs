@@ -123,6 +123,7 @@ pub struct OverlayApp {
     scan_sequence_counter: u64,
     last_applied_scan_sequence: u64,
     is_scan_in_progress: bool,
+    two_switch_mode: bool,
     switch_access_mode: bool,
     switch_step: SwitchAccessStep,
     switch_windows: Vec<SwitchWindowTarget>,
@@ -388,10 +389,17 @@ impl OverlayApp {
                 .unwrap_or_default()
         };
 
+        let two_switch_mode = std::env::var("TWO_SWITCH_MODE")
+            .ok()
+            .or_else(|| read_env_var_from_file(".env", "TWO_SWITCH_MODE"))
+            .map(|s| s.trim().eq_ignore_ascii_case("true") || s.trim() == "1")
+            .unwrap_or(false);
+
         let switch_auto_scroll = std::env::var("SWITCH_AUTO_SCROLL")
             .ok()
             .or_else(|| read_env_var_from_file(".env", "SWITCH_AUTO_SCROLL"))
             .map(|s| s.trim().eq_ignore_ascii_case("true") || s.trim() == "1")
+            .filter(|_| !two_switch_mode)
             .unwrap_or(false)
             || active_disability_presets.contains(&DisabilityPreset::MotorSwitch);
 
@@ -507,6 +515,7 @@ impl OverlayApp {
             scan_sequence_counter: 0,
             last_applied_scan_sequence: 0,
             is_scan_in_progress: false,
+            two_switch_mode,
             switch_access_mode: false,
             switch_step: SwitchAccessStep::Windows,
             switch_windows: Vec::new(),
@@ -649,8 +658,13 @@ impl OverlayApp {
     }
 
     pub fn is_single_switch_mode(&self) -> bool {
-        self.switch_auto_scroll
-            || self.active_disability_presets.contains(&DisabilityPreset::MotorSwitch)
+        !self.two_switch_mode
+            && (self.switch_auto_scroll
+                || self.active_disability_presets.contains(&DisabilityPreset::MotorSwitch))
+    }
+
+    pub fn is_two_switch_mode(&self) -> bool {
+        self.two_switch_mode
     }
 
     pub fn has_motor_disability(&self) -> bool {
@@ -708,6 +722,7 @@ impl OverlayApp {
     pub fn open_instrument_card(&mut self) {
         let title = t!("instrument.title").to_string();
         let card = FloatingCard::new("instrument_toy", title, FloatingContentType::Instrument);
+        crate::instrument::set_instrument_two_switch_mode(self.two_switch_mode);
         if let Some(existing) = self.floating_cards.iter_mut().find(|c| c.id == "instrument_toy") {
             existing.open = true;
         } else {
@@ -725,6 +740,7 @@ impl OverlayApp {
         let title = t!("keyboard.title").to_string();
         let card = FloatingCard::new("virtual_keyboard", title, FloatingContentType::VirtualKeyboard);
         crate::virtual_keyboard::reset_keyboard_scan();
+        crate::virtual_keyboard::set_keyboard_two_switch_mode(self.two_switch_mode);
         if let Some(existing) = self.floating_cards.iter_mut().find(|c| c.id == "virtual_keyboard") {
             existing.open = true;
         } else {
@@ -742,6 +758,7 @@ impl OverlayApp {
         let title = t!("aac.card_summary").to_string();
         let card = FloatingCard::new("caa_board", title, FloatingContentType::AacBoard);
         crate::virtual_keyboard::set_aac_scanning_enabled(self.is_single_switch_mode());
+        crate::virtual_keyboard::set_aac_two_switch_mode(self.two_switch_mode);
         if let Some(existing) = self.floating_cards.iter_mut().find(|c| c.id == "caa_board") {
             existing.open = true;
         } else {
