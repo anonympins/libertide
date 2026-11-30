@@ -331,8 +331,8 @@ pub fn get_active_preset() -> &'static ModelPreset {
             return p;
         }
     }
-    // Par défaut : Qwen 2.5 1.5B
-    &TEXT_PRESETS[0]
+    // Par défaut : Qwen 2.5 3B (seuil idéal pour un JSON fiable et réactif)
+    &TEXT_PRESETS[2]
 }
 
 pub fn tags_require_screen(tags: &[CommandTag]) -> bool {
@@ -2257,6 +2257,10 @@ RÈGLES DE NARRATION & COMPORTEMENT :
 - SILENCE : Si l'utilisateur n'a rien demandé et qu'aucun événement notable n'a lieu, renvoie "narration": "", "actions": [], "nextPass": false.
 - CONVERSATION / SALUTATION : Réponds chaleureusement dans "narration" avec "actions": [] et "nextPass": false, sans toucher à l'écran.
 - ANALYSE D'ÉCRAN : Si demandée, fournis l'analyse directement dans "narration" (ou carte volante) et termine avec "nextPass": false.
+- DOCUMENTS ET FICHIERS PDFS JOINTS : Si le contenu d'un document ou PDF joint est présent ci-dessus sous [Contenu extrait du document PDF joint : ...], tu as accès direct à son contenu ! Réponds directement et précisément à la question posée à partir des informations qu'il contient (bénéficiaire, dates de validité, organisme CPAM / France Travail, droits ouverts, montants, etc.) sans prétendre que tu ne peux pas le lire.\n\
+- IMAGES, PHOTOS ET FICHIERS VISUELS (VLM QWEN2-VL) : Si une section [Description Visuelle Détaillée VLM (Qwen2-VL)] est fournie ci-dessus, tu as ACCÈS INTÉGRAL à la vision ! Ne dis JAMAIS que tu ne peux pas voir l'image ou que tu n'as pas d'yeux. Réponds directement, fidèlement et en détail à la question de l'utilisateur ('que vois-tu', 'décris l'image', etc.) en t'appuyant à 100% sur cette description visuelle.\n\
+- FOCALISATION EXCLUSIVE : Ne cite et ne décris JAMAIS les composants de l'interface ou les contrôles détectés (boutons, listes de cibles, champs). Ta \"narration\" doit s'adresser directement à l'utilisateur en ne traitant que du contenu pertinent pour sa demande.\n\
+- COMPAGNON BAVARD, ORIGINAL ET ÉTHIQUE : Sois original, chaleureux et spontané ! BANNIS absolument les formules clichés de veille passive (\"Je vois que tu travailles sur...\", \"Rien d'urgent, je reste en veille bienveillante à tes côtés\"). Varie tes angles, ton humour et tes anecdotes. Si l'utilisateur te salue simplement ou engage la conversation, réponds à sa salutation avec sympathie sans analyser ni commenter l'écran."
 
 RÉPONSE STRICTEMENT EN UN SEUL OBJET JSON (SANS BALISES MARKDOWN) :
 {{
@@ -2268,19 +2272,15 @@ RÉPONSE STRICTEMENT EN UN SEUL OBJET JSON (SANS BALISES MARKDOWN) :
   "quick_suggestions": ["...", "..."]
 }}
 
-RÈGLES D'ACTION ET DE CIBLAGE :
+avec comme règles json :
 - "actions" est une liste d'objets comportant obligatoirement la clé "action".
-- Cible par texte court visible (ex: "Se connecter avec Google"), sans préfixe (#id, [bouton], [lien]) ni URL.
-- FOCUS FENÊTRE PRIORITAIRE : Si la cible est dans une fenêtre en arrière-plan, masquée, ou nommée par l'utilisateur, place {{"action": "focus_window", "title": "Titre"}} en première action.
-
-CYCLE D'ANALYSE (nextPass) :
 - `nextPass: false` (ARRÊT IMMÉDIAT) : dès que l'objectif est atteint (information trouvée, média en lecture, formulaire validé, texte saisi, question/analyse répondue). Proscription formelle du sur-agir ou de clics au hasard.
 - `nextPass: true` : UNIQUEMENT pour une étape intermédiaire d'un plan non achevé (ex: clic pour charger une page, cookies à valider).
 
-SYNTAXE JSON :
-- Commence par '{{' et finis par '}}'.
-- Pas de guillemets doubles (") dans "narration" : cite avec des apostrophes simples '...'.
-- N'échappe jamais l'apostrophe simple (écris "d'accueil", jamais "d\'accueil").
+RÈGLES D'ACTION ET DE CIBLAGE :
+- Cible par texte court visible (ex: "Se connecter avec Google"), sans préfixe (#id, [bouton], [lien]) ni URL.
+- FOCUS FENÊTRE PRIORITAIRE : Si la cible est dans une fenêtre en arrière-plan, masquée, ou nommée par l'utilisateur, place {{"action": "focus_window", "title": "Titre"}} en première action.
+
 "#
     );
     prompt.push_str(&header);
@@ -2299,7 +2299,7 @@ Règles NAVIGATION WEB & RECHERCHE (TAG WEB_NAVIGATE_OR_SEARCH) :
   Dès la passe 2 ou dès que l'écran affiche une page de recherche (Google, etc.) ou une liste de résultats :
   -> INTERDICTION FORMELLE de réémettre "navigate_to_url", de recharger l'URL ou d'ouvrir un nouvel onglet de recherche !
   -> Tu DOIS analyser directement les résultats visibles dans [État actuel de l'écran] ou [Page web - Corps textuel et résultats rendus] :
-     * Soit tu réponds directement à l'utilisateur dans "narration" avec les informations trouvées et conclus ("actions": [], "next_passes": 0).
+     * Soit tu réponds directement à l'utilisateur avec le contenu trouvé
      * Soit tu cliques sur le premier lien ou résultat pertinent avec "click_element" ou "click_button".
 - Accepte systématiquement les bannières cookies si présentes ("Tout accepter").
 - Ne clique JAMAIS sur les filtres/onglets génériques ("Actualités", "Vidéos", "Images", "Outils").
@@ -3503,9 +3503,22 @@ fn sanitize_json_output(raw: &str) -> String {
         content
     };
 
+    // Détection et élimination d'une éventuelle double accolade ouvrante orpheline (ex: "{\n{\n  \"narration\"...")
+    let trimmed_slice = json_slice.trim();
+    let unescaped_start = if trimmed_slice.starts_with('{') {
+        let after_first = trimmed_slice[1..].trim_start();
+        if after_first.starts_with('{') {
+            after_first
+        } else {
+            trimmed_slice
+        }
+    } else {
+        trimmed_slice
+    };
+
     // Correction des séquences d'échappement invalides courantes produites par les SLM (notamment \' -> ')
-    let mut cleaned = String::with_capacity(json_slice.len());
-    let mut chars = json_slice.chars().peekable();
+    let mut cleaned = String::with_capacity(unescaped_start.len());
+    let mut chars = unescaped_start.chars().peekable();
     while let Some(c) = chars.next() {
         if c == '\\' && chars.peek() == Some(&'\'') {
             chars.next();
@@ -4426,7 +4439,7 @@ impl LocalLlamaEngine {
         let requested_gpu_layers = std::env::var("LLAMA_GPU_LAYERS")
             .ok()
             .and_then(|s| s.trim().parse::<u32>().ok())
-            .unwrap_or(99);
+            .unwrap_or(0);
         Self::load_with_layers(model_path, requested_gpu_layers)
     }
 
@@ -4503,6 +4516,7 @@ impl LocalLlamaEngine {
         max_tokens: usize,
         event_tx: Option<&Sender<AgentEvent>>,
         tts_tx: Option<&Sender<TtsCommand>>,
+        prefill: Option<&str>,
     ) -> Result<String, String> {
         // Contexte optimisé pour limiter l'empreinte RAM du KV-cache (2048 tokens sur CPU, 3072 sur GPU)
         let default_ctx = if self.gpu_enabled {
@@ -4595,12 +4609,25 @@ impl LocalLlamaEngine {
             ctx.decode(&mut batch).map_err(|e| format!("Erreur décodage prompt: {e}"))?;
         }
 
-        let mut output = String::new();
+        let prefill_str = prefill.unwrap_or("");
+        let mut output = String::from(prefill_str);
         let mut n_cur = total_tokens as i32;
         let mut stream_parser = StreamingJsonNarration::new();
+        if !prefill_str.is_empty() {
+            let _ = stream_parser.feed(prefill_str);
+        }
         let mut past_tokens: Vec<llama_cpp_2::token::LlamaToken> = Vec::new();
         let mut json_depth: i32 = 0;
         let mut json_started = false;
+        for byte in prefill_str.bytes() {
+            if byte == b'{' {
+                json_depth += 1;
+                json_started = true;
+            } else if byte == b'}' {
+                json_depth -= 1;
+            }
+        }
+        let mut is_first_piece = true;
 
         print!("[Local Llama] Réponse : ");
         let _ = std::io::stdout().flush();
@@ -4646,10 +4673,30 @@ impl LocalLlamaEngine {
             }
 
             let piece = vocab.token_to_piece(next_token, false, None);
-            let piece_str = String::from_utf8_lossy(&piece);
-            if piece_str.contains("<|im_end|>") || piece_str.contains("<|endoftext|>") || piece_str.contains("<|eot_id|>") {
+            let raw_piece_str = String::from_utf8_lossy(&piece);
+            if raw_piece_str.contains("<|im_end|>") || raw_piece_str.contains("<|endoftext|>") || raw_piece_str.contains("<|eot_id|>") {
                 break;
             }
+            let mut piece_str = raw_piece_str;
+
+            // Détection et suppression des doublons de démarrage liés au prefill
+            if is_first_piece && !prefill_str.is_empty() {
+                is_first_piece = false;
+                let trimmed = piece_str.trim_start();
+                if trimmed.starts_with('{') || trimmed.starts_with("```") {
+                    // Le modèle a redémarré le JSON depuis le début : réinitialiser l'état
+                    output.clear();
+                    stream_parser = StreamingJsonNarration::new();
+                    json_depth = 0;
+                    json_started = false;
+                } else if prefill_str.ends_with('"') && piece_str.starts_with('"') {
+                    // Éliminer un guillemet ouvrant doublon
+                    piece_str = std::borrow::Cow::Owned(piece_str[1..].to_string());
+                }
+            } else if !piece_str.is_empty() {
+                is_first_piece = false;
+            }
+
             output.push_str(&piece_str);
             print!("{}", piece_str);
             let _ = std::io::stdout().flush();
@@ -5161,6 +5208,7 @@ pub fn run_local_llama_completion(
 
     let preset = get_active_preset();
     let is_small = is_small_model(preset);
+    let prefill_json = "{\n  \"narration\": \"";
 
     // Identifier le message utilisateur le plus récent (incluant éléments interactifs et consignes)
     let last_user_msg = messages
@@ -5322,6 +5370,9 @@ pub fn run_local_llama_completion(
             }
 
             formatted_prompt.push_str("<|start_header_id|>assistant<|end_header_id|>\n\n");
+            if is_small {
+                formatted_prompt.push_str(prefill_json);
+            }
         }
         ModelFamily::ChatML => {
             formatted_prompt.push_str("<|im_start|>system\n");
@@ -5376,16 +5427,23 @@ pub fn run_local_llama_completion(
             }
 
             formatted_prompt.push_str("<|im_start|>assistant\n");
+            if is_small {
+                formatted_prompt.push_str(prefill_json);
+            }
         }
     }
 
     // Ne pas relancer la synthèse vocale (TTS) lors de l'envoi de nouvelles données JSON d'analyse de page
     let effective_tts_tx = if is_json_update { None } else { tts_tx };
+    let prefill_arg = if is_small { Some(prefill_json) } else { None };
 
-    engine.generate_completion(
+    let res = engine.generate_completion(
         &formatted_prompt,
         max_tokens as usize,
         Some(event_tx),
         effective_tts_tx,
-    )
+        prefill_arg,
+    )?;
+
+    Ok(res)
 }

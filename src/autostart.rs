@@ -66,6 +66,42 @@ pub fn set_autostart(enable: bool) -> Result<String, String> {
     }
 }
 
+/// Enregistre l'association de fichiers .vault et .libertide dans le Registre utilisateur Windows (HKCU)
+#[cfg(windows)]
+pub fn register_vault_file_association() {
+    let Ok(exe_path) = std::env::current_exe() else {
+        return;
+    };
+    let exe_str = exe_path.to_string_lossy().replace(r"\\?\", "");
+    let cmd_val = format!("\"{}\" \"%1\"", exe_str);
+    let icon_val = format!("\"{}\",0", exe_str);
+
+    let _ = std::process::Command::new("reg")
+        .args(["add", r"HKCU\Software\Classes\.vault", "/ve", "/t", "REG_SZ", "/d", "Libertide.Vault", "/f"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
+
+    let _ = std::process::Command::new("reg")
+        .args(["add", r"HKCU\Software\Classes\.libertide", "/ve", "/t", "REG_SZ", "/d", "Libertide.Vault", "/f"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
+
+    let _ = std::process::Command::new("reg")
+        .args(["add", r"HKCU\Software\Classes\Libertide.Vault", "/ve", "/t", "REG_SZ", "/d", "Profil Coffre-Fort Libertide", "/f"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
+
+    let _ = std::process::Command::new("reg")
+        .args(["add", r"HKCU\Software\Classes\Libertide.Vault\DefaultIcon", "/ve", "/t", "REG_SZ", "/d", &icon_val, "/f"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
+
+    let _ = std::process::Command::new("reg")
+        .args(["add", r"HKCU\Software\Classes\Libertide.Vault\shell\open\command", "/ve", "/t", "REG_SZ", "/d", &cmd_val, "/f"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .status();
+}
+
 #[cfg(all(not(windows), not(target_os = "macos")))]
 fn get_xdg_autostart_path() -> Result<std::path::PathBuf, String> {
     let config_dir = if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
@@ -147,6 +183,9 @@ pub fn set_autostart(enable: bool) -> Result<String, String> {
         }
     }
 }
+
+#[cfg(not(windows))]
+pub fn register_vault_file_association() {}
 
 #[cfg(target_os = "macos")]
 fn get_launch_agent_path() -> Result<std::path::PathBuf, String> {

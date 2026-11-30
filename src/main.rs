@@ -1,4 +1,4 @@
-#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+#![cfg_attr(windows, windows_subsystem = "windows")]
 
 #[macro_use]
 extern crate rust_i18n;
@@ -58,7 +58,7 @@ use eframe::egui;
 pub use overlay::*;
 use types::*;
 use std::collections::VecDeque;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::Ordering;
 use std::sync::mpsc::{channel, Receiver, Sender as StdSender};
 use tokio::sync::mpsc::{unbounded_channel, UnboundedSender};
@@ -217,6 +217,14 @@ pub struct OverlayApp {
     selected_microphone: String,
     detected_pointing_devices: Vec<crate::devices::PointingDevice>,
     pending_twitch_speech: VecDeque<String>,
+
+    // Coffre-fort portable chiffré & profils mobiles
+    detected_usb_vaults: Vec<std::path::PathBuf>,
+    vault_profile_name_input: String,
+    vault_password_input: String,
+    vault_show_password: bool,
+    vault_status_message: Option<(String, bool)>,
+    last_usb_scan_time: Instant,
 }
 
 impl OverlayApp {
@@ -462,6 +470,34 @@ impl OverlayApp {
             .unwrap_or(true);
         crate::app_switch::set_auditory_scanning_enabled(auditory_scanning);
 
+        let mut initial_vaults = crate::fs_util::scan_removable_drives_for_vaults();
+
+        // Détection de l'ouverture directe d'un fichier .vault par double-clic ou argument CLI
+        let mut cli_vault_arg: Option<std::path::PathBuf> = INITIAL_CLI_VAULT.lock().ok().and_then(|mut g| g.take());
+        if cli_vault_arg.is_none() {
+            for arg in std::env::args().skip(1) {
+                let trimmed_arg = arg.trim().trim_matches('"');
+                let path = std::path::PathBuf::from(trimmed_arg);
+                if path.is_file() {
+                    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+                    if ext == "vault" || ext == "libertide" {
+                        cli_vault_arg = Some(path);
+                        break;
+                    }
+                }
+            }
+        }
+
+        let mut open_vault_modal = false;
+        let mut initial_vault_status = None;
+        if let Some(ref v_path) = cli_vault_arg {
+            initial_vaults.retain(|p| p != v_path);
+            initial_vaults.insert(0, v_path.clone());
+            open_vault_modal = true;
+            initial_vault_status = Some((t!("vault.pin_required_prompt").to_string(), false));
+            println!("[Vault] Ouverture directe demandée pour : {}", v_path.display());
+        }
+
         let mut app = Self {
             status: AgentStatus::Idle,
             chat_history: vec![ChatEntry {
@@ -508,7 +544,7 @@ impl OverlayApp {
             voice_guide_rx: None,
             llm_config: llm_config.clone(),
             theme,
-            settings_tab: SettingsTab::LlmProvider,
+            settings_tab: if open_vault_modal { SettingsTab::Profiles } else { SettingsTab::LlmProvider },
             dwell_state: DwellState::new_with_delay(dwell_millis, dwell_activation_ms),
             enter_was_physically_down: false,
             last_eye_click_time: Instant::now() - Duration::from_secs(1),
@@ -574,7 +610,7 @@ impl OverlayApp {
             is_hidden: false,
             mouse_passthrough: false,
             is_streaming_narration: false,
-            show_api_key_modal: has_no_key,
+            show_api_key_modal: has_no_key || open_vault_modal,
             api_key_input: llm_config.api_key.clone(),
             model_input: llm_config.model.clone(),
             endpoint_input: llm_config.endpoint.clone(),
@@ -608,6 +644,13 @@ impl OverlayApp {
             selected_microphone,
             detected_pointing_devices,
             pending_twitch_speech: VecDeque::new(),
+
+            detected_usb_vaults: initial_vaults,
+            vault_profile_name_input: "MonProfil".to_string(),
+            vault_password_input: String::new(),
+            vault_show_password: false,
+            vault_status_message: initial_vault_status,
+            last_usb_scan_time: Instant::now() - Duration::from_secs(60),
         };
         app.sync_modal_inputs_for_provider(llm_config.provider);
         update_open_floating_cards(&app.floating_cards);
@@ -642,6 +685,10 @@ impl OverlayApp {
             app.earcons_enabled = false;
             crate::overlay::EARCONS_ENABLED.store(false, Ordering::Relaxed);
             crate::audio_player::set_auditory_beacon_map_enabled(false);
+        }
+
+        if !app.detected_usb_vaults.is_empty() {
+            println!("[Vault] {} profil(s) coffre-fort détecté(s).", app.detected_usb_vaults.len());
         }
 
         app
@@ -1354,6 +1401,8 @@ impl eframe::App for OverlayApp {
                         || m.has_focus(egui::Id::NULL.with("knx_gateway_input_field"))
                         || m.has_focus(egui::Id::NULL.with("knx_alias_name_input_field"))
                         || m.has_focus(egui::Id::NULL.with("knx_alias_addr_input_field"))
+                        || m.has_focus(egui::Id::NULL.with("vault_pwd_input"))
+                        || m.has_focus(egui::Id::NULL.with("vault_pname_input"))
                 }));
         let is_typing = !self.is_hidden && is_libertide_fg && (self.show_api_key_modal || is_egui_text_focused);
         crate::automation::IS_USER_TYPING.store(is_typing, Ordering::Relaxed);
@@ -1625,17 +1674,44 @@ impl eframe::App for OverlayApp {
     }
 }
 
-fn fix_startup_working_directory() {
-    if let Ok(cwd) = std::env::current_dir() {
-        let cwd_str = cwd.to_string_lossy().to_lowercase();
-        if cwd_str.contains("system32") || cwd_str.contains("syswow64") {
-            if let Ok(exe) = std::env::current_exe() {
-                if let Some(parent) = exe.parent() {
-                    let project_dir = parent.parent().and_then(|p| p.parent()).filter(|p| p.join("Cargo.toml").exists());
-                    let target_dir = project_dir.unwrap_or(parent);
-                    let _ = std::env::set_current_dir(target_dir);
+static INITIAL_CLI_VAULT: Mutex<Option<std::path::PathBuf>> = Mutex::new(None);
+
+fn capture_initial_cli_vault() {
+    let mut detected: Option<std::path::PathBuf> = None;
+    for arg in std::env::args().skip(1) {
+        let trimmed_arg = arg.trim().trim_matches('"');
+        let path = std::path::PathBuf::from(trimmed_arg);
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+        if ext == "vault" || ext == "libertide" {
+            let abs_path = if path.is_relative() {
+                if let Ok(cwd) = std::env::current_dir() {
+                    cwd.join(&path)
+                } else {
+                    path
                 }
+            } else {
+                path
+            };
+            if abs_path.is_file() {
+                detected = Some(abs_path);
+                break;
             }
+        }
+    }
+    if let Ok(mut lock) = INITIAL_CLI_VAULT.lock() {
+        *lock = detected;
+    }
+}
+
+fn fix_startup_working_directory() {
+    capture_initial_cli_vault();
+
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            let project_dir = parent.parent().and_then(|p| p.parent()).filter(|p| p.join("Cargo.toml").exists())
+                .or_else(|| parent.parent().filter(|p| p.join("Cargo.toml").exists()));
+            let target_dir = project_dir.unwrap_or(parent);
+            let _ = std::env::set_current_dir(target_dir);
         }
     }
 }
@@ -1757,11 +1833,26 @@ pub fn disable_crt_assertion_dialogs() {
     }
 }
 
+#[cfg(windows)]
+fn attach_console_if_available() {
+    extern "system" {
+        fn AttachConsole(dwProcessId: u32) -> windows::Win32::Foundation::BOOL;
+    }
+    const ATTACH_PARENT_PROCESS: u32 = 0xFFFFFFFF;
+    unsafe {
+        let _ = AttachConsole(ATTACH_PARENT_PROCESS);
+    }
+}
+
 fn main() -> eframe::Result<()> {
     #[cfg(windows)]
-    disable_crt_assertion_dialogs();
+    {
+        attach_console_if_available();
+        disable_crt_assertion_dialogs();
+    }
     fix_startup_working_directory();
     load_keybindings();
+    crate::autostart::register_vault_file_association();
 
     let (event_tx, event_rx) = channel::<AgentEvent>();
     let (cmd_tx, cmd_rx) = unbounded_channel::<AgentCommand>();

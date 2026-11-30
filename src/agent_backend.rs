@@ -1835,13 +1835,8 @@ pub fn spawn_agent_backend(
 
                                 let (_, prompt_lang) = get_system_locale_language();
                                 prompt_sections.push(format!(
-                                    "[Demande utilisateur]\n{prompt}\n\n[Consignes impératives pour la réponse]\n\
-                                    1. Formule impérativement ta \"narration\" et tes suggestions dans la même langue que la demande de l'utilisateur (en français si la demande est en français, même si l'interface est en {prompt_lang}).\n\
-                                    2. DOCUMENTS ET FICHIERS PDFS JOINTS : Si le contenu d'un document ou PDF joint est présent ci-dessus sous [Contenu extrait du document PDF joint : ...], tu as accès direct à son contenu ! Réponds directement et précisément à la question posée à partir des informations qu'il contient (bénéficiaire, dates de validité, organisme CPAM / France Travail, droits ouverts, montants, etc.) sans prétendre que tu ne peux pas le lire.\n\
-                                    3. IMAGES, PHOTOS ET FICHIERS VISUELS (VLM QWEN2-VL) : Si une section [Description Visuelle Détaillée VLM (Qwen2-VL)] est fournie ci-dessus, tu as ACCÈS INTÉGRAL à la vision ! Ne dis JAMAIS que tu ne peux pas voir l'image ou que tu n'as pas d'yeux. Réponds directement, fidèlement et en détail à la question de l'utilisateur ('que vois-tu', 'décris l'image', etc.) en t'appuyant à 100% sur cette description visuelle.\n\
-                                    4. FOCALISATION EXCLUSIVE : Ne cite et ne décris JAMAIS les composants de l'interface ou les contrôles détectés (boutons, listes de cibles, champs). Ta \"narration\" doit s'adresser directement à l'utilisateur en ne traitant que du contenu pertinent pour sa demande.\n\
-                                    5. COMPAGNON BAVARD, ORIGINAL ET ÉTHIQUE : Sois original, chaleureux et spontané ! BANNIS absolument les formules clichés de veille passive (\"Je vois que tu travailles sur...\", \"Rien d'urgent, je reste en veille bienveillante à tes côtés\"). Varie tes angles, ton humour et tes anecdotes. Si l'utilisateur te salue simplement ou engage la conversation, réponds à sa salutation avec sympathie sans analyser ni commenter l'écran."
-                                ));
+                                    "[Demande utilisateur]\n{prompt}\n\
+                                    Formule ta réponse en langue {prompt_lang})" ));
                                 let final_prompt = prompt_sections.join("\n\n");
 
                                 call_llm_prompt(

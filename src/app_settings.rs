@@ -702,6 +702,19 @@ impl OverlayApp {
                                     self.settings_tab = SettingsTab::Keybindings;
                                 }
 
+                                let is_vault_active = self.settings_tab == SettingsTab::Profiles;
+                                let tab_vault = ui.selectable_label(
+                                    is_vault_active,
+                                    egui::RichText::new(t!("ui.settings_tab_profiles"))
+                                        .size(12.0)
+                                        .color(if is_vault_active { theme.accent } else { theme.text_secondary })
+                                        .strong(),
+                                );
+                                if tab_vault.clicked() {
+                                    self.settings_tab = SettingsTab::Profiles;
+                                    self.detected_usb_vaults = crate::fs_util::scan_removable_drives_for_vaults();
+                                }
+
                                 let is_home_active = self.settings_tab == SettingsTab::HomeAutomation;
                                 let tab_home = ui.selectable_label(
                                     is_home_active,
@@ -1285,11 +1298,11 @@ impl OverlayApp {
                                 // Détection automatique Plug and Play
                                 ui.horizontal(|ui| {
                                     let pnp_btn = ui.button(
-                                        egui::RichText::new("⚡ Détection automatique PnP du système")
+                                        egui::RichText::new(t!("ui.pnp_detect_btn"))
                                             .size(11.5)
                                             .color(theme.accent)
                                             .strong(),
-                                    ).on_hover_text("Analyse le système et configure automatiquement les profils selon vos options d'accessibilité OS et périphériques connectés");
+                                    ).on_hover_text(t!("ui.pnp_detect_tooltip"));
                                     let pnp_id = ui.make_persistent_id("dwell_detect_pnp_accessibility");
                                     if make_widget_accessible_and_activated(ui, &pnp_btn, theme.accent)
                                         || apply_dwell_to_response(ui, &mut self.dwell_state, pnp_id, &pnp_btn)
@@ -1763,10 +1776,10 @@ impl OverlayApp {
                                         let mut auditory_scan = crate::app_switch::is_auditory_scanning_enabled();
                                         let resp_auditory = ui.checkbox(
                                             &mut auditory_scan,
-                                            egui::RichText::new("👂 Balayage auditif discret (Auditory Scanning / Whispering)")
+                                            egui::RichText::new(t!("ui.auditory_scan_checkbox"))
                                                 .size(11.5)
                                                 .color(theme.text_primary),
-                                        ).on_hover_text("Énonce discrètement le nom et le rôle du contrôle sous focus lors du défilement au contacteur, idéal pour naviguer sans regarder l'écran");
+                                        ).on_hover_text(t!("ui.auditory_scan_tooltip"));
                                         let id_auditory = ui.make_persistent_id("dwell_auditory_scanning_enabled");
                                         if resp_auditory.changed() || apply_dwell_to_response(ui, &mut self.dwell_state, id_auditory, &resp_auditory) {
                                             let new_val = if resp_auditory.changed() { auditory_scan } else { !auditory_scan };
@@ -3244,7 +3257,7 @@ impl OverlayApp {
                                         ui.add_space(2.0);
                                         ui.label(egui::RichText::new(t!("keybindings.bci_desc")).size(10.5).color(theme.text_secondary));
                                         ui.add_space(4.0);
-                                        ui.label(egui::RichText::new("⚡ Filtre IIR actif : Passe-bande Butterworth (20–450 Hz) + Notch 50/60 Hz anti-secteur").size(10.0).color(egui::Color32::from_rgb(0, 230, 118)));
+                                        ui.label(egui::RichText::new(t!("keybindings.bci_iir_filter_info")).size(10.0).color(egui::Color32::from_rgb(0, 230, 118)));
                                         ui.add_space(4.0);
 
                                         // Seuil de sensibilité EMG
@@ -4248,6 +4261,212 @@ impl OverlayApp {
                                 {
                                     self.show_api_key_modal = false;
                                 }
+                            }
+                            SettingsTab::Profiles => {
+                                ui.label(
+                                    egui::RichText::new(t!("vault.title"))
+                                        .size(12.0)
+                                        .color(theme.accent)
+                                        .strong(),
+                                );
+                                ui.add_space(2.0);
+                                ui.label(
+                                    egui::RichText::new(t!("vault.desc"))
+                                        .size(10.5)
+                                        .color(theme.text_secondary),
+                                );
+                                ui.add_space(6.0);
+
+                                // 1. Clés USB et coffres détectés
+                                egui::Frame::new()
+                                    .fill(theme.control_bg)
+                                    .stroke(egui::Stroke::new(1.0, theme.border_subtle))
+                                    .corner_radius(egui::CornerRadius::same(8))
+                                    .inner_margin(egui::Margin::symmetric(10, 8))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.label(egui::RichText::new(t!("vault.drives_header")).size(11.0).color(Color32::WHITE).strong());
+                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                let rescan_btn = ui.small_button(t!("vault.rescan_btn")).on_hover_text(t!("vault.rescan_tooltip"));
+                                                if rescan_btn.clicked() {
+                                                    self.detected_usb_vaults = crate::fs_util::scan_removable_drives_for_vaults();
+                                                    play_earcon(Earcon::Navigation);
+                                                }
+                                            });
+                                        });
+                                        ui.add_space(4.0);
+
+                                        if self.detected_usb_vaults.is_empty() {
+                                            ui.label(egui::RichText::new(t!("vault.no_profiles_found")).size(10.5).italics().color(theme.text_secondary));
+                                        } else {
+                                            let mut to_load = None;
+                                            for (idx, vault_path) in self.detected_usb_vaults.iter().enumerate() {
+                                                ui.horizontal(|ui| {
+                                                    let fname = vault_path.file_name().and_then(|n| n.to_str()).unwrap_or("profil.vault");
+                                                    ui.label(egui::RichText::new(format!("🔑 {fname}")).size(11.0).color(theme.accent).strong());
+                                                    ui.label(egui::RichText::new(format!("({})", vault_path.display())).size(9.5).color(theme.text_secondary));
+                                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                        let load_btn = ui.small_button(egui::RichText::new(t!("vault.import_btn")).strong().color(Color32::from_rgb(0, 230, 118)));
+                                                        if load_btn.clicked() {
+                                                            to_load = Some(vault_path.clone());
+                                                        }
+                                                    });
+                                                });
+                                                if idx + 1 < self.detected_usb_vaults.len() {
+                                                    ui.add_space(2.0);
+                                                }
+                                            }
+
+                                            let enter_in_pwd = ctx.memory(|m| m.has_focus(egui::Id::NULL.with("vault_pwd_input")))
+                                                && ctx.input(|i| {
+                                                    i.events.iter().any(|ev| match ev {
+                                                        egui::Event::Key { key: egui::Key::Enter, pressed: true, .. } => true,
+                                                        egui::Event::Text(t) if t == "\n" || t == "\r" => true,
+                                                        _ => false,
+                                                    })
+                                                });
+
+                                            if to_load.is_none() && enter_in_pwd {
+                                                to_load = self.detected_usb_vaults.first().cloned();
+                                            }
+
+                                            if let Some(path) = to_load {
+                                                let pwd = self.vault_password_input.trim();
+                                                if pwd.is_empty() {
+                                                    self.vault_status_message = Some((t!("vault.pin_required_prompt").to_string(), true));
+                                                    play_earcon(Earcon::Warning);
+                                                } else {
+                                                    match crate::fs_util::import_profile_from_vault_file(&path, pwd) {
+                                                        Ok(package) => {
+                                                            match crate::fs_util::apply_imported_user_profile(&package) {
+                                                                Ok(()) => {
+                                                                    self.apply_active_disability_presets(ctx);
+                                                                    self.vault_status_message = Some((t!("vault.import_success", name = package.profile_name).to_string(), false));
+                                                                    play_earcon(Earcon::Success);
+                                                                    self.vault_password_input.clear();
+                                                                }
+                                                                Err(err) => {
+                                                                    self.vault_status_message = Some((t!("vault.import_apply_err", err = err).to_string(), true));
+                                                                    play_earcon(Earcon::Error);
+                                                                }
+                                                            }
+                                                        }
+                                                        Err(err) => {
+                                                            self.vault_status_message = Some((t!("vault.decrypt_err", err = err).to_string(), true));
+                                                            play_earcon(Earcon::Error);
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    });
+
+                                ui.add_space(6.0);
+
+                                // 2. Code PIN ou Mot de passe de chiffrement
+                                egui::Frame::new()
+                                    .fill(theme.control_bg)
+                                    .stroke(egui::Stroke::new(1.0, theme.border_subtle))
+                                    .corner_radius(egui::CornerRadius::same(8))
+                                    .inner_margin(egui::Margin::symmetric(10, 8))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.label(egui::RichText::new(t!("vault.pwd_header")).size(11.0).color(Color32::WHITE).strong());
+                                            let pwd_ph = t!("vault.pwd_placeholder").to_string();
+                                            render_accessible_input(
+                                                ui,
+                                                egui::Id::NULL.with("vault_pwd_input"),
+                                                &mut self.vault_password_input,
+                                                &pwd_ph,
+                                                false,
+                                                Some(180.0),
+                                                None,
+                                                !self.vault_show_password,
+                                                theme,
+                                            );
+                                            let eye = if self.vault_show_password { "🔒" } else { "👁" };
+                                            if ui.small_button(eye).clicked() {
+                                                self.vault_show_password = !self.vault_show_password;
+                                            }
+                                        });
+                                        ui.add_space(4.0);
+                                        ui.label(egui::RichText::new(t!("vault.pwd_notice")).size(10.0).italics().color(theme.text_secondary));
+                                    });
+
+                                ui.add_space(6.0);
+
+                                // 3. Exporter le profil courant vers un fichier coffre
+                                egui::Frame::new()
+                                    .fill(theme.control_bg)
+                                    .stroke(egui::Stroke::new(1.0, theme.border_subtle))
+                                    .corner_radius(egui::CornerRadius::same(8))
+                                    .inner_margin(egui::Margin::symmetric(10, 8))
+                                    .show(ui, |ui| {
+                                        ui.label(egui::RichText::new(t!("vault.export_header")).size(11.0).color(Color32::WHITE).strong());
+                                        ui.add_space(4.0);
+
+                                        ui.horizontal(|ui| {
+                                            ui.label(egui::RichText::new(t!("vault.profile_name_label")).size(11.0).color(theme.text_secondary));
+                                            let pname_ph = t!("vault.profile_name_placeholder").to_string();
+                                            render_accessible_input(
+                                                ui,
+                                                egui::Id::NULL.with("vault_pname_input"),
+                                                &mut self.vault_profile_name_input,
+                                                &pname_ph,
+                                                false,
+                                                Some(160.0),
+                                                None,
+                                                false,
+                                                theme,
+                                            );
+
+                                            let export_btn = ui.button(egui::RichText::new(t!("vault.export_btn")).strong().color(theme.accent));
+                                            if export_btn.clicked() {
+                                                let pwd = self.vault_password_input.trim();
+                                                if pwd.is_empty() {
+                                                    self.vault_status_message = Some((t!("vault.export_pwd_required").to_string(), true));
+                                                    play_earcon(Earcon::Warning);
+                                                } else {
+                                                    let name = self.vault_profile_name_input.trim();
+                                                    let clean_name = if name.is_empty() { "MonProfil" } else { name };
+                                                    let package = crate::fs_util::bundle_current_user_profile(clean_name);
+
+                                                    let export_dir = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME"))
+                                                        .map(|h| std::path::PathBuf::from(h).join("Downloads"))
+                                                        .unwrap_or_else(|_| std::path::PathBuf::from("."));
+                                                    let dest = export_dir.join(format!("{clean_name}.vault"));
+
+                                                    match crate::fs_util::export_profile_to_vault_file(&package, pwd, &dest) {
+                                                        Ok(()) => {
+                                                            self.vault_status_message = Some((t!("vault.export_success", path = dest.display()).to_string(), false));
+                                                            play_earcon(Earcon::Success);
+                                                        }
+                                                        Err(e) => {
+                                                            self.vault_status_message = Some((t!("vault.export_err", err = e).to_string(), true));
+                                                            play_earcon(Earcon::Error);
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        });
+                                    });
+
+                                if let Some((ref msg, is_err)) = self.vault_status_message {
+                                    ui.add_space(4.0);
+                                    let col = if is_err { Color32::from_rgb(255, 110, 110) } else { Color32::from_rgb(0, 230, 118) };
+                                    ui.label(egui::RichText::new(msg).size(11.0).color(col).strong());
+                                }
+
+                                ui.add_space(8.0);
+                                ui.horizontal(|ui| {
+                                    let close_btn = ui.button(t!("ui.btn_close"));
+                                    let close_id = ui.make_persistent_id("dwell_close_vault_tab");
+                                    if make_widget_accessible_and_activated(ui, &close_btn, theme.accent)
+                                        || apply_dwell_to_response(ui, &mut self.dwell_state, close_id, &close_btn)
+                                    {
+                                        self.show_api_key_modal = false;
+                                    }
+                                });
                             }
                         }
                     });

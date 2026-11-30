@@ -45,8 +45,8 @@ pub fn spatialize_mono_to_stereo(
 
     // 1. ILD (Interaural Level Difference) avec loi de panoramique à puissance constante (equal-power)
     let pan_angle = (x_norm + 1.0) * 0.25 * std::f32::consts::PI; // [0, PI/2]
-    let mut gain_left = pan_angle.cos();
-    let mut gain_right = pan_angle.sin();
+    let gain_left = pan_angle.cos();
+    let gain_right = pan_angle.sin();
 
     // 2. ITD (Interaural Time Difference) : retard physique entre les deux oreilles
     // Modèle de Woodworth : retard max de ~0.65 ms pour un azimut de 90°

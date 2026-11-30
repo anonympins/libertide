@@ -12,6 +12,7 @@ pub enum SettingsTab {
     Devices,
     Keybindings,
     HomeAutomation,
+    Profiles,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
