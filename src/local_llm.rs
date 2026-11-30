@@ -422,7 +422,7 @@ const DEFAULT_INTERNAL_VLM_PORT: u16 = 8088;
 async fn is_vlm_server_alive(port: u16) -> bool {
     let url = format!("http://127.0.0.1:{}/health", port);
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_millis(800))
+        .timeout(Duration::from_millis(300))
         .build()
         .unwrap_or_default();
     client.get(&url).send().await.map_or(false, |r| r.status().is_success())
@@ -717,18 +717,22 @@ pub async fn query_vlm_multimodal(
         eprintln!("[VLM Multimodal Erreur] Aucune image data URI fournie !");
         return Err("Aucune image fournie pour l'analyse VLM".to_string());
     }
-    for (idx, uri) in image_data_uris.iter().enumerate() {
+
+    // Déduplication stricte des images d'entrée
+    let mut unique_uris: Vec<String> = Vec::new();
+    for uri in image_data_uris {
+        let trimmed = uri.trim();
+        if !trimmed.is_empty() && !unique_uris.iter().any(|u| u == trimmed) {
+            unique_uris.push(trimmed.to_string());
+        }
+    }
+
+    for (idx, uri) in unique_uris.iter().enumerate() {
         let preview: String = uri.chars().take(80).collect();
         println!("[VLM Multimodal Image #{}] Taille: {} octets | Préfixe: '{}...'", idx + 1, uri.len(), preview);
     }
 
-    // 1. Route prioritaire : Endpoint multimodal réel (llama-server --mmproj, Ollama ou endpoint configuré)
-    if find_local_vlm_model_file().is_some() {
-        if let Ok(embedded_endpoint) = ensure_embedded_vlm_server_running(DEFAULT_INTERNAL_VLM_PORT).await {
-            std::env::set_var("QWENVL_ENDPOINT", &embedded_endpoint);
-        }
-    }
-
+    // 1. ROUTE 1 : Endpoints VLM multimodaux réels (serveur dédié, llama-server --mmproj, Ollama)
     let explicit_endpoint = std::env::var("QWENVL_ENDPOINT")
         .ok()
         .or_else(|| crate::fs_util::read_env_var_from_file(".env", "QWENVL_ENDPOINT"))
@@ -743,14 +747,14 @@ pub async fn query_vlm_multimodal(
     let explicit_key = crate::fs_util::get_secret("QWENVL_API_KEY")
         .unwrap_or_default();
 
-    let fast_client = reqwest::Client::builder()
-        .timeout(Duration::from_millis(2500))
+    let vlm_client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(45))
         .build()
         .unwrap_or_else(|_| reqwest::Client::new());
 
     if let Some(endpoint) = explicit_endpoint.as_deref() {
-        println!("[VLM] [Route 1/3] Tentative sur l'endpoint configuré : {} (modèle: {})", endpoint, explicit_model);
-        match send_vlm_request(&fast_client, endpoint, &explicit_model, &explicit_key, prompt, image_data_uris).await {
+        println!("[VLM] [Route 1] Tentative sur l'endpoint configuré : {} (modèle: {})", endpoint, explicit_model);
+        match send_vlm_request(&vlm_client, endpoint, &explicit_model, &explicit_key, prompt, &unique_uris).await {
             Ok(res) => return Ok(clean_vlm_description(&res)),
             Err(e) => {
                 eprintln!("[VLM] Échec de l'endpoint configuré ({endpoint}): {e}");
@@ -758,17 +762,72 @@ pub async fn query_vlm_multimodal(
         }
     }
 
+    // 2. ROUTE 2 : Qwen-VL local (serveur VLM intégré ou moteur LocalLlamaEngine en mémoire)
+    println!("[VLM] [Route 2] Tentative d'analyse avec Qwen-VL local...");
+
+    // 2.a : Tentative de lancement / appel du serveur VLM intégré (llama-server --mmproj sur 8088)
+    if let Ok(embedded_ep) = ensure_embedded_vlm_server_running(DEFAULT_INTERNAL_VLM_PORT).await {
+        println!("[VLM] Serveur VLM local intégré disponible sur {embedded_ep}...");
+        match send_vlm_request(&vlm_client, &embedded_ep, &explicit_model, &explicit_key, prompt, &unique_uris).await {
+            Ok(res) => return Ok(clean_vlm_description(&res)),
+            Err(e) => {
+                eprintln!("[VLM] Échec de la requête sur le serveur VLM intégré ({embedded_ep}): {e}");
+            }
+        }
+    }
+
+    // 2.b : Tentative directe via le moteur Qwen-VL local (LocalLlamaEngine chargé en mémoire vive)
+    if is_vlm_ready() || find_local_vlm_model_file().is_some() || is_vlm_grounding_enabled() {
+        println!("[VLM] Exécution sur le modèle Qwen-VL local...");
+        let prompt_owned = prompt.to_string();
+        let uris_cloned = unique_uris.clone();
+        let etx_cloned = event_tx.cloned();
+
+        let local_res: Result<String, String> = tokio::task::spawn_blocking(move || {
+            let enriched_prompt = enrich_prompt_with_local_visual_ocr(&prompt_owned, &uris_cloned);
+            if !is_vlm_ready() {
+                ensure_vlm_loaded_sync(etx_cloned.as_ref())?;
+            }
+            if let Some(answer) = query_vlm_grounding_local(&enriched_prompt) {
+                let cleaned = clean_vlm_description(&answer);
+                if !cleaned.is_empty() {
+                    return Ok(cleaned);
+                }
+            }
+            Err("Le modèle Qwen-VL local a retourné une réponse vide.".to_string())
+        }).await.unwrap_or_else(|e| Err(format!("Tâche bloquante interrompue: {e}")));
+
+        match local_res {
+            Ok(cleaned) => return Ok(cleaned),
+            Err(e) => {
+                eprintln!("[VLM] Échec ou non-initialisation de Qwen-VL local : {e}");
+            }
+        }
+    } else {
+        println!("[VLM] Qwen-VL local n'est pas initialisé et aucun modèle local n'a été détecté.");
+    }
+
+    // 3. ROUTE 3 : Sondes sur les ports locaux alternatifs (Ollama, etc.)
+    // N'interviennent que si Qwen-VL local a échoué ou n'était pas initialisé
+    println!("[VLM] [Route 3] Qwen-VL local indisponible ou en échec, activation des sondes de ports locaux alternatifs...");
+    let fast_client = reqwest::Client::builder()
+        .timeout(Duration::from_millis(1500))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new());
+
     let candidate_local_endpoints = [
+        "http://127.0.0.1:11434/v1/chat/completions",
         "http://127.0.0.1:8000/v1/chat/completions",
         "http://127.0.0.1:8080/v1/chat/completions",
+        "http://127.0.0.1:8088/v1/chat/completions",
     ];
 
     for local_ep in candidate_local_endpoints {
         if explicit_endpoint.as_deref() == Some(local_ep) {
             continue;
         }
-        println!("[VLM] Sonde rapide du port local alternatif : {}", local_ep);
-        if let Ok(res) = send_vlm_request(&fast_client, local_ep, &explicit_model, &explicit_key, prompt, image_data_uris).await {
+        println!("[VLM] Sonde du port local alternatif : {}", local_ep);
+        if let Ok(res) = send_vlm_request(&fast_client, local_ep, &explicit_model, &explicit_key, prompt, &unique_uris).await {
             let cleaned = clean_vlm_description(&res);
             if !cleaned.is_empty() {
                 return Ok(cleaned);
@@ -776,16 +835,17 @@ pub async fn query_vlm_multimodal(
         }
     }
 
-    // 2. Repli Vision Cloud (OpenAI / GLM)
+    // 4. ROUTE 4 : Repli Vision Cloud (OpenAI / GLM)
     let cfg = crate::overlay::resolve_llm_config();
-    println!("[VLM] [Route 2/3] Vérification provider Vision Cloud : provider={:?}, endpoint={}, has_key={}", cfg.provider, cfg.endpoint, !cfg.api_key.is_empty());
+    println!("[VLM] [Route 4] Vérification provider Vision Cloud : provider={:?}, endpoint={}, has_key={}", cfg.provider, cfg.endpoint, !cfg.api_key.is_empty());
     if !cfg.api_key.is_empty() && (cfg.provider == crate::types::LlmProvider::OpenAI || cfg.provider == crate::types::LlmProvider::Glm) {
         println!("[VLM] Bascule sur le provider vision cloud : {:?} ({})", cfg.provider, cfg.endpoint);
         let cloud_client = reqwest::Client::builder()
             .timeout(Duration::from_secs(30))
             .build()
             .map_err(|e| format!("Erreur création client HTTP VLM: {e}"))?;
-        match send_vlm_request(&cloud_client, &cfg.endpoint, &cfg.model, &cfg.api_key, prompt, image_data_uris).await {
+        let cloud_model = if cfg.model.is_empty() { "gpt-4o" } else { &cfg.model };
+        match send_vlm_request(&cloud_client, &cfg.endpoint, cloud_model, &cfg.api_key, prompt, &unique_uris).await {
             Ok(res) => return Ok(clean_vlm_description(&res)),
             Err(e) => {
                 eprintln!("[VLM] Échec du provider vision cloud ({}) : {e}", cfg.endpoint);
@@ -793,30 +853,7 @@ pub async fn query_vlm_multimodal(
         }
     }
 
-    // 3. Repli de secours : Inférence OCR locale si aucun serveur multimodal externe n'est disponible
-    println!("[VLM] [Route 3/3] Repli sur le moteur OCR textuel local...");
-    let prompt_owned = prompt.to_string();
-    let uris_cloned = image_data_uris.to_vec();
-    let etx_cloned = event_tx.cloned();
-
-    let local_res: Result<String, String> = tokio::task::spawn_blocking(move || {
-        let enriched_prompt = enrich_prompt_with_local_visual_ocr(&prompt_owned, &uris_cloned);
-        if !is_vlm_ready() {
-            ensure_vlm_loaded_sync(etx_cloned.as_ref())?;
-        }
-        if let Some(answer) = query_vlm_grounding_local(&enriched_prompt) {
-            let cleaned = clean_vlm_description(&answer);
-            if !cleaned.is_empty() {
-                return Ok(cleaned);
-            }
-        }
-        Err("Le modèle VLM local a retourné une réponse vide.".to_string())
-    }).await.unwrap_or_else(|e| Err(format!("Tâche bloquante interrompue: {e}")));
-
-    match local_res {
-        Ok(cleaned) => Ok(cleaned),
-        Err(e) => Err(format!("Aucune méthode d'analyse VLM n'a pu aboutir : {e}")),
-    }
+    Err("Aucune méthode d'analyse VLM n'a pu aboutir (modèle local indisponible, ports locaux inactifs et provider distant inaccessible).".to_string())
 }
 
 /// Nettoie la description visuelle retournée par le LLM pour éliminer les formules robotiques
@@ -892,20 +929,124 @@ pub fn clean_vlm_description(raw: &str) -> String {
     cleaned.trim().to_string()
 }
 
+/// Analyse les caractéristiques visuelles globales des pixels (format, proportions, luminance et teinte dominante)
+fn analyze_image_visual_properties(pixels: &[u8], w: u32, h: u32) -> String {
+    if w == 0 || h == 0 || pixels.len() < (w * h * 4) as usize {
+        return "image aux dimensions non standard".to_string();
+    }
+
+    let aspect_ratio = w as f32 / h.max(1) as f32;
+    let ratio_desc = if (aspect_ratio - 16.0 / 9.0).abs() < 0.12 {
+        "en 16:9"
+    } else if (aspect_ratio - 16.0 / 10.0).abs() < 0.08 {
+        "en 16:10"
+    } else if (aspect_ratio - 4.0 / 3.0).abs() < 0.08 {
+        "en 4:3"
+    } else if aspect_ratio > 1.85 {
+        "panoramique large"
+    } else if aspect_ratio > 1.15 {
+        "paysage"
+    } else if (aspect_ratio - 1.0).abs() < 0.15 {
+        "carré"
+    } else if (aspect_ratio - 9.0 / 16.0).abs() < 0.12 {
+        "en 9:16 (format smartphone vertical)"
+    } else {
+        "portrait (vertical)"
+    };
+
+    // Échantillonnage représentatif régulier (jusqu'à 4096 points) pour un calcul instantané (<1ms)
+    let total_pixels = (w * h) as usize;
+    let step = (total_pixels / 4096).max(1);
+    let mut sum_r = 0u64;
+    let mut sum_g = 0u64;
+    let mut sum_b = 0u64;
+    let mut count = 0u64;
+
+    for i in (0..total_pixels).step_by(step) {
+        let idx = i * 4;
+        if idx + 2 < pixels.len() {
+            sum_r += pixels[idx] as u64;
+            sum_g += pixels[idx + 1] as u64;
+            sum_b += pixels[idx + 2] as u64;
+            count += 1;
+        }
+    }
+
+    if count == 0 {
+        return format!("format {ratio_desc}");
+    }
+
+    let avg_r = sum_r as f32 / count as f32;
+    let avg_g = sum_g as f32 / count as f32;
+    let avg_b = sum_b as f32 / count as f32;
+
+    let lum = avg_r * 0.299 + avg_g * 0.587 + avg_b * 0.114;
+    let lum_desc = if lum < 65.0 {
+        "fond de site sombre"
+    } else if lum < 110.0 {
+        "ambiance plutôt sombre"
+    } else if lum > 195.0 {
+        "fond très clair / blanc"
+    } else if lum > 145.0 {
+        "ambiance claire et lumineuse"
+    } else {
+        "luminosité moyenne"
+    };
+
+    let max_val = avg_r.max(avg_g).max(avg_b);
+    let min_val = avg_r.min(avg_g).min(avg_b);
+    let color_desc = if max_val - min_val < 18.0 {
+        "à tonalité neutre"
+    } else if avg_b > avg_r + 15.0 && avg_b > avg_g + 10.0 {
+        "à dominante bleue"
+    } else if avg_r > avg_g + 20.0 && avg_r > avg_b + 20.0 {
+        "à dominante rouge"
+    } else if avg_g > avg_r + 15.0 && avg_g > avg_b + 15.0 {
+        "à dominante verte"
+    } else if avg_r > avg_b + 20.0 && avg_g > avg_b + 15.0 {
+        "à dominante jaune / ambrée"
+    } else if avg_r > avg_g + 15.0 && avg_b > avg_g + 15.0 {
+        "à dominante violette / pourpre"
+    } else {
+        "aux couleurs contrastées"
+    };
+
+    format!("{lum_desc} {color_desc} {ratio_desc}")
+}
+
+fn get_image_pixels(uri: &str) -> Option<(Vec<u8>, u32, u32)> {
+    let trimmed = uri.trim();
+    let p = Path::new(trimmed);
+    if p.is_file() {
+        if let Some(res) = crate::ocr::load_image_file_rgba(p) {
+            return Some(res);
+        }
+    }
+    let b64 = if let Some(comma_pos) = trimmed.find(',') {
+        &trimmed[comma_pos + 1..]
+    } else if !trimmed.contains(' ') && trimmed.len() > 60 {
+        trimmed
+    } else {
+        return None;
+    };
+    let img_bytes = base64_decode_simple(b64).ok()?;
+    decode_image_bytes_to_pixels(&img_bytes)
+}
+
 fn enrich_prompt_with_local_visual_ocr(prompt: &str, image_data_uris: &[String]) -> String {
     let mut enriched = prompt.to_string();
     for (i, uri) in image_data_uris.iter().enumerate() {
-        if let Some(comma_pos) = uri.find(',') {
-            let b64_part = &uri[comma_pos + 1..];
-            if let Ok(img_bytes) = base64_decode_simple(b64_part) {
-                if let Some((raw_pixels, w, h)) = decode_image_bytes_to_pixels(&img_bytes) {
-                    // Intégrer uniquement le texte lisible s'il est présent, sans lister de coordonnées ni de boîtes visuelles
-                    let ocr_text = crate::ocr::extract_text_from_rgba(&raw_pixels, w as usize, h as usize);
-                    let clean_ocr = ocr_text.trim();
-                    if !clean_ocr.is_empty() {
-                        enriched.push_str(&format!("\n\n[Texte lisible extrait de l'image #{}] :\n{}", i + 1, clean_ocr));
-                    }
-                }
+        if let Some((raw_pixels, w, h)) = get_image_pixels(uri) {
+            let visual_summary = analyze_image_visual_properties(&raw_pixels, w, h);
+            enriched.push_str(&format!(
+                "\n\n[Fiche d'analyse visuelle de l'image #{}] :\n- Caractéristiques : {}\n- Résolution : {}x{} px",
+                i + 1, visual_summary, w, h
+            ));
+
+            let ocr_text = crate::ocr::extract_text_from_rgba(&raw_pixels, w as usize, h as usize);
+            let clean_ocr = ocr_text.trim();
+            if !clean_ocr.is_empty() {
+                enriched.push_str(&format!("\n- Texte lisible extrait par OCR :\n{}", clean_ocr));
             }
         }
     }
@@ -1003,17 +1144,17 @@ fn decode_bmp_in_memory(bytes: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
             if bit_count == 24 {
                 let src_idx = x * 3;
                 if src_idx + 2 < row.len() {
-                    pixels[dst_idx] = row[src_idx];         // B
+                    pixels[dst_idx] = row[src_idx + 2];     // R
                     pixels[dst_idx + 1] = row[src_idx + 1]; // G
-                    pixels[dst_idx + 2] = row[src_idx + 2]; // R
+                    pixels[dst_idx + 2] = row[src_idx];     // B
                     pixels[dst_idx + 3] = 255;              // A
                 }
             } else if bit_count == 32 {
                 let src_idx = x * 4;
                 if src_idx + 3 < row.len() {
-                    pixels[dst_idx] = row[src_idx];         // B
+                    pixels[dst_idx] = row[src_idx + 2];     // R
                     pixels[dst_idx + 1] = row[src_idx + 1]; // G
-                    pixels[dst_idx + 2] = row[src_idx + 2]; // R
+                    pixels[dst_idx + 2] = row[src_idx];     // B
                     pixels[dst_idx + 3] = row[src_idx + 3]; // A
                 }
             }

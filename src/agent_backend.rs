@@ -1540,7 +1540,7 @@ pub fn spawn_agent_backend(
                                         let candidate = slice_before[start_idx..].trim().trim_matches(['"', '\'', '«', '»', '<', '>']);
                                         if candidate.len() >= ext.len() + 1 {
                                             let p = std::path::Path::new(candidate);
-                                            if p.is_file() && !path_candidates.contains(&candidate.to_string()) {
+                                            if p.is_file() && !path_candidates.iter().any(|c: &String| c.eq_ignore_ascii_case(candidate)) {
                                                 path_candidates.push(candidate.to_string());
                                             } else if let Some((found, _)) = crate::fs_util::find_file_in_workspace(candidate) {
                                                 if !path_candidates.contains(&found) {
@@ -1556,8 +1556,9 @@ pub fn spawn_agent_backend(
                                 for c in clean_prompt.chars() {
                                     if c == '"' || c == '\'' || c == '«' || c == '»' {
                                         if in_q {
-                                            if !cur_q.trim().is_empty() {
-                                                path_candidates.push(cur_q.trim().to_string());
+                                            let q_trimmed = cur_q.trim();
+                                            if !q_trimmed.is_empty() && !path_candidates.iter().any(|c: &String| c.eq_ignore_ascii_case(q_trimmed)) {
+                                                path_candidates.push(q_trimmed.to_string());
                                             }
                                             cur_q.clear();
                                             in_q = false;
@@ -1638,11 +1639,13 @@ pub fn spawn_agent_backend(
                                                 path_cand.to_path_buf()
                                             };
                                             println!("[VLM] Vérification candidate image : \"{}\" (résolu: {}, existe: {})", cand, p_resolved.display(), p_resolved.is_file());
-                                            if let Some(uri) = crate::ocr::image_file_to_data_uri(&p_resolved) {
-                                                println!("[VLM] Image locale chargée avec succès en bitmap : \"{}\"", p_resolved.display());
-                                                let preview: String = uri.chars().take(80).collect();
-                                                println!("[VLM] URI bitmap générée (longueur: {} octets, début: '{}...')", uri.len(), preview);
-                                                image_uris.push(uri);
+                                            if !image_uris.iter().any(|u: &String| u.contains(&cand.replace('\\', "/"))) {
+                                                if let Some(uri) = crate::ocr::image_file_to_data_uri(&p_resolved) {
+                                                    println!("[VLM] Image locale chargée avec succès en bitmap : \"{}\"", p_resolved.display());
+                                                    let preview: String = uri.chars().take(80).collect();
+                                                    println!("[VLM] URI bitmap générée (longueur: {} octets, début: '{}...')", uri.len(), preview);
+                                                    image_uris.push(uri);
+                                                }
                                             } else if p_resolved.is_file() {
                                                 eprintln!("[VLM Erreur] image_file_to_data_uri a renvoyé None pour le fichier existant \"{}\"", p_resolved.display());
                                             }
@@ -1721,15 +1724,47 @@ pub fn spawn_agent_backend(
                                     let prev_vlm_context = {
                                         let hist_guard = history.lock().await;
                                         hist_guard.iter().rev().take(4).rev()
-                                            .map(|m| format!("{}: {}", if m.role == "assistant" { "Assistant" } else { "Utilisateur" }, m.content))
+                                            .filter_map(|m| {
+                                                if m.role == "user" {
+                                                    let clean = local_llm::extract_clean_user_message(&m.content).trim();
+                                                    if !clean.is_empty() && !clean.starts_with('[') {
+                                                        Some(format!("Utilisateur: {clean}"))
+                                                    } else {
+                                                        None
+                                                    }
+                                                } else if m.role == "assistant" {
+                                                    let clean = if let Ok(val) = serde_json::from_str::<serde_json::Value>(&m.content) {
+                                                        val.get("narration").and_then(|n| n.as_str()).unwrap_or("").trim().to_string()
+                                                    } else {
+                                                        m.content.trim().to_string()
+                                                    };
+                                                    if !clean.is_empty() && !clean.starts_with('{') {
+                                                        Some(format!("Assistant: {clean}"))
+                                                    } else {
+                                                        None
+                                                    }
+                                                } else {
+                                                    None
+                                                }
+                                            })
                                             .collect::<Vec<_>>()
                                             .join("\n")
                                     };
 
-                                    let vlm_prompt = if !prev_vlm_context.trim().is_empty() {
+                                    let vlm_prompt = if has_attached_image {
+                                        if !prev_vlm_context.trim().is_empty() {
+                                            format!(
+                                                "Contexte de la discussion :\n{}\n\nQuestion de l'utilisateur sur la nouvelle image fournie : \"{}\".\nDécris précisément ce que représente cette image en répondant à la question.",
+                                                truncate_with_notice(&prev_vlm_context, 800),
+                                                clean_prompt
+                                            )
+                                        } else {
+                                            format!("Analyse cette image pour répondre précisément à la question : \"{}\". Décris fidèlement ce qu'elle représente (sujet, composition, texte, couleurs, détails clés).", clean_prompt)
+                                        }
+                                    } else if !prev_vlm_context.trim().is_empty() {
                                         format!(
-                                            "Contexte de la conversation précédente :\n{}\n\nAnalyse cette image pour répondre à la nouvelle demande : \"{}\". Apporte des détails complémentaires et décris précisément ce qui n'a pas encore été développé avec repères spatiaux (gauche, droite, centre, haut, bas).",
-                                            truncate_with_notice(&prev_vlm_context, 1500),
+                                            "Contexte de la discussion :\n{}\n\nAnalyse cette image ou vue d'écran pour répondre à la demande : \"{}\". Décris les éléments visuels avec précision.",
+                                            truncate_with_notice(&prev_vlm_context, 800),
                                             clean_prompt
                                         )
                                     } else {
