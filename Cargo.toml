@@ -1,12 +1,13 @@
 [package]
 name = "libertide"
-version = "0.9.1"
+version = "0.9.2"
 edition = "2021"
 
 [features]
-default = ["sherpa", "whisper"]
+default = ["sherpa", "whisper", "native-tls"]
 vulkan = ["llama-cpp-2/vulkan"]
 metal = ["llama-cpp-2/metal"]
+native-tls = ["dep:native-tls"]
 sherpa = ["dep:sherpa-rs", "sherpa-rs/tts"]
 whisper = ["dep:whisper-rs"]
 
@@ -24,6 +25,7 @@ llama-cpp-2 = { version = "0.1" }
 sherpa-rs = { version = "0.6.8", optional = true, features = ["tts"] }
 rdev = "0.5.3"
 keyring = "4.2.0"
+native-tls = { version = "0.2", optional = true }
 
 nokhwa = { version = "0.10.11", features = ["input-msmf", "nokhwa-bindings-macos", "nokhwa-bindings-linux", "nokhwa-bindings-windows"]}
 ort = "2.0.0-rc.9"

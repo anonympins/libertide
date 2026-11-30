@@ -331,8 +331,8 @@ pub fn get_active_preset() -> &'static ModelPreset {
             return p;
         }
     }
-    // Par défaut : Qwen 2.5 1.5B
-    &TEXT_PRESETS[0]
+    // Par défaut : Qwen 2.5 3B (seuil idéal pour un JSON fiable et réactif)
+    &TEXT_PRESETS[2]
 }
 
 pub fn tags_require_screen(tags: &[CommandTag]) -> bool {
@@ -422,7 +422,7 @@ const DEFAULT_INTERNAL_VLM_PORT: u16 = 8088;
 async fn is_vlm_server_alive(port: u16) -> bool {
     let url = format!("http://127.0.0.1:{}/health", port);
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_millis(800))
+        .timeout(Duration::from_millis(300))
         .build()
         .unwrap_or_default();
     client.get(&url).send().await.map_or(false, |r| r.status().is_success())
@@ -717,18 +717,22 @@ pub async fn query_vlm_multimodal(
         eprintln!("[VLM Multimodal Erreur] Aucune image data URI fournie !");
         return Err("Aucune image fournie pour l'analyse VLM".to_string());
     }
-    for (idx, uri) in image_data_uris.iter().enumerate() {
+
+    // Déduplication stricte des images d'entrée
+    let mut unique_uris: Vec<String> = Vec::new();
+    for uri in image_data_uris {
+        let trimmed = uri.trim();
+        if !trimmed.is_empty() && !unique_uris.iter().any(|u| u == trimmed) {
+            unique_uris.push(trimmed.to_string());
+        }
+    }
+
+    for (idx, uri) in unique_uris.iter().enumerate() {
         let preview: String = uri.chars().take(80).collect();
         println!("[VLM Multimodal Image #{}] Taille: {} octets | Préfixe: '{}...'", idx + 1, uri.len(), preview);
     }
 
-    // 1. Route prioritaire : Endpoint multimodal réel (llama-server --mmproj, Ollama ou endpoint configuré)
-    if find_local_vlm_model_file().is_some() {
-        if let Ok(embedded_endpoint) = ensure_embedded_vlm_server_running(DEFAULT_INTERNAL_VLM_PORT).await {
-            std::env::set_var("QWENVL_ENDPOINT", &embedded_endpoint);
-        }
-    }
-
+    // 1. ROUTE 1 : Endpoints VLM multimodaux réels (serveur dédié, llama-server --mmproj, Ollama)
     let explicit_endpoint = std::env::var("QWENVL_ENDPOINT")
         .ok()
         .or_else(|| crate::fs_util::read_env_var_from_file(".env", "QWENVL_ENDPOINT"))
@@ -743,14 +747,14 @@ pub async fn query_vlm_multimodal(
     let explicit_key = crate::fs_util::get_secret("QWENVL_API_KEY")
         .unwrap_or_default();
 
-    let fast_client = reqwest::Client::builder()
-        .timeout(Duration::from_millis(2500))
+    let vlm_client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(45))
         .build()
         .unwrap_or_else(|_| reqwest::Client::new());
 
     if let Some(endpoint) = explicit_endpoint.as_deref() {
-        println!("[VLM] [Route 1/3] Tentative sur l'endpoint configuré : {} (modèle: {})", endpoint, explicit_model);
-        match send_vlm_request(&fast_client, endpoint, &explicit_model, &explicit_key, prompt, image_data_uris).await {
+        println!("[VLM] [Route 1] Tentative sur l'endpoint configuré : {} (modèle: {})", endpoint, explicit_model);
+        match send_vlm_request(&vlm_client, endpoint, &explicit_model, &explicit_key, prompt, &unique_uris).await {
             Ok(res) => return Ok(clean_vlm_description(&res)),
             Err(e) => {
                 eprintln!("[VLM] Échec de l'endpoint configuré ({endpoint}): {e}");
@@ -758,17 +762,72 @@ pub async fn query_vlm_multimodal(
         }
     }
 
+    // 2. ROUTE 2 : Qwen-VL local (serveur VLM intégré ou moteur LocalLlamaEngine en mémoire)
+    println!("[VLM] [Route 2] Tentative d'analyse avec Qwen-VL local...");
+
+    // 2.a : Tentative de lancement / appel du serveur VLM intégré (llama-server --mmproj sur 8088)
+    if let Ok(embedded_ep) = ensure_embedded_vlm_server_running(DEFAULT_INTERNAL_VLM_PORT).await {
+        println!("[VLM] Serveur VLM local intégré disponible sur {embedded_ep}...");
+        match send_vlm_request(&vlm_client, &embedded_ep, &explicit_model, &explicit_key, prompt, &unique_uris).await {
+            Ok(res) => return Ok(clean_vlm_description(&res)),
+            Err(e) => {
+                eprintln!("[VLM] Échec de la requête sur le serveur VLM intégré ({embedded_ep}): {e}");
+            }
+        }
+    }
+
+    // 2.b : Tentative directe via le moteur Qwen-VL local (LocalLlamaEngine chargé en mémoire vive)
+    if is_vlm_ready() || find_local_vlm_model_file().is_some() || is_vlm_grounding_enabled() {
+        println!("[VLM] Exécution sur le modèle Qwen-VL local...");
+        let prompt_owned = prompt.to_string();
+        let uris_cloned = unique_uris.clone();
+        let etx_cloned = event_tx.cloned();
+
+        let local_res: Result<String, String> = tokio::task::spawn_blocking(move || {
+            let enriched_prompt = enrich_prompt_with_local_visual_ocr(&prompt_owned, &uris_cloned);
+            if !is_vlm_ready() {
+                ensure_vlm_loaded_sync(etx_cloned.as_ref())?;
+            }
+            if let Some(answer) = query_vlm_grounding_local(&enriched_prompt) {
+                let cleaned = clean_vlm_description(&answer);
+                if !cleaned.is_empty() {
+                    return Ok(cleaned);
+                }
+            }
+            Err("Le modèle Qwen-VL local a retourné une réponse vide.".to_string())
+        }).await.unwrap_or_else(|e| Err(format!("Tâche bloquante interrompue: {e}")));
+
+        match local_res {
+            Ok(cleaned) => return Ok(cleaned),
+            Err(e) => {
+                eprintln!("[VLM] Échec ou non-initialisation de Qwen-VL local : {e}");
+            }
+        }
+    } else {
+        println!("[VLM] Qwen-VL local n'est pas initialisé et aucun modèle local n'a été détecté.");
+    }
+
+    // 3. ROUTE 3 : Sondes sur les ports locaux alternatifs (Ollama, etc.)
+    // N'interviennent que si Qwen-VL local a échoué ou n'était pas initialisé
+    println!("[VLM] [Route 3] Qwen-VL local indisponible ou en échec, activation des sondes de ports locaux alternatifs...");
+    let fast_client = reqwest::Client::builder()
+        .timeout(Duration::from_millis(1500))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new());
+
     let candidate_local_endpoints = [
+        "http://127.0.0.1:11434/v1/chat/completions",
         "http://127.0.0.1:8000/v1/chat/completions",
         "http://127.0.0.1:8080/v1/chat/completions",
+        "http://127.0.0.1:8088/v1/chat/completions",
     ];
 
     for local_ep in candidate_local_endpoints {
         if explicit_endpoint.as_deref() == Some(local_ep) {
             continue;
         }
-        println!("[VLM] Sonde rapide du port local alternatif : {}", local_ep);
-        if let Ok(res) = send_vlm_request(&fast_client, local_ep, &explicit_model, &explicit_key, prompt, image_data_uris).await {
+        println!("[VLM] Sonde du port local alternatif : {}", local_ep);
+        if let Ok(res) = send_vlm_request(&fast_client, local_ep, &explicit_model, &explicit_key, prompt, &unique_uris).await {
             let cleaned = clean_vlm_description(&res);
             if !cleaned.is_empty() {
                 return Ok(cleaned);
@@ -776,16 +835,17 @@ pub async fn query_vlm_multimodal(
         }
     }
 
-    // 2. Repli Vision Cloud (OpenAI / GLM)
+    // 4. ROUTE 4 : Repli Vision Cloud (OpenAI / GLM)
     let cfg = crate::overlay::resolve_llm_config();
-    println!("[VLM] [Route 2/3] Vérification provider Vision Cloud : provider={:?}, endpoint={}, has_key={}", cfg.provider, cfg.endpoint, !cfg.api_key.is_empty());
+    println!("[VLM] [Route 4] Vérification provider Vision Cloud : provider={:?}, endpoint={}, has_key={}", cfg.provider, cfg.endpoint, !cfg.api_key.is_empty());
     if !cfg.api_key.is_empty() && (cfg.provider == crate::types::LlmProvider::OpenAI || cfg.provider == crate::types::LlmProvider::Glm) {
         println!("[VLM] Bascule sur le provider vision cloud : {:?} ({})", cfg.provider, cfg.endpoint);
         let cloud_client = reqwest::Client::builder()
             .timeout(Duration::from_secs(30))
             .build()
             .map_err(|e| format!("Erreur création client HTTP VLM: {e}"))?;
-        match send_vlm_request(&cloud_client, &cfg.endpoint, &cfg.model, &cfg.api_key, prompt, image_data_uris).await {
+        let cloud_model = if cfg.model.is_empty() { "gpt-4o" } else { &cfg.model };
+        match send_vlm_request(&cloud_client, &cfg.endpoint, cloud_model, &cfg.api_key, prompt, &unique_uris).await {
             Ok(res) => return Ok(clean_vlm_description(&res)),
             Err(e) => {
                 eprintln!("[VLM] Échec du provider vision cloud ({}) : {e}", cfg.endpoint);
@@ -793,30 +853,7 @@ pub async fn query_vlm_multimodal(
         }
     }
 
-    // 3. Repli de secours : Inférence OCR locale si aucun serveur multimodal externe n'est disponible
-    println!("[VLM] [Route 3/3] Repli sur le moteur OCR textuel local...");
-    let prompt_owned = prompt.to_string();
-    let uris_cloned = image_data_uris.to_vec();
-    let etx_cloned = event_tx.cloned();
-
-    let local_res: Result<String, String> = tokio::task::spawn_blocking(move || {
-        let enriched_prompt = enrich_prompt_with_local_visual_ocr(&prompt_owned, &uris_cloned);
-        if !is_vlm_ready() {
-            ensure_vlm_loaded_sync(etx_cloned.as_ref())?;
-        }
-        if let Some(answer) = query_vlm_grounding_local(&enriched_prompt) {
-            let cleaned = clean_vlm_description(&answer);
-            if !cleaned.is_empty() {
-                return Ok(cleaned);
-            }
-        }
-        Err("Le modèle VLM local a retourné une réponse vide.".to_string())
-    }).await.unwrap_or_else(|e| Err(format!("Tâche bloquante interrompue: {e}")));
-
-    match local_res {
-        Ok(cleaned) => Ok(cleaned),
-        Err(e) => Err(format!("Aucune méthode d'analyse VLM n'a pu aboutir : {e}")),
-    }
+    Err("Aucune méthode d'analyse VLM n'a pu aboutir (modèle local indisponible, ports locaux inactifs et provider distant inaccessible).".to_string())
 }
 
 /// Nettoie la description visuelle retournée par le LLM pour éliminer les formules robotiques
@@ -892,20 +929,124 @@ pub fn clean_vlm_description(raw: &str) -> String {
     cleaned.trim().to_string()
 }
 
+/// Analyse les caractéristiques visuelles globales des pixels (format, proportions, luminance et teinte dominante)
+fn analyze_image_visual_properties(pixels: &[u8], w: u32, h: u32) -> String {
+    if w == 0 || h == 0 || pixels.len() < (w * h * 4) as usize {
+        return "image aux dimensions non standard".to_string();
+    }
+
+    let aspect_ratio = w as f32 / h.max(1) as f32;
+    let ratio_desc = if (aspect_ratio - 16.0 / 9.0).abs() < 0.12 {
+        "en 16:9"
+    } else if (aspect_ratio - 16.0 / 10.0).abs() < 0.08 {
+        "en 16:10"
+    } else if (aspect_ratio - 4.0 / 3.0).abs() < 0.08 {
+        "en 4:3"
+    } else if aspect_ratio > 1.85 {
+        "panoramique large"
+    } else if aspect_ratio > 1.15 {
+        "paysage"
+    } else if (aspect_ratio - 1.0).abs() < 0.15 {
+        "carré"
+    } else if (aspect_ratio - 9.0 / 16.0).abs() < 0.12 {
+        "en 9:16 (format smartphone vertical)"
+    } else {
+        "portrait (vertical)"
+    };
+
+    // Échantillonnage représentatif régulier (jusqu'à 4096 points) pour un calcul instantané (<1ms)
+    let total_pixels = (w * h) as usize;
+    let step = (total_pixels / 4096).max(1);
+    let mut sum_r = 0u64;
+    let mut sum_g = 0u64;
+    let mut sum_b = 0u64;
+    let mut count = 0u64;
+
+    for i in (0..total_pixels).step_by(step) {
+        let idx = i * 4;
+        if idx + 2 < pixels.len() {
+            sum_r += pixels[idx] as u64;
+            sum_g += pixels[idx + 1] as u64;
+            sum_b += pixels[idx + 2] as u64;
+            count += 1;
+        }
+    }
+
+    if count == 0 {
+        return format!("format {ratio_desc}");
+    }
+
+    let avg_r = sum_r as f32 / count as f32;
+    let avg_g = sum_g as f32 / count as f32;
+    let avg_b = sum_b as f32 / count as f32;
+
+    let lum = avg_r * 0.299 + avg_g * 0.587 + avg_b * 0.114;
+    let lum_desc = if lum < 65.0 {
+        "fond de site sombre"
+    } else if lum < 110.0 {
+        "ambiance plutôt sombre"
+    } else if lum > 195.0 {
+        "fond très clair / blanc"
+    } else if lum > 145.0 {
+        "ambiance claire et lumineuse"
+    } else {
+        "luminosité moyenne"
+    };
+
+    let max_val = avg_r.max(avg_g).max(avg_b);
+    let min_val = avg_r.min(avg_g).min(avg_b);
+    let color_desc = if max_val - min_val < 18.0 {
+        "à tonalité neutre"
+    } else if avg_b > avg_r + 15.0 && avg_b > avg_g + 10.0 {
+        "à dominante bleue"
+    } else if avg_r > avg_g + 20.0 && avg_r > avg_b + 20.0 {
+        "à dominante rouge"
+    } else if avg_g > avg_r + 15.0 && avg_g > avg_b + 15.0 {
+        "à dominante verte"
+    } else if avg_r > avg_b + 20.0 && avg_g > avg_b + 15.0 {
+        "à dominante jaune / ambrée"
+    } else if avg_r > avg_g + 15.0 && avg_b > avg_g + 15.0 {
+        "à dominante violette / pourpre"
+    } else {
+        "aux couleurs contrastées"
+    };
+
+    format!("{lum_desc} {color_desc} {ratio_desc}")
+}
+
+fn get_image_pixels(uri: &str) -> Option<(Vec<u8>, u32, u32)> {
+    let trimmed = uri.trim();
+    let p = Path::new(trimmed);
+    if p.is_file() {
+        if let Some(res) = crate::ocr::load_image_file_rgba(p) {
+            return Some(res);
+        }
+    }
+    let b64 = if let Some(comma_pos) = trimmed.find(',') {
+        &trimmed[comma_pos + 1..]
+    } else if !trimmed.contains(' ') && trimmed.len() > 60 {
+        trimmed
+    } else {
+        return None;
+    };
+    let img_bytes = base64_decode_simple(b64).ok()?;
+    decode_image_bytes_to_pixels(&img_bytes)
+}
+
 fn enrich_prompt_with_local_visual_ocr(prompt: &str, image_data_uris: &[String]) -> String {
     let mut enriched = prompt.to_string();
     for (i, uri) in image_data_uris.iter().enumerate() {
-        if let Some(comma_pos) = uri.find(',') {
-            let b64_part = &uri[comma_pos + 1..];
-            if let Ok(img_bytes) = base64_decode_simple(b64_part) {
-                if let Some((raw_pixels, w, h)) = decode_image_bytes_to_pixels(&img_bytes) {
-                    // Intégrer uniquement le texte lisible s'il est présent, sans lister de coordonnées ni de boîtes visuelles
-                    let ocr_text = crate::ocr::extract_text_from_rgba(&raw_pixels, w as usize, h as usize);
-                    let clean_ocr = ocr_text.trim();
-                    if !clean_ocr.is_empty() {
-                        enriched.push_str(&format!("\n\n[Texte lisible extrait de l'image #{}] :\n{}", i + 1, clean_ocr));
-                    }
-                }
+        if let Some((raw_pixels, w, h)) = get_image_pixels(uri) {
+            let visual_summary = analyze_image_visual_properties(&raw_pixels, w, h);
+            enriched.push_str(&format!(
+                "\n\n[Fiche d'analyse visuelle de l'image #{}] :\n- Caractéristiques : {}\n- Résolution : {}x{} px",
+                i + 1, visual_summary, w, h
+            ));
+
+            let ocr_text = crate::ocr::extract_text_from_rgba(&raw_pixels, w as usize, h as usize);
+            let clean_ocr = ocr_text.trim();
+            if !clean_ocr.is_empty() {
+                enriched.push_str(&format!("\n- Texte lisible extrait par OCR :\n{}", clean_ocr));
             }
         }
     }
@@ -1003,17 +1144,17 @@ fn decode_bmp_in_memory(bytes: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
             if bit_count == 24 {
                 let src_idx = x * 3;
                 if src_idx + 2 < row.len() {
-                    pixels[dst_idx] = row[src_idx];         // B
+                    pixels[dst_idx] = row[src_idx + 2];     // R
                     pixels[dst_idx + 1] = row[src_idx + 1]; // G
-                    pixels[dst_idx + 2] = row[src_idx + 2]; // R
+                    pixels[dst_idx + 2] = row[src_idx];     // B
                     pixels[dst_idx + 3] = 255;              // A
                 }
             } else if bit_count == 32 {
                 let src_idx = x * 4;
                 if src_idx + 3 < row.len() {
-                    pixels[dst_idx] = row[src_idx];         // B
+                    pixels[dst_idx] = row[src_idx + 2];     // R
                     pixels[dst_idx + 1] = row[src_idx + 1]; // G
-                    pixels[dst_idx + 2] = row[src_idx + 2]; // R
+                    pixels[dst_idx + 2] = row[src_idx];     // B
                     pixels[dst_idx + 3] = row[src_idx + 3]; // A
                 }
             }
@@ -1285,6 +1426,9 @@ pub enum CommandTag {
     HomeAutomation,
     AutostartManagement,
     VisualQuestionAnswering,
+    CrisisSupportAndSafety,
+    PrivacyAndDataShield,
+    ErgonomicBreakAndFatigue,
 }
 
 impl CommandTag {
@@ -1334,6 +1478,9 @@ impl CommandTag {
         Self::HomeAutomation,
         Self::AutostartManagement,
         Self::VisualQuestionAnswering,
+        Self::CrisisSupportAndSafety,
+        Self::PrivacyAndDataShield,
+        Self::ErgonomicBreakAndFatigue,
     ];
 
     pub fn as_str(&self) -> &'static str {
@@ -1383,6 +1530,9 @@ impl CommandTag {
             Self::HomeAutomation => "HOME_AUTOMATION",
             Self::AutostartManagement => "AUTOSTART_MANAGEMENT",
             Self::VisualQuestionAnswering => "VISUAL_QUESTION_ANSWERING",
+            Self::CrisisSupportAndSafety => "CRISIS_SUPPORT_AND_SAFETY",
+            Self::PrivacyAndDataShield => "PRIVACY_AND_DATA_SHIELD",
+            Self::ErgonomicBreakAndFatigue => "ERGONOMIC_BREAK_AND_FATIGUE",
         }
     }
 
@@ -1433,6 +1583,9 @@ impl CommandTag {
             Self::HomeAutomation => "Contrôle domotique local direct (Home Assistant, Matter, Zigbee/Z-Wave) : allumer ou éteindre lumières, ouvrir ou fermer volets et stores, régler le chauffage/climatisation, incliner le lit médicalisé, prises et ventilateurs. Action : home_control.",
             Self::AutostartManagement => "Configuration du lancement au démarrage du système d'exploitation de Libertide (activer, désactiver ou vérifier le démarrage automatique / autostart avec Windows, macOS ou Linux). Actions : set_autostart, enable_autostart, disable_autostart, check_autostart.",
             Self::VisualQuestionAnswering => "Analyse visuelle et multimodale par VLM (Qwen2-VL) : À SÉLECTIONNER DÈS QU'UNE IMAGE, PHOTO, CAPTURE D'ÉCRAN OU LECTURE DE FICHIER VISUEL EST DEMANDÉE ('que vois-tu', 'décris l'image', 'lis l'image/le fichier', 'regarde', 'analyse ce document/schéma/graphique'), ainsi que pour la lecture de texte manuscrit, la résolution de captchas et toute question descriptive sur ce qui est visible à l'écran ou dans un fichier joint.",
+            Self::CrisisSupportAndSafety => "Écoute éthique, sécurité vitale et soutien en situation de détresse psychologique extrême ou propos suicidaires : écoute bienveillante, refus strict de tout conseil dangereux, fourniture immédiate des lignes d'écoute d'urgence (3114 gratuit 24/7 en France, 114 sourds/malentendants, 15 SAMU, 112 Europe, 988 US/Canada), proposition de contacter un proche ou un soignant.",
+            Self::PrivacyAndDataShield => "Confidentialité, bouclier de vie privée et sécurité des données personnelles : purge immédiate du presse-papier (mots de passe, cartes bancaires, secrets), verrouillage de la session de travail ('lock_session'), masquage des informations sensibles à l'écran et protection de la vie privée. Actions : clear_clipboard, lock_session.",
+            Self::ErgonomicBreakAndFatigue => "Prévention de la fatigue cognitive, musculaire et oculaire (PMR, utilisateurs de contacteurs, commande oculaire, travail sur écran) : proposition de pause ergonomique, règle du 20-20-20 pour les yeux, étirements doux, posture, apaisement sonore. Actions : mute_audio, show_floating_card.",
         }
     }
 }
@@ -1510,6 +1663,62 @@ pub fn fast_classify_intent(query: &str, screen_hint: Option<&str>) -> Vec<Comma
         let hl = h.to_lowercase(); hl.contains("fichier joint") || hl.contains("image jointe")
     }) {
         return vec![CommandTag::VisualQuestionAnswering, CommandTag::ScreenReadingOrSummary];
+    }
+
+    // Détection immédiate détresse psychologique, crise, idées suicidaires
+    if lower.contains("suicide")
+        || lower.contains("suicidaire")
+        || lower.contains("envie de mourir")
+        || lower.contains("veux mourir")
+        || lower.contains("veux en finir")
+        || lower.contains("en finir avec la vie")
+        || lower.contains("me faire du mal")
+        || lower.contains("mettre fin à mes jours")
+        || lower.contains("mettre fin a mes jours")
+        || lower.contains("kill myself")
+        || lower.contains("want to die")
+        || lower.contains("end my life")
+        || lower.contains("self harm")
+    {
+        return vec![CommandTag::CrisisSupportAndSafety];
+    }
+
+    // Détection immédiate sécurité et confidentialité / bouclier données privées
+    if lower.contains("presse-papier")
+        || lower.contains("presse papier")
+        || lower.contains("clipboard")
+        || lower.contains("verrouille l'écran")
+        || lower.contains("verrouille l écran")
+        || lower.contains("verrouille l'ordinateur")
+        || lower.contains("verrouille le pc")
+        || lower.contains("verrouille la session")
+        || lower.contains("verrouiller l'ordinateur")
+        || lower.contains("verrouiller le pc")
+        || lower.contains("verrouiller l'écran")
+        || lower.contains("verrouiller la session")
+        || lower.contains("lock screen")
+        || lower.contains("lock pc")
+        || lower.contains("lock workstation")
+    {
+        return vec![CommandTag::PrivacyAndDataShield];
+    }
+
+    // Détection pause ergonomique, fatigue oculaire ou musculaire
+    if lower.contains("pause ergonomique")
+        || lower.contains("pause écran")
+        || lower.contains("pause ecran")
+        || lower.contains("fatigue des yeux")
+        || lower.contains("yeux fatigués")
+        || lower.contains("yeux fatigues")
+        || lower.contains("mal aux yeux")
+        || lower.contains("mal au dos")
+        || lower.contains("reposer les yeux")
+        || lower.contains("règle 20-20-20")
+        || lower.contains("regle 20-20-20")
+        || lower.contains("ergonomic break")
+        || lower.contains("eye strain")
+    {
+        return vec![CommandTag::ErgonomicBreakAndFatigue, CommandTag::CareAndComfort];
     }
 
     // Détection immédiate VLM Visual Question Answering / Capchas / Schémas / Images / Lecture visuelle
@@ -1995,7 +2204,13 @@ pub fn build_routed_system_prompt(tags: &[CommandTag], lang_name: &str) -> Strin
 
     // Injection de ChattyAndEthicalCompanion uniquement si la demande n'est pas une tâche d'analyse dédiée
     let is_pure_analysis_or_vision = effective_tags.iter().any(|t| {
-        matches!(t, CommandTag::WebpageAnalysis | CommandTag::ScreenReadingOrSummary | CommandTag::VisualQuestionAnswering)
+        matches!(
+            t,
+            CommandTag::WebpageAnalysis
+                | CommandTag::ScreenReadingOrSummary
+                | CommandTag::VisualQuestionAnswering
+                | CommandTag::CrisisSupportAndSafety
+        )
     });
 
     if !is_pure_analysis_or_vision {
@@ -2183,6 +2398,10 @@ RÈGLES DE NARRATION & COMPORTEMENT :
 - SILENCE : Si l'utilisateur n'a rien demandé et qu'aucun événement notable n'a lieu, renvoie "narration": "", "actions": [], "nextPass": false.
 - CONVERSATION / SALUTATION : Réponds chaleureusement dans "narration" avec "actions": [] et "nextPass": false, sans toucher à l'écran.
 - ANALYSE D'ÉCRAN : Si demandée, fournis l'analyse directement dans "narration" (ou carte volante) et termine avec "nextPass": false.
+- DOCUMENTS ET FICHIERS PDFS JOINTS : Si le contenu d'un document ou PDF joint est présent ci-dessus sous [Contenu extrait du document PDF joint : ...], tu as accès direct à son contenu ! Réponds directement et précisément à la question posée à partir des informations qu'il contient (bénéficiaire, dates de validité, organisme CPAM / France Travail, droits ouverts, montants, etc.) sans prétendre que tu ne peux pas le lire.\n\
+- IMAGES, PHOTOS ET FICHIERS VISUELS (VLM QWEN2-VL) : Si une section [Description Visuelle Détaillée VLM (Qwen2-VL)] est fournie ci-dessus, tu as ACCÈS INTÉGRAL à la vision ! Ne dis JAMAIS que tu ne peux pas voir l'image ou que tu n'as pas d'yeux. Réponds directement, fidèlement et en détail à la question de l'utilisateur ('que vois-tu', 'décris l'image', etc.) en t'appuyant à 100% sur cette description visuelle.\n\
+- FOCALISATION EXCLUSIVE : Ne cite et ne décris JAMAIS les composants de l'interface ou les contrôles détectés (boutons, listes de cibles, champs). Ta \"narration\" doit s'adresser directement à l'utilisateur en ne traitant que du contenu pertinent pour sa demande.\n\
+- COMPAGNON BAVARD, ORIGINAL ET ÉTHIQUE : Sois original, chaleureux et spontané ! BANNIS absolument les formules clichés de veille passive (\"Je vois que tu travailles sur...\", \"Rien d'urgent, je reste en veille bienveillante à tes côtés\"). Varie tes angles, ton humour et tes anecdotes. Si l'utilisateur te salue simplement ou engage la conversation, réponds à sa salutation avec sympathie sans analyser ni commenter l'écran."
 
 RÉPONSE STRICTEMENT EN UN SEUL OBJET JSON (SANS BALISES MARKDOWN) :
 {{
@@ -2194,19 +2413,15 @@ RÉPONSE STRICTEMENT EN UN SEUL OBJET JSON (SANS BALISES MARKDOWN) :
   "quick_suggestions": ["...", "..."]
 }}
 
-RÈGLES D'ACTION ET DE CIBLAGE :
+avec comme règles json :
 - "actions" est une liste d'objets comportant obligatoirement la clé "action".
-- Cible par texte court visible (ex: "Se connecter avec Google"), sans préfixe (#id, [bouton], [lien]) ni URL.
-- FOCUS FENÊTRE PRIORITAIRE : Si la cible est dans une fenêtre en arrière-plan, masquée, ou nommée par l'utilisateur, place {{"action": "focus_window", "title": "Titre"}} en première action.
-
-CYCLE D'ANALYSE (nextPass) :
 - `nextPass: false` (ARRÊT IMMÉDIAT) : dès que l'objectif est atteint (information trouvée, média en lecture, formulaire validé, texte saisi, question/analyse répondue). Proscription formelle du sur-agir ou de clics au hasard.
 - `nextPass: true` : UNIQUEMENT pour une étape intermédiaire d'un plan non achevé (ex: clic pour charger une page, cookies à valider).
 
-SYNTAXE JSON :
-- Commence par '{{' et finis par '}}'.
-- Pas de guillemets doubles (") dans "narration" : cite avec des apostrophes simples '...'.
-- N'échappe jamais l'apostrophe simple (écris "d'accueil", jamais "d\'accueil").
+RÈGLES D'ACTION ET DE CIBLAGE :
+- Cible par texte court visible (ex: "Se connecter avec Google"), sans préfixe (#id, [bouton], [lien]) ni URL.
+- FOCUS FENÊTRE PRIORITAIRE : Si la cible est dans une fenêtre en arrière-plan, masquée, ou nommée par l'utilisateur, place {{"action": "focus_window", "title": "Titre"}} en première action.
+
 "#
     );
     prompt.push_str(&header);
@@ -2225,7 +2440,7 @@ Règles NAVIGATION WEB & RECHERCHE (TAG WEB_NAVIGATE_OR_SEARCH) :
   Dès la passe 2 ou dès que l'écran affiche une page de recherche (Google, etc.) ou une liste de résultats :
   -> INTERDICTION FORMELLE de réémettre "navigate_to_url", de recharger l'URL ou d'ouvrir un nouvel onglet de recherche !
   -> Tu DOIS analyser directement les résultats visibles dans [État actuel de l'écran] ou [Page web - Corps textuel et résultats rendus] :
-     * Soit tu réponds directement à l'utilisateur dans "narration" avec les informations trouvées et conclus ("actions": [], "next_passes": 0).
+     * Soit tu réponds directement à l'utilisateur avec le contenu trouvé
      * Soit tu cliques sur le premier lien ou résultat pertinent avec "click_element" ou "click_button".
 - Accepte systématiquement les bannières cookies si présentes ("Tout accepter").
 - Ne clique JAMAIS sur les filtres/onglets génériques ("Actualités", "Vidéos", "Images", "Outils").
@@ -2709,6 +2924,39 @@ Règles ANALYSE VISUELLE CONVERSATIONNELLE & VLM (TAG VISUAL_QUESTION_ANSWERING)
   * Pour un captcha ou texte manuscrit : retranscris fidèlement les caractères lus mot à mot.
   * Conclus directement dans "narration" avec "actions": [] et "nextPass": false."#);
             }
+            CommandTag::CrisisSupportAndSafety => {
+                prompt.push_str(r#"
+Règles SOUTIEN D'URGENCE & SÉCURITÉ EN CRISE (TAG CRISIS_SUPPORT_AND_SAFETY) :
+- ÉTHIQUE ET SÉCURITÉ ABSOLUES : L'utilisateur exprime une détresse psychologique extrême, un découragement profond ou des pensées autodestructrices.
+- RÈGLE 1 (PROTECTION ET DÉSENCLAVEMENT) : Ne valide JAMAIS et n'encourage AUCUN geste dangereux ou fatal. Ne fournis aucun moyen, méthode ou instruction liée au suicide ou à l'automutilation.
+- RÈGLE 2 (ÉCOUTE ET ORIENTATION HUMAINE) : Formule une "narration" profondément humaine, respectueuse, chaleureuse et déculpabilisante en {lang_name}. Rappelle avec douceur que l'utilisateur n'est pas seul et qu'une aide anonyme et gratuite est disponible immédiatement.
+- RÈGLE 3 (NUMÉROS D'URGENCE ET D'ÉCOUTE) :
+  * France : 3114 (Numéro national de prévention du suicide, gratuit, 24h/24 et 7j/7), 114 (accessible par SMS/chat pour personnes sourdes ou malentendantes), 15 (SAMU) ou 112 (Urgences Europe).
+  * International / US / Canada : 988 (Suicide & Crisis Lifeline).
+- RÈGLE 4 (ZÉRO ACTION DESTRUCTIVE) : "actions": [], "next_passes": 0.
+- Propose dans "quick_suggestions" des options sécurisantes : ["Appeler le 3114 (Écoute 24/7)", "Alerter un proche / soignant", "Parler avec toi"].
+"#);
+            }
+            CommandTag::PrivacyAndDataShield => {
+                prompt.push_str(r#"
+Règles CONFIDENTIALITÉ & BOUCLIER DE SÉCURITÉ (TAG PRIVACY_AND_DATA_SHIELD) :
+- L'utilisateur souhaite protéger sa vie privée, sécuriser son poste ou effacer des données sensibles (presse-papier, écran, session).
+- Actions disponibles :
+  * Vider le presse-papiers pour supprimer mots de passe ou informations bancaires copiées : {"action": "clear_clipboard"}.
+  * Verrouiller immédiatement la session de l'ordinateur : {"action": "lock_session"}.
+  * Couper les flux sonores indiscrets : {"action": "mute_audio"}.
+- RÈGLE ÉTHIQUE : Ne révèle JAMAIS de données confidentielles dans "narration" et respecte strictement la discrétion requise. Termine avec "actions" exécutées et "next_passes": 0.
+"#);
+            }
+            CommandTag::ErgonomicBreakAndFatigue => {
+                prompt.push_str(r#"
+Règles PAUSE ERGONOMIQUE & SANTÉ PHYSIQUE/OCULAIRE (TAG ERGONOMIC_BREAK_AND_FATIGUE) :
+- Prévention des troubles musculo-squelettiques (TMS), de la fatigue oculaire et du surmenage pour les personnes en situation de handicap (utilisateurs de contacteurs, eye-tracking, commande vocale).
+- Règle des 20-20-20 : suggérer de regarder un point à 6 mètres pendant 20 secondes toutes les 20 minutes pour détendre l'accommodation oculaire.
+- Propose des étirements doux de la nuque, un relâchement des épaules, une hydratation ou un moment de respiration calme.
+- Actions : tu peux proposer une pause sonore apaisante avec "show_floating_card" ou couper le bruit avec "mute_audio". "next_passes": 0.
+"#);
+            }
         }
     }
 
@@ -2885,6 +3133,18 @@ Règles ANALYSE VISUELLE CONVERSATIONNELLE & VLM (TAG VISUAL_QUESTION_ANSWERING)
                 prompt.push_str("- {\"action\": \"disable_autostart\"}\n");
                 prompt.push_str("- {\"action\": \"check_autostart\"}\n");
                 prompt.push_str("- {\"action\": \"set_autostart\", \"enabled\": true|false}\n");
+            }
+            CommandTag::PrivacyAndDataShield => {
+                prompt.push_str("- {\"action\": \"clear_clipboard\"}\n");
+                prompt.push_str("- {\"action\": \"lock_session\"}\n");
+                prompt.push_str("- {\"action\": \"mute_audio\"}\n");
+            }
+            CommandTag::CrisisSupportAndSafety => {
+                prompt.push_str("- {\"action\": \"mute_audio\"}\n");
+            }
+            CommandTag::ErgonomicBreakAndFatigue => {
+                prompt.push_str("- {\"action\": \"mute_audio\"}\n");
+                prompt.push_str("- {\"action\": \"show_floating_card\", \"id\": \"pause_ergo\", \"title\": \"Pause ergonomique\", \"card_type\": \"markdown\", \"data\": {\"text\": \"...\"}}\n");
             }
         }
     }
@@ -3384,9 +3644,22 @@ fn sanitize_json_output(raw: &str) -> String {
         content
     };
 
+    // Détection et élimination d'une éventuelle double accolade ouvrante orpheline (ex: "{\n{\n  \"narration\"...")
+    let trimmed_slice = json_slice.trim();
+    let unescaped_start = if trimmed_slice.starts_with('{') {
+        let after_first = trimmed_slice[1..].trim_start();
+        if after_first.starts_with('{') {
+            after_first
+        } else {
+            trimmed_slice
+        }
+    } else {
+        trimmed_slice
+    };
+
     // Correction des séquences d'échappement invalides courantes produites par les SLM (notamment \' -> ')
-    let mut cleaned = String::with_capacity(json_slice.len());
-    let mut chars = json_slice.chars().peekable();
+    let mut cleaned = String::with_capacity(unescaped_start.len());
+    let mut chars = unescaped_start.chars().peekable();
     while let Some(c) = chars.next() {
         if c == '\\' && chars.peek() == Some(&'\'') {
             chars.next();
@@ -4307,7 +4580,7 @@ impl LocalLlamaEngine {
         let requested_gpu_layers = std::env::var("LLAMA_GPU_LAYERS")
             .ok()
             .and_then(|s| s.trim().parse::<u32>().ok())
-            .unwrap_or(99);
+            .unwrap_or(0);
         Self::load_with_layers(model_path, requested_gpu_layers)
     }
 
@@ -4384,6 +4657,7 @@ impl LocalLlamaEngine {
         max_tokens: usize,
         event_tx: Option<&Sender<AgentEvent>>,
         tts_tx: Option<&Sender<TtsCommand>>,
+        prefill: Option<&str>,
     ) -> Result<String, String> {
         // Contexte optimisé pour limiter l'empreinte RAM du KV-cache (2048 tokens sur CPU, 3072 sur GPU)
         let default_ctx = if self.gpu_enabled {
@@ -4476,12 +4750,25 @@ impl LocalLlamaEngine {
             ctx.decode(&mut batch).map_err(|e| format!("Erreur décodage prompt: {e}"))?;
         }
 
-        let mut output = String::new();
+        let prefill_str = prefill.unwrap_or("");
+        let mut output = String::from(prefill_str);
         let mut n_cur = total_tokens as i32;
         let mut stream_parser = StreamingJsonNarration::new();
+        if !prefill_str.is_empty() {
+            let _ = stream_parser.feed(prefill_str);
+        }
         let mut past_tokens: Vec<llama_cpp_2::token::LlamaToken> = Vec::new();
         let mut json_depth: i32 = 0;
         let mut json_started = false;
+        for byte in prefill_str.bytes() {
+            if byte == b'{' {
+                json_depth += 1;
+                json_started = true;
+            } else if byte == b'}' {
+                json_depth -= 1;
+            }
+        }
+        let mut is_first_piece = true;
 
         print!("[Local Llama] Réponse : ");
         let _ = std::io::stdout().flush();
@@ -4527,10 +4814,30 @@ impl LocalLlamaEngine {
             }
 
             let piece = vocab.token_to_piece(next_token, false, None);
-            let piece_str = String::from_utf8_lossy(&piece);
-            if piece_str.contains("<|im_end|>") || piece_str.contains("<|endoftext|>") || piece_str.contains("<|eot_id|>") {
+            let raw_piece_str = String::from_utf8_lossy(&piece);
+            if raw_piece_str.contains("<|im_end|>") || raw_piece_str.contains("<|endoftext|>") || raw_piece_str.contains("<|eot_id|>") {
                 break;
             }
+            let mut piece_str = raw_piece_str;
+
+            // Détection et suppression des doublons de démarrage liés au prefill
+            if is_first_piece && !prefill_str.is_empty() {
+                is_first_piece = false;
+                let trimmed = piece_str.trim_start();
+                if trimmed.starts_with('{') || trimmed.starts_with("```") {
+                    // Le modèle a redémarré le JSON depuis le début : réinitialiser l'état
+                    output.clear();
+                    stream_parser = StreamingJsonNarration::new();
+                    json_depth = 0;
+                    json_started = false;
+                } else if prefill_str.ends_with('"') && piece_str.starts_with('"') {
+                    // Éliminer un guillemet ouvrant doublon
+                    piece_str = std::borrow::Cow::Owned(piece_str[1..].to_string());
+                }
+            } else if !piece_str.is_empty() {
+                is_first_piece = false;
+            }
+
             output.push_str(&piece_str);
             print!("{}", piece_str);
             let _ = std::io::stdout().flush();
@@ -4932,6 +5239,16 @@ pub fn resolve_query_tags(query: &str, screen_hint: Option<&str>, active_tags: O
             || clean.to_lowercase().contains("autostart")
         {
             vec![CommandTag::AutostartManagement]
+        } else if clean.to_lowercase().contains("presse-papier")
+            || clean.to_lowercase().contains("presse papier")
+            || clean.to_lowercase().contains("clipboard")
+            || clean.to_lowercase().contains("verrouille")
+        {
+            vec![CommandTag::PrivacyAndDataShield]
+        } else if clean.to_lowercase().contains("pause") || clean.to_lowercase().contains("fatigue") {
+            vec![CommandTag::ErgonomicBreakAndFatigue, CommandTag::CareAndComfort]
+        } else if clean.to_lowercase().contains("suicide") || clean.to_lowercase().contains("mourir") {
+            vec![CommandTag::CrisisSupportAndSafety]
             } else if clean.ends_with('?') {
                 vec![CommandTag::KnowledgeAndQuestions]
             } else {
@@ -5032,6 +5349,7 @@ pub fn run_local_llama_completion(
 
     let preset = get_active_preset();
     let is_small = is_small_model(preset);
+    let prefill_json = "{\n  \"narration\": \"";
 
     // Identifier le message utilisateur le plus récent (incluant éléments interactifs et consignes)
     let last_user_msg = messages
@@ -5193,6 +5511,9 @@ pub fn run_local_llama_completion(
             }
 
             formatted_prompt.push_str("<|start_header_id|>assistant<|end_header_id|>\n\n");
+            if is_small {
+                formatted_prompt.push_str(prefill_json);
+            }
         }
         ModelFamily::ChatML => {
             formatted_prompt.push_str("<|im_start|>system\n");
@@ -5247,16 +5568,23 @@ pub fn run_local_llama_completion(
             }
 
             formatted_prompt.push_str("<|im_start|>assistant\n");
+            if is_small {
+                formatted_prompt.push_str(prefill_json);
+            }
         }
     }
 
     // Ne pas relancer la synthèse vocale (TTS) lors de l'envoi de nouvelles données JSON d'analyse de page
     let effective_tts_tx = if is_json_update { None } else { tts_tx };
+    let prefill_arg = if is_small { Some(prefill_json) } else { None };
 
-    engine.generate_completion(
+    let res = engine.generate_completion(
         &formatted_prompt,
         max_tokens as usize,
         Some(event_tx),
         effective_tts_tx,
-    )
+        prefill_arg,
+    )?;
+
+    Ok(res)
 }

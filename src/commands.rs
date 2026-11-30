@@ -2478,6 +2478,14 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
                 let result = crate::home_automation::execute_medical_scene(scene);
                 feedback.push(result);
             }
+            AgentAction::ClearClipboard => {
+                set_clipboard_text("");
+                feedback.push("Presse-papiers purgé et vidé de manière sécurisée.".to_string());
+            }
+            AgentAction::LockSession => {
+                crate::home_automation::lock_workstation_os();
+                feedback.push("Session de l'ordinateur verrouillée.".to_string());
+            }
         }
     }
 
@@ -3222,6 +3230,14 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
             AgentAction::HomeScene { scene } => {
                 let result = crate::home_automation::execute_medical_scene(scene);
                 feedback.push(result);
+            }
+            AgentAction::ClearClipboard => {
+                set_clipboard_text("");
+                feedback.push("Presse-papiers purgé et vidé de manière sécurisée.".to_string());
+            }
+            AgentAction::LockSession => {
+                crate::home_automation::lock_workstation_os();
+                feedback.push("Session de l'ordinateur verrouillée.".to_string());
             }
             _ => {}
         }

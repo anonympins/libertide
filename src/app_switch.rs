@@ -9,7 +9,7 @@ use crate::ui;
 use crate::window_util::*;
 use crate::overlay::play_earcon_spatial;
 use crate::OverlayApp;
-use crate::fs_util::{read_env_var_from_file, write_env_var_to_file};
+use crate::fs_util::{write_env_var_to_file};
 
 pub static AUDITORY_SCANNING_ENABLED: AtomicBool = AtomicBool::new(true);
 
@@ -690,6 +690,11 @@ impl OverlayApp {
 
         let focused_target_idx = self.numbered_targets.first().map(|t| t.index);
         draw_screen_zones_and_targets(&zone_infos, &self.numbered_targets, self.zoom_factor, focused_target_idx);
+
+        // Carte sonore binaurale 3D (Spatial Audio Radar)
+        if crate::audio_player::is_auditory_beacon_map_enabled() && !self.numbered_targets.is_empty() {
+            crate::window_util::trigger_screen_auditory_beacon_sweep(&self.numbered_targets);
+        }
 
         let narration = if let Some(cur_zone) = self.switch_zones.get(cur_zone_idx) {
             format!("Zone 1 : {}", cur_zone.title)

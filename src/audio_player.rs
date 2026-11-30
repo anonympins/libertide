@@ -45,8 +45,8 @@ pub fn spatialize_mono_to_stereo(
 
     // 1. ILD (Interaural Level Difference) avec loi de panoramique à puissance constante (equal-power)
     let pan_angle = (x_norm + 1.0) * 0.25 * std::f32::consts::PI; // [0, PI/2]
-    let mut gain_left = pan_angle.cos();
-    let mut gain_right = pan_angle.sin();
+    let gain_left = pan_angle.cos();
+    let gain_right = pan_angle.sin();
 
     // 2. ITD (Interaural Time Difference) : retard physique entre les deux oreilles
     // Modèle de Woodworth : retard max de ~0.65 ms pour un azimut de 90°
@@ -54,10 +54,15 @@ pub fn spatialize_mono_to_stereo(
     let max_delay_samples = (max_delay_secs * sample_rate as f32).round() as usize;
     let delay_samples = ((x_norm.abs() * max_delay_samples as f32).round() as usize).min(max_delay_samples);
 
-    // 3. Filtre spectral d'élévation (effet de pavillon de l'oreille / Pinna) :
-    // Haut d'écran (y > 0) : accentuation de la clarté et des hautes fréquences (treble boost)
-    // Bas d'écran (y < 0) : son légèrement étouffé/plus mat (treble cut)
-    let elevation_brightness = 1.0 + (y_norm * 0.25);
+    // 3. Filtre spectral d'élévation HRTF (effet de pavillon / pinna et ombre corporelle) :
+    // - Haut d'écran (y_norm > 0) : accentuation de la brillance et des transitoires aiguës (effet de hauteur)
+    // - Bas d'écran (y_norm < 0) : filtrage passe-bas doux (son plus chaud, plus sombre et profond)
+    let elevation_brightness = (1.0 + y_norm * 0.35).clamp(0.65, 1.35);
+    let lp_alpha = if y_norm < 0.0 {
+        (0.40 + 0.60 * (1.0 + y_norm)).clamp(0.35, 1.0)
+    } else {
+        1.0
+    };
 
     let out_len = (mono_samples.len() + max_delay_samples) * 2;
     let mut stereo = vec![0.0f32; out_len];
@@ -66,6 +71,8 @@ pub fn spatialize_mono_to_stereo(
     let shadow_alpha = (0.28 + 0.42 * (1.0 - x_norm.abs())).clamp(0.15, 0.95);
     let mut left_filter_state = 0.0f32;
     let mut right_filter_state = 0.0f32;
+    let mut lp_filter_state = 0.0f32;
+    let mut prev_sample = 0.0f32;
 
     // Attribution des retards : si le son vient de droite, l'oreille gauche a du retard (et vice-versa)
     let (left_offset, right_offset) = if x_norm >= 0.0 {
@@ -75,7 +82,16 @@ pub fn spatialize_mono_to_stereo(
     };
 
     for (i, &sample) in mono_samples.iter().enumerate() {
-        let shaped = sample * elevation_brightness;
+        // Formage spectral d'élévation
+        let shaped = if y_norm > 0.0 {
+            let diff = sample - prev_sample;
+            prev_sample = sample;
+            (sample + diff * (y_norm * 0.28)) * elevation_brightness
+        } else {
+            prev_sample = sample;
+            lp_filter_state += lp_alpha * (sample - lp_filter_state);
+            lp_filter_state * elevation_brightness
+        };
 
         // Oreille gauche
         let l_in = shaped * gain_left;
@@ -417,7 +433,38 @@ impl From<&crate::automation::SwitchWindowTarget> for AuditoryBeaconItem {
     }
 }
 
+impl From<&crate::ui::UiaElementInfo> for AuditoryBeaconItem {
+    fn from(e: &crate::ui::UiaElementInfo) -> Self {
+        let role = if e.is_button || e.is_tab {
+            BeaconRole::Button
+        } else if e.is_link {
+            BeaconRole::Link
+        } else if e.is_edit_or_textarea || e.is_input {
+            BeaconRole::TextInput
+        } else if e.is_slider {
+            BeaconRole::Slider
+        } else if e.is_toggle {
+            BeaconRole::CheckboxOrToggle
+        } else if e.is_media {
+            BeaconRole::Media
+        } else if e.is_label {
+            BeaconRole::Heading
+        } else {
+            BeaconRole::Other
+        };
+        Self {
+            click_x: e.click_x,
+            click_y: e.click_y,
+            role,
+            label: e.name.clone(),
+        }
+    }
+}
+
 const PENTATONIC_SCALE: &[f32] = &[
+    130.81,  // C3 (profond, bas d'écran)
+    146.83,  // D3
+    164.81,  // E3
     196.00,  // G3
     220.00,  // A3
     261.63,  // C4
@@ -434,16 +481,21 @@ const PENTATONIC_SCALE: &[f32] = &[
     1174.66, // D6
     1318.51, // E6
     1567.98, // G6
+    1760.00, // A6
+    2093.00, // C7 (éclatant, haut d'écran)
 ];
 
 fn synth_beacon_tone(role: BeaconRole, freq: f32, sample_rate: u32) -> Vec<f32> {
     let sr = sample_rate as f32;
     let dur_secs = match role {
-        BeaconRole::Window => 0.16,
-        BeaconRole::Button => 0.09,
-        BeaconRole::Link => 0.07,
-        BeaconRole::TextInput => 0.11,
-        BeaconRole::Heading => 0.13,
+        BeaconRole::Window => 0.18,
+        BeaconRole::Button => 0.10,
+        BeaconRole::Link => 0.08,
+        BeaconRole::TextInput => 0.12,
+        BeaconRole::Heading | BeaconRole::TextReader => 0.14,
+        BeaconRole::CheckboxOrToggle => 0.07,
+        BeaconRole::Slider => 0.11,
+        BeaconRole::Media => 0.13,
         _ => 0.08,
     };
     let total_samples = (dur_secs * sr) as usize;
@@ -457,34 +509,51 @@ fn synth_beacon_tone(role: BeaconRole, freq: f32, sample_rate: u32) -> Vec<f32> 
 
         let s = match role {
             BeaconRole::Window => {
-                let f1 = (t * freq * tau).sin() * 0.65;
-                let f0 = (t * (freq * 0.5) * tau).sin() * 0.35;
+                let f1 = (t * freq * tau).sin() * 0.60;
+                let f0 = (t * (freq * 0.5) * tau).sin() * 0.40;
                 (f1 + f0) * env * 0.70
             }
             BeaconRole::Button => {
-                let f1 = (t * freq * tau).sin() * 0.70;
-                let f2 = (t * freq * 2.0 * tau).sin() * 0.30;
-                (f1 + f2) * env * 0.80
+                let f1 = (t * freq * tau).sin() * 0.72;
+                let f2 = (t * freq * 2.0 * tau).sin() * 0.28;
+                let click = if progress < 0.08 { (1.0 - progress / 0.08) * 0.25 } else { 0.0 };
+                (f1 + f2 + click) * env * 0.85
             }
             BeaconRole::Link => {
-                let f1 = (t * freq * tau).sin() * 0.60;
-                let f3 = (t * freq * 3.0 * tau).sin() * 0.40;
-                (f1 + f3) * env * 0.65
+                let f1 = (t * freq * tau).sin() * 0.55;
+                let f3 = (t * freq * 3.0 * tau).sin() * 0.30;
+                let f5 = (t * freq * 5.0 * tau).sin() * 0.15;
+                (f1 + f3 + f5) * env * 0.75
             }
             BeaconRole::TextInput => {
-                let cur_f = freq * (1.0 - progress * 0.15);
-                let f1 = (t * cur_f * tau).sin();
+                let cur_f = freq * (1.0 - progress * 0.18);
+                let f1 = (t * cur_f * tau).sin() * 0.80;
+                let f2 = (t * (cur_f * 0.5) * tau).sin() * 0.20;
+                (f1 + f2) * env * 0.80
+            }
+            BeaconRole::Heading | BeaconRole::TextReader => {
+                let f1 = (t * freq * tau).sin() * 0.45;
+                let f2 = (t * freq * 2.0 * tau).sin() * 0.30;
+                let f3 = (t * freq * 2.756 * tau).sin() * 0.25;
+                (f1 + f2 + f3) * env * 0.75
+            }
+            BeaconRole::CheckboxOrToggle => {
+                let phase_mod = if progress < 0.45 { freq * 1.2 } else { freq };
+                let f1 = (t * phase_mod * tau).sin();
                 f1 * env * 0.75
             }
-            BeaconRole::Heading => {
-                let f1 = (t * freq * tau).sin() * 0.50;
-                let f2 = (t * freq * 2.0 * tau).sin() * 0.30;
-                let f4 = (t * freq * 4.0 * tau).sin() * 0.20;
-                (f1 + f2 + f4) * env * 0.70
+            BeaconRole::Slider => {
+                let cur_f = freq * (0.85 + progress * 0.30);
+                (t * cur_f * tau).sin() * env * 0.70
+            }
+            BeaconRole::Media => {
+                let f1 = (t * freq * tau).sin() * 0.60;
+                let f2 = (t * (freq * 1.5) * tau).sin() * 0.40;
+                (f1 + f2) * env * 0.70
             }
             _ => {
                 let f1 = (t * freq * tau).sin();
-                f1 * env * 0.60
+                f1 * env * 0.65
             }
         };
         out.push(s);
@@ -500,17 +569,24 @@ fn synth_breeze_sweep(duration_secs: f32, sample_rate: u32) -> Vec<f32> {
 
     let mut rng = 123456789u32;
     let mut smooth_noise = 0.0f32;
+    let mut carrier_phase = 0.0f32;
 
     for i in 0..total_samples {
         let t = i as f32 / total_samples as f32;
-        let env = (t * pi).sin().powf(1.4) * 0.045;
+        let env = (t * pi).sin().powf(1.2) * 0.042;
 
         rng = rng.wrapping_mul(1664525).wrapping_add(1013904223);
         let white = ((rng >> 16) as f32 / 32768.0) - 1.0;
-        smooth_noise += 0.08 * (white - smooth_noise);
+        smooth_noise += 0.06 * (white - smooth_noise);
 
-        let lfo = (t * 8.0 * pi).sin() * 0.25 + 0.75;
-        let sample = smooth_noise * env * lfo;
+        let carrier_freq = 320.0 + t * 220.0;
+        carrier_phase += 2.0 * pi * carrier_freq / sr;
+        if carrier_phase > 2.0 * pi {
+            carrier_phase -= 2.0 * pi;
+        }
+        let carrier = (carrier_phase).sin() * 0.015;
+
+        let sample = (smooth_noise * 0.85 + carrier) * env;
 
         let pan_angle = t * 0.5 * pi;
         let gain_left = pan_angle.cos();
@@ -542,18 +618,19 @@ pub fn generate_auditory_beacon_map(
     let mut clustered = Vec::new();
     for b in filtered_beacons {
         let too_close = clustered.iter().any(|c: &&AuditoryBeaconItem| {
-            (c.click_x - b.click_x).abs() < 45 && (c.click_y - b.click_y).abs() < 35
+            (c.click_x - b.click_x).abs() < 35 && (c.click_y - b.click_y).abs() < 28
         });
         if !too_close {
             clustered.push(b);
-            if clustered.len() >= 16 {
+            if clustered.len() >= 24 {
                 break;
             }
         }
     }
 
-    let sweep_dur = 0.55f32;
-    let total_dur = sweep_dur + 0.25f32;
+    // Balayage panoramique exact de 1.0 seconde (Radar Sonar 3D)
+    let sweep_dur = 1.00f32;
+    let total_dur = sweep_dur + 0.28f32;
     let total_samples = (total_dur * sample_rate as f32) as usize;
     let mut master_stereo = vec![0.0f32; total_samples * 2];
 
@@ -564,13 +641,13 @@ pub fn generate_auditory_beacon_map(
         }
     }
 
-    let beacon_gain = (0.50 / (clustered.len() as f32).sqrt().max(1.0)).clamp(0.12, 0.45);
+    let beacon_gain = (0.50 / (clustered.len() as f32).sqrt().max(1.0)).clamp(0.10, 0.42);
 
     for beacon in clustered {
         let x_ratio = (beacon.click_x as f32 / screen_width.max(1.0)).clamp(0.0, 1.0);
         let y_ratio = (beacon.click_y as f32 / screen_height.max(1.0)).clamp(0.0, 1.0);
 
-        let start_sample = (x_ratio * (sweep_dur - 0.10) * sample_rate as f32) as usize;
+        let start_sample = (x_ratio * (sweep_dur - 0.12) * sample_rate as f32) as usize;
         let scale_idx = ((1.0 - y_ratio) * (PENTATONIC_SCALE.len() - 1) as f32).round() as usize;
         let freq = PENTATONIC_SCALE[scale_idx.min(PENTATONIC_SCALE.len() - 1)];
 
@@ -613,6 +690,29 @@ pub fn play_auditory_beacon_map_for_targets(targets: &[crate::types::NumberedEle
 
     let (scr_w, scr_h) = crate::window_util::get_desktop_screen_dimensions();
     let beacons: Vec<AuditoryBeaconItem> = targets.iter().map(AuditoryBeaconItem::from).collect();
+    let sample_rate = 44100;
+    let stereo = generate_auditory_beacon_map(&beacons, scr_w, scr_h, sample_rate);
+    if let Some(player) = get_or_init_audio_player() {
+        player.play_stereo_samples(stereo, sample_rate);
+    }
+}
+
+pub fn play_auditory_beacon_map_for_ui_elements(elements: &[crate::ui::UiaElementInfo]) {
+    if !is_auditory_beacon_map_enabled() || elements.is_empty() {
+        return;
+    }
+    let now = Instant::now();
+    if let Ok(mut lock) = LAST_BEACON_SWEEP.lock() {
+        if let Some(last) = *lock {
+            if now.duration_since(last) < Duration::from_millis(650) {
+                return;
+            }
+        }
+        *lock = Some(now);
+    }
+
+    let (scr_w, scr_h) = crate::window_util::get_desktop_screen_dimensions();
+    let beacons: Vec<AuditoryBeaconItem> = elements.iter().map(AuditoryBeaconItem::from).collect();
     let sample_rate = 44100;
     let stereo = generate_auditory_beacon_map(&beacons, scr_w, scr_h, sample_rate);
     if let Some(player) = get_or_init_audio_player() {

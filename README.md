@@ -24,7 +24,7 @@
 
 **VIDEO :**
 
-[![Video](https://i.ibb.co/KzDQ9TCV/video-capture-t0000-00seg-4404.png)](https://youtu.be/Ozan2FyBZRI)
+[![Video](https://i.ibb.co/KzDQ9TCV/video-capture-t0000-00seg-4404.png)](https://youtu.be/22TXWJBLRN4)
 
 ---
 

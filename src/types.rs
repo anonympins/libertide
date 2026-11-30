@@ -974,6 +974,10 @@ pub enum AgentAction {
     HomeScene {
         scene: String,
     },
+    #[serde(alias = "clear_clipboard", alias = "empty_clipboard", alias = "purge_clipboard", alias = "vider_presse_papier")]
+    ClearClipboard,
+    #[serde(alias = "lock_session", alias = "lock_screen", alias = "lock_workstation", alias = "verrouiller_session", alias = "verrouiller_ecran")]
+    LockSession,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -1105,6 +1109,8 @@ impl QuickSuggestionItem {
                         Some(format!("Scénario domotique : {scene}"))
                     }
                 }
+                AgentAction::ClearClipboard => Some("Vider le presse-papier".to_string()),
+                AgentAction::LockSession => Some("Verrouiller la session".to_string()),
                 _ => None,
             },
         }
