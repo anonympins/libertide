@@ -1232,9 +1232,13 @@ impl OverlayApp {
     }
 
     pub fn start_recording<'a>(&mut self, _ctx: impl Into<Option<&'a egui::Context>>, play_sound: bool) {
-        if self.status == AgentStatus::EmergencyStopped || self.voice_is_recording_sample || self.mic_manually_disabled || self.has_mute_disability() || self.has_deaf_disability() {
+        if self.voice_is_recording_sample || self.has_mute_disability() || self.has_deaf_disability() {
             return;
         }
+        if self.status == AgentStatus::EmergencyStopped {
+            self.status = AgentStatus::Idle;
+        }
+        self.mic_manually_disabled = false;
         self.stop_speaking();
         IS_EMERGENCY_STOPPED.store(false, Ordering::SeqCst);
         self.continuous_mode = true;

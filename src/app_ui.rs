@@ -159,11 +159,17 @@ impl OverlayApp {
                         let prev_status = self.status;
                         let has_pending_twitch = self.active_tab == ActiveTab::Chat && !self.pending_twitch_speech.is_empty();
                         if !has_pending_twitch {
-                            self.status = new_status;
+                            // Si le micro est activement en cours d'enregistrement, un statut Idle
+                            // provenant du TTS ou d'une tâche d'arrière-plan ne doit pas écraser l'écoute active.
+                            if new_status == AgentStatus::Idle && self.is_recording {
+                                self.status = AgentStatus::Listening;
+                            } else {
+                                self.status = new_status;
+                            }
                         }
                         if new_status == AgentStatus::Listening {
                             self.is_recording = true;
-                        } else if new_status == AgentStatus::Idle {
+                        } else if new_status == AgentStatus::Idle && !self.is_recording {
                             self.is_recording = false;
                             if self.dictation_mode && self.switch_access_mode {
                                 if let Some(ref target) = self.dictation_origin_target {

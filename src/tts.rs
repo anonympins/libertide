@@ -2140,7 +2140,6 @@ pub fn spawn_tts_worker(event_tx: StdSender<AgentEvent>, initial_voice: VoiceGen
                 TtsCommand::Stop => {
                     composite_backend.stop();
                     set_tts_audio_level(0.0);
-                    let _ = event_tx.send(AgentEvent::StatusChanged(AgentStatus::Idle));
                 }
                 TtsCommand::Speak(raw_text) => {
                     composite_backend.stop();
