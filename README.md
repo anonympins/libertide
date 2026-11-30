@@ -1,7 +1,7 @@
 
 # <img src="public/favicon-256x256.png" width="64" alt="Libertide Overlay Interface" valign="middle"> Libertide
 > **Empowering everyone to use their computer with complete freedom and autonomy.**  
-> Libertide is a lightweight, high-performance assistive desktop overlay combining intelligent voice control, AI webcam & hardware eye-tracking with magnetic snapping, anti-tremor hover navigation, click-by-number badges, wireless single-switch access, virtual predictive keyboard, and local smart-home automation to eliminate physical barriers without requiring expensive proprietary hardware.
+> Libertide is a lightweight, high-performance assistive desktop overlay combining intelligent voice control, AI webcam & hardware eye-tracking with magnetic snapping, anti-tremor hover navigation, click-by-number badges, single & two-switch access, virtual predictive keyboard, encrypted portable vaults, local multimodal vision AI, and local smart-home automation to eliminate physical barriers without requiring expensive proprietary hardware.
 
 [![Version](https://img.shields.io/github/v/release/anonympins/libertide?label=Version)](https://github.com/anonympins/libertide/releases)
 [![License](https://img.shields.io/github/license/anonympins/libertide?label=License)](https://github.com/anonympins/libertide/blob/main/LICENSE)
@@ -65,7 +65,7 @@ Libertide runs as a **transparent, unobtrusive assistive overlay** displayed abo
   - **Two-Switch Step Scanning:** Switch 1 (Step / Tab / Space) manually advances focus; Switch 2 (Select / Enter) confirms the action, eliminating time-pressure anxiety.
   - **Auditory Scanning & Whispering:** Discretely announces control names and semantic roles (*"button"*, *"link"*, *"input field"*) through speech synthesis into earphones before validation, empowering blind single-switch users to navigate screen-free.
   - **Free Wireless Companion Gateway:** Instantly transforms any smartphone, tablet, or inexpensive ESP32 microcontroller into a wireless switch button (local WebSocket/HTTP/UDP server) with haptic vibration feedback.
-  - **Brain-Computer Interface (BCI / LSL):** Ingests real-time P300 event-related potentials and muscle contraction EMG signals with dynamic RMS baseline thresholding.
+  - **Brain-Computer Interface (BCI / LSL) & IIR Filtering:** Ingests real-time P300 markers and muscle contraction EMG streams conditioned through 2nd-order Direct Form II Transposed IIR filters: Butterworth bandpass (20–450 Hz) and dual-notch rejection (50 Hz & 60 Hz, Q=15.0) to eliminate electrical hum.
 
 ### 4. ⌨️ Predictive Virtual Keyboard & AAC Communication Board (ARASAAC)
 - **For Everyone:** An on-screen keyboard predicting next words and complete phrases before you finish typing, or a pictorial board you can click or scan.
@@ -76,41 +76,51 @@ Libertide runs as a **transparent, unobtrusive assistive overlay** displayed abo
 
 ### 5. 🎙️ 100% Private Voice Dictation & AI Companion (Zero Cloud)
 - **For Everyone:** Dictate emails, assignments, or documents effortlessly. Ask questions to your computer, and it responds with empathy and clarity.
-- **For Caregivers & Healthcare Institutions:** **Strict medical confidentiality (GDPR / Medical privacy)**:
+- **For Caregivers & Healthcare Institutions:** **Strict medical confidentiality (GDPR / HIPAA / Medical privacy)**:
   - Continuous speech dictation (Whisper) and local language models (Llama 3, Qwen 2.5) run **entirely offline on your machine**; no voice recordings or health-related data ever leave the device.
-  - On-device vision AI (Qwen2-VL) can interpret legacy enterprise software, HTML5 canvas elements, or custom controls lacking accessibility labels.
+  - **Multimodal Vision Grounding (Qwen2-VL):** Real-time spatial UI reasoning capable of identifying unlabelled icons, HTML5 canvas widgets, complex graphs, and handwritten captchas, with conversational multi-turn image caching (`LAST_VLM_IMAGE_URIS`).
+  - **Native OS Keyring Vault:** Plain-text API keys in `.env` are automatically migrated to OS encrypted keychains (Windows Credential Manager, macOS Keychain, Linux Secret Service).
   - Safety safeguards: instant emergency stop via the `Escape` key or the voice command *"Stop"*.
 
-### 6. 🏠 Bedroom Autonomy & Smart Home (Hospital Bed, Lights, Blinds)
+### 6. 🔒 Portable Zero-Cloud Encrypted Vault (.vault)
+- **For Everyone:** Take your entire assistive setup anywhere on a USB thumb drive.
+- **For Occupational Therapists & Schools:** Users can move between school, hospital, and home workstations:
+  - Encrypts user profiles (eye calibration matrices, voice cloning samples, macros, key remappings, and KNX aliases) with AES-256-GCM and PBKDF2-HMAC-SHA256 (10,000 rounds).
+  - OS file association: double-clicking a `.vault` or `.libertide` file opens the secure PIN dialog and instantly configures the desktop.
+
+### 7. 🏠 Bedroom Autonomy & Smart Home (Hospital Bed, Lights, Blinds)
 - **For Everyone:** Control your room using your voice or gaze: turn off lights, close blinds, or adjust the thermostat without moving.
 - **For Caregivers & Occupational Therapists:** Substantially lowers caregiver reliance for routine comfort tasks:
   - **Controls motorized hospital beds** (*backrest elevation, flat inclination*) and patient room surroundings.
-  - Direct local communication without Internet dependency: compatible with Home Assistant (WebSocket), KNXnet/IP gateways (native UDP cEMI telegrams), and hospital building automation systems (BACnet/IP).
+  - Direct local communication without Internet dependency: compatible with Home Assistant (WebSocket TLS `wss://` with background event bus tracking for fall detection, smoke, and nurse calls), KNXnet/IP gateways (native UDP cEMI telegrams), and hospital building automation systems (BACnet/IP).
   - **1-Touch Medical Scenes:** *Sleep Scene* (bed laid flat, shutters closed, lights off, system audio muted, workstation session locked), *Meal / Work Scene* (headrest raised, lighting to 85%, blinds opened, text editor centered), and *Relax Scene*.
 
-### 7. 🪟 Simplified Floating Cards, Live Subtitles & Smooth Audio Ducking
+### 8. 🪟 Simplified Floating Cards, Live Subtitles & Smooth Audio Ducking
 - **For Everyone:** Dense online content (articles, schedules, weather) is transformed into clean summary cards. Videos and calls are captioned in real time without audio blast.
 - **For Caregivers & Speech Therapists:** Relieves cognitive load for patients with brain injuries, post-stroke conditions, or attention deficit disorders (ADHD). Loopback audio capture instantly transcribes spoken audio for deaf and hard-of-hearing users with an accompanying audio spectrum visualizer.
   - **Dynamic Audio Ducking:** Gently attenuates background media (Spotify, YouTube, VLC) down to ~18% volume via a smooth 5-step fade-out curve while speaking or listening, then restores original volume seamlessly.
   - **Zero-Disk Native WinRT OCR:** Sub-25ms in-memory text recognition eliminating temporary disk files and script lag.
 
-### 8. ⏰ Health Reminders, Timers & Proactive Wellness
+### 9. ⏰ Health Reminders, Timers & Proactive Wellness
 - **For Everyone:** Simply say: *"Remind me to drink a glass of water in 20 minutes"* or *"Timer 5 minutes"*.
 - **For Caregivers:** Programmable medication and hydration schedule manager (one-time natural language reminders or recurring `@hourly` crons). Background wellness companion that suggests posture adjustments, hydration, and muscle relaxation without interrupting active typing.
 
-### 9. 🎵 Accessible Music & Anti-Spasticity Drum Machine
+### 10. 🎵 Accessible Music & Anti-Spasticity Drum Machine
 - **For Everyone:** Create music, drum grooves, and playful synthesizer tones using a single switch or your gaze.
 - **For Occupational Therapists & Music Therapists:** Motor rehabilitation and leisure engagement tool. The 8 sound pads are quantized to a 4/4 rhythm with a morphing filter that prevents accidental burst triggers caused by spasticity or tremors.
 
-### 10. 🛡️ Friction Shield & Payment Transaction Safeguard
+### 11. 🛡️ Friction Shield, Privacy & Payment Transaction Safeguard
 - **For Everyone:** Libertide automatically bypasses intrusive cookie banners so you can browse peacefully.
 - **For Families & Legal Guardians:** Impenetrable financial shield: the assistant can help assemble an online shopping cart, but **strictly halts execution before any payment or checkout page**, requiring manual verification and explicit consent from the user or caregiver.
+  - **Privacy & Data Shield:** Instant clipboard purging (`ClearClipboard`) and workstation locking (`LockSession`).
+  - **Crisis & Safety Routing:** Compassionate listening and emergency helpline guidance (3114, 114, 15/112, 988) preventing harmful commands.
 
-### 11. 🎨 High-Visibility Visual Comfort (WCAG AAA Compliance)
+### 12. 🎨 High-Visibility Visual Comfort (WCAG AAA Compliance)
 - **For Everyone:** Scale your display up to 250% by voice (*"Zoom in"*) and select the color palette that is gentlest on your eyes.
 - **For Ophthalmologists & Orthoptists:** Compliant with the most rigorous accessibility standards:
   - Profiles tailored to eye conditions: *High-Visibility Yellow & Black* (AMD, low vision), *Soft Amber* (photophobia, chronic headaches), *High Contrast Glare-Free*, and color blindness profiles (protanopia, deuteranopia).
-  - **Binaural 3D Audio:** Acoustic feedback originates spatially from the exact screen coordinates of the targeted control, reinforcing auditory spatial orientation.
+  - **Binaural 3D Spatial Radar:** Acoustic feedback originates spatially from the exact screen coordinates of the targeted control, paired with a 1.0-second panoramic screen radar sweep translating layout into a pentatonic musical beacon map.
+  - **Adaptive Energy Saver:** Throttles GUI rendering from 60 FPS down to ~4 FPS during idle states, saving battery on motorized wheelchair tablets.
 
 ---
 
@@ -140,36 +150,40 @@ Libertide runs as a **transparent, unobtrusive assistive overlay** displayed abo
   ➔ Select symbols (e.g. *[Me]* + *[Drink]* + *[Water]*).
   ➔ Libertide synthesizes: *"I would like a glass of water, please."* and speaks it aloud through the neural TTS narrator.
 
-### 🖱️ 4. Clicking without shaking
+### 🖱️ 5. Clicking without shaking
 - **With gaze or mouse**: Point at the target area: Libertide outlines it and speaks the button label (*"Close window"*, *"Search"*), executing upon dwell timer expiration or single switch tap.
 
-### 🏠 5. Controlling your home and medical bed hands-free
+### 🏠 6. Controlling your home and medical bed hands-free
 - Say *"Turn on the living room light"* or *"Tilt the medical bed"*:
   ➔ Libertide dispatches the command locally over WebSocket or direct KNX UDP without passing through cloud services.
 
-### ⌨️ 6. Writing with the adaptive virtual keyboard
+### ⌨️ 7. Writing with the adaptive virtual keyboard
 - Say *"Virtual keyboard"* (or *"Clavier virtuel"*) or press the keyboard button:
   ➔ An accessible on-screen keyboard opens with auto-scanning, multilingual word prediction, and single-click voicing or document injection.
 
-### 🪟 7. Organizing your workspace
+### 🔒 8. Roaming with your Encrypted Portable Vault (.vault)
+- Plug in your USB key with your `profile.vault` file, or double-click it:
+  ➔ Libertide prompts for your secure PIN, decrypts your eye calibrations and macros locally, and applies them instantly without cloud sync.
+
+### 🪟 9. Organizing your workspace
 - *"Put the browser on the left and my notes on the right"*  
   ➔ Windows snap edge-to-edge automatically.
 - *"Mute sound"* / *"Louder"*.
 
-### 📺 8. Live video and audio subtitles
+### 📺 10. Live video and audio subtitles
 - Say *"Start subtitles"* / *"Stop subtitles"*:
   ➔ Libertide captures system audio output in loopback and displays real-time subtitles in a high-contrast floating card accompanied by a live 16-band spectrum equalizer.
 
-### ⏱️ 9. Reminders and deferred commands
+### ⏱️ 11. Reminders and deferred commands
 - *"Remind me to take my medication in 30 minutes"*
 - *"In 10 minutes close the browser"*
 - *"Remind me to drink water every hour"* / *"Every 30m"*
 
-### 📺 10. Twitch streams & Live Chat
+### 📺 12. Twitch streams & Live Chat
 - *"Open Twitch chat for kamet0"*
 - Look at live status, viewer count and stream title, or click *"🌐 Join on Twitch"* to watch.
 
-### 🌿 11. Proactive Companion wellness thoughts
+### 🌿 13. Proactive Companion wellness thoughts
 - Say *"Enable thoughts"* / *"Disable thoughts"* to toggle gentle periodic wellness and posture check-ins.
 
 ---
@@ -213,14 +227,17 @@ To process natural language commands, configure your preferred LLM provider:
 1. Launch the application.
 2. Click the **⚙ Settings** button in the lower bar (or say *"API Key"*).
 3. Choose your provider:
-   - **Cloud Providers**: **DeepSeek**, **OpenAI**, **Anthropic**, **Mistral**, **Groq**, or **GLM** (paste your API key).
+   - **Cloud Providers**: **DeepSeek**, **OpenAI**, **Anthropic**, **Mistral**, **Groq**, or **GLM** (paste your API key; automatically stored in your encrypted OS Keyring).
    - **100% Local & Free (Zero API Key)**: Choose **Local** and select your preferred on-device model from the presets:
-     - *Qwen 2.5 1.5B Instruct* (~986 MB) [Default]
+     - *Qwen 2.5 1.5B Instruct* (~986 MB)
      - *Llama 3.2 1B Instruct* (~770 MB)
-     - *Qwen 2.5 3B Instruct* (~1.9 GB)
+     - *Qwen 2.5 3B Instruct* (~1.9 GB) [Default]
      - *Llama 3.2 3B Instruct* (~2.0 GB)
      - *Qwen 2.5 7B Instruct* (~4.7 GB)
      - *Meta-Llama 3.1 8B Instruct* (~4.9 GB)  
+   - **Vision-Language Models (VLM)** for image & GUI grounding:
+     - *Qwen 2 VL 2B Instruct* (~1.5 GB)
+     - *Qwen 2.5 VL 7B Instruct* (~4.7 GB)  
      Click **⬇ Download** to download the model with real-time speed/progress monitoring and resume support.
 
 *(On the first speech-recognition session, the lightweight local Whisper model downloads automatically in the background).*
@@ -269,15 +286,18 @@ Libertide understands English, French, and most modern languages:
 | Category | What you can say out loud |
 | :--- | :--- |
 | **Interface Control** | *"Hide"* • *"Show up"* • *"Emergency stop"* • *"Stop"* |
+| **Privacy & Security** | *"Clear clipboard"* • *"Lock session"* • *"Lock PC"* • *"Ergonomic break"* |
 | **Eye Tracking & Gaze** | *"Enable snapping"* • *"Disable snapping"* • *"Tare / Calibrate"* • *"Continuous mode"* |
 | **Virtual Keyboard** | *"Virtual keyboard"* • *"Open keyboard"* • *"Keyboard mode"* |
 | **AAC Pictograms** | *"AAC board"* • *"Tableau CAA"* • *"Mode CAA"* • *"Pictograms"* |
+| **Vision & Files** | *"What do you see?"* • *"Describe this image"* • *"Read this PDF / document"* |
 | **Home Automation** | *"Turn on the light"* • *"Turn off living room"* • *"Open blinds"* • *"Set heating to 21 degrees"* • *"Raise the bed"* |
 | **Medical Bed Scenes** | *"Sleep mode"* • *"Meal mode"* • *"Work mode"* • *"Relax mode"* |
 | **Autostart** | *"Enable autostart"* • *"Disable autostart"* • *"Check autostart"* |
 | **Instrument & Rhythm** | *"Drum machine"* • *"Music mode"* • *"Play music"* |
 | **Window Focus** | *"Focus Chrome"* • *"Bring Notepad to front"* • *"Switch to VS Code"* |
 | **Live Subtitles** | *"Start subtitles"* • *"Stop subtitles"* • *"Active les sous-titres"* |
+| **Auditory Radar** | *"Enable sound map"* • *"Disable sound map"* |
 | **Pointing & Clicking Help** | *"Hover mode"* • *"Numbers"* / *"Badges"* • *"Click 3"* • *"Switch mode"* |
 | **Display & Themes** | *"Zoom in"* • *"Zoom out"* • *"Reset zoom"* • *"High contrast"* • *"Next theme"* • *"Switch to English / French / German / Spanish"* |
 | **Dictation & Writing** | *"Dictation mode"* • *"New line"* • *"Delete word"* • *"Stop dictation"* |
