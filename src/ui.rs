@@ -144,6 +144,13 @@ pub struct UiaElementInfo {
     pub area: i64,
 }
 
+/// Déclenche la cartographie sonore binaurale 3D (Spatial Audio Radar) pour une liste d'éléments UIA
+pub fn trigger_ui_spatial_radar(elements: &[UiaElementInfo]) {
+    if crate::audio_player::is_auditory_beacon_map_enabled() && !elements.is_empty() {
+        crate::audio_player::play_auditory_beacon_map_for_ui_elements(elements);
+    }
+}
+
 #[cfg(windows)]
 pub fn click_element(
     x: i32,
