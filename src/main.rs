@@ -1105,14 +1105,10 @@ impl OverlayApp {
         if self.switch_access_mode {
             self.dictation_mode = false;
             IS_DICTATION_ACTIVE.store(false, Ordering::SeqCst);
-            self.is_hidden = true;
-            self.switch_step = SwitchAccessStep::Zones;
             self.switch_windows = collect_switch_candidate_windows();
             self.switch_auto_scroll = self.is_single_switch_mode();
             self.switch_active_zone_index = None;
             self.numbered_targets.clear();
-            self.switch_focus_index = 0;
-            self.switch_last_tick = Instant::now() - Duration::from_millis(1500);
             self.hover_last_cursor_pos = None;
             self.hover_cursor_still_since = Instant::now();
             self.hover_pending_speech = None;
@@ -1125,74 +1121,22 @@ impl OverlayApp {
             self.hover_had_lost_focus = false;
             play_earcon(Earcon::Success);
 
-            if !self.switch_windows.is_empty() {
-                #[cfg(windows)]
-                let active_idx = {
-                    let fg = unsafe { windows::Win32::UI::WindowsAndMessaging::GetForegroundWindow() };
-                    let overlay = unsafe { windows::Win32::UI::WindowsAndMessaging::FindWindowW(None, windows::core::w!("Libertide overlay")).unwrap_or(windows::Win32::Foundation::HWND(std::ptr::null_mut())) };
-                    let ext_h = LAST_EXTERNAL_HWND.lock().ok().and_then(|g| *g);
-                    let target_id = if !fg.0.is_null() && fg != overlay {
-                        Some(fg.0 as isize)
-                    } else {
-                        ext_h
-                    };
-                    target_id.and_then(|tid| self.switch_windows.iter().position(|w| w.id == tid && w.id != overlay.0 as isize))
+            let overlay_id = self.get_libertide_window_id();
+            if !self.switch_windows.iter().any(|w| w.id == overlay_id) {
+                let (win_x, win_y, win_w, win_h) = {
+                    let p = self.window_pos.unwrap_or(eframe::egui::pos2(100.0, 100.0));
+                    (p.x as i32, p.y as i32, self.current_win_w as i32, self.current_win_h as i32)
                 };
-                #[cfg(not(windows))]
-                let active_idx = None;
-
-                let overlay_id = self.get_libertide_window_id();
-                let mut chosen_idx = active_idx.unwrap_or(0);
-                if self.switch_windows.get(chosen_idx).map_or(false, |w| w.id == overlay_id) {
-                    if let Some(first_ext) = self.switch_windows.iter().position(|w| w.id != overlay_id) {
-                        chosen_idx = first_ext;
-                    }
-                }
-                self.switch_focus_index = chosen_idx.min(self.switch_windows.len().saturating_sub(1));
-                let cur_win = self.switch_windows[self.switch_focus_index].clone();
-
-                if self.is_libertide_window_id(cur_win.id) {
-                    self.switch_to_libertide_window();
-                } else {
-                    self.switch_active_window_id = Some(cur_win.id);
-                    self.numbered_last_hwnd = Some(cur_win.id);
-                    self.numbered_targets.clear();
-
-                    crate::automation::IS_USER_TYPING.store(false, Ordering::SeqCst);
-
-                    #[cfg(windows)]
-                    {
-                        let hwnd = windows::Win32::Foundation::HWND(cur_win.id as _);
-                        focus_and_isolate_window(hwnd);
-                        let mut r = windows::Win32::Foundation::RECT::default();
-                        if unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut r).is_ok() } {
-                            draw_screen_orange_border([r.left, r.top, r.right, r.bottom]);
-                        } else {
-                            draw_screen_orange_border(cur_win.rect);
-                        }
-                        set_global_cursor_pos(cur_win.click_x, cur_win.click_y);
-                        self.hover_last_cursor_pos = Some((cur_win.click_x, cur_win.click_y));
-                    }
-                    #[cfg(not(windows))]
-                    {
-                        focus_and_isolate_window(&cur_win.title);
-                        set_global_cursor_pos(cur_win.click_x, cur_win.click_y);
-                        self.hover_last_cursor_pos = Some((cur_win.click_x, cur_win.click_y));
-                    }
-
-                    self.transition_to_zones_for_window(cur_win.id, &cur_win.title);
-                }
-            } else {
-                let msg = t!("speech.switch_no_windows").to_string();
-                self.chat_history.push(ChatEntry {
-                    role: ChatRole::Agent,
-                    text: msg.clone(),
-                    timestamp: current_time_str(),
-                    quick_suggestions: Vec::new(),
-                    screen_size_kb: None,
+                self.switch_windows.insert(0, SwitchWindowTarget {
+                    id: overlay_id,
+                    title: "Libertide".to_string(),
+                    click_x: win_x + win_w / 2,
+                    click_y: win_y + 20,
+                    rect: [win_x, win_y, win_x + win_w, win_y + win_h],
                 });
-                let _ = self.tts_sender.send(TtsCommand::Speak(msg));
-            };
+            }
+
+            self.switch_to_libertide_window();
         } else {
             self.is_hidden = false;
             self.numbered_targets.clear();
