@@ -3,6 +3,48 @@
 All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
+## [0.9.2] - 2026-11-30
+
+### 🎯 Direct Hover & Switch Activation on Libertide (`main.rs`, `app_switch.rs`)
+- **Immediate In-App Targeting on Switch/Hover Launch (`toggle_switch_access_mode`, `switch_to_libertide_window`)**:
+  - Upon activating switch access or hover mode, Libertide now automatically prioritizes its own overlay window as Target #1 (`SwitchWindowTarget`), launching directly into Libertide's interactive macro-zones (*Commands & Dock Actions*, *Chat & Assistance*).
+  - Eliminates the need to cycle through external desktop applications before reaching the assistant's controls, drastically speeding up hands-free operations.
+
+### 👁️⚡ Multimodal Vision Grounding & Qwen2-VL Follow-Up Memory (`agent_backend.rs`, `local_llm.rs`, `ocr.rs`)
+- **Conversational Multi-Turn Image Memory (`LAST_VLM_IMAGE_URIS`)**:
+  - Added conversational image caching allowing users to ask follow-up questions about recently inspected screenshots or files without needing to re-attach or re-capture them.
+- **Clean VLM Extraction & Input Normalization (`clean_vlm_description`, `ensure_image_bitmap_data_uri`)**:
+  - Scrubbed boilerplate AI prefixes (*"La description de l'image est..."*, *"Sur cette image, on peut voir :"*) and robotic metadata from visual outputs to produce natural voice responses.
+  - Implemented automatic deduplication of image inputs (`unique_uris`) and in-memory downscaling (capped at 960 px) to prevent VRAM saturation during vision processing.
+
+### 🔒📁 Zero-Cloud Encrypted Portable Vault & CLI Association (`fs_util.rs`, `main.rs`, `app_settings.rs`, `autostart.rs`)
+- **AES-256-GCM + PBKDF2-HMAC-SHA256 Profile Vaults (`UserProfilePackage`, `export_profile_to_vault_file`, `import_profile_from_vault_file`)**:
+  - Full export and import of user profiles (environment settings, voice reference samples, eye calibration matrices, macros, key remappings, KNX aliases) encrypted with AES-256-GCM and PBKDF2 key derivation (10,000 iterations).
+- **OS File Association & CLI Ingestion (`INITIAL_CLI_VAULT`, `register_vault_file_association`)**:
+  - Double-clicking or passing a `.vault` or `.libertide` file via command line directly launches Libertide into the secure PIN prompt modal with automatic drive scanning.
+
+### 🧠 Tiny LLM Context Budgeting & System Prompt Preservation (`local_llm.rs`)
+- **Context Pruning Prioritizing Active Windows (`prune_screen_context_prioritizing_active`, `lighten_screen_context_for_small_model`)**:
+  - Balanced context truncation for compact models (0.5B to 1.5B): preserves system instructions and active window text while trimming noisy background window trees and non-essential DOM containers.
+  - Hardened streaming JSON parser (`StreamingJsonNarration`) and unquoted key auto-repair to prevent formatting failures on quantized models.
+
+### 🎧 3D Binaural Audio Map & Spatial Radar UX (`audio_player.rs`, `ui.rs`, `window_util.rs`)
+- **Spatial Audio Radar Sweep (`generate_auditory_beacon_map`, `AUDITORY_BEACON_MAP_ENABLED`)**:
+  - Panoramic 1.0-second binaural audio radar sweep translating interactive screen elements into 3D spatial beacons.
+  - Pentatonic scale mapping (C3 to C7) for vertical coordinate $Y$ paired with Woodworth Interaural Time Difference (ITD) and constant-power Interaural Level Difference (ILD) for horizontal azimuth $X$.
+  - Accessible UI toggle with Dwell support in the Accessibility settings tab.
+
+### 🌈 Multi-Gradient Spectral Equalizer (`floating_window.rs`)
+- **16-Band Dual-Gradient Visualizer (`FloatingContentType::Subtitles`)**:
+  - Enhanced the live subtitles audio equalizer with horizontal frequency gradient transitions (cyan $\to$ emerald $\to$ amber $\to$ magenta) and vertical amplitude luminance scaling.
+  - High-visibility peak caps and subtle background ghost bars for seamless tracking on high-contrast backgrounds.
+
+### 🛡️ Crisis Support, Privacy Shield & Ergonomic Break Tags (`local_llm.rs`, `types.rs`, `commands.rs`)
+- **New Specialized Command Tags (`CommandTag`) & Autonomous Actions**:
+  - **Crisis Support & Safety (`CrisisSupportAndSafety`)**: Immediate ethical crisis routing providing 24/7 emergency helplines (3114, 114 SMS, 15/112, 988 US/CA) and compassionate listening while preventing unsafe system commands.
+  - **Privacy & Data Shield (`PrivacyAndDataShield`)**: Quick-action clipboard purging (`AgentAction::ClearClipboard`) and instant OS session locking (`AgentAction::LockSession`).
+  - **Ergonomic Break & Fatigue (`ErgonomicBreakAndFatigue`)**: 20-20-20 eye-strain relief prompts, motor rest suggestions, and background audio muting.
+
 ## [0.9.1] - 2026-11-29
 
 ### 🔐 Native OS Keyring & Encrypted Secrets Management (`fs_util.rs`, `app_settings.rs`, `overlay.rs`, `home_automation.rs`, `local_llm.rs`, `ocr.rs`)
