@@ -2112,6 +2112,7 @@ pub fn build_fallback_navigation_zones(window_title: &str, targets: &[NumberedEl
             shortcut: "Entrée".to_string(),
             value: String::new(),
             window_id: None,
+            prediction_score: 0.0,
         };
         let default_zone = NavigationZone {
             title: format!("Contenu ({clean_win_title})"),

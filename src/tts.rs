@@ -1676,6 +1676,13 @@ impl SystemTtsBackend for SapiBackend {
                 return false;
             }
 
+            let mut init_status = SPVOICESTATUS::default();
+            let target_stream = if self.voice.GetStatus(&mut init_status, std::ptr::null_mut()).is_ok() {
+                init_status.ulLastStreamQueued
+            } else {
+                0
+            };
+
             let start_wait = Instant::now();
             let mut has_started = false;
             let mut smoothed_level = 0.0f32;
@@ -1728,17 +1735,25 @@ impl SystemTtsBackend for SapiBackend {
 
                 let mut status = SPVOICESTATUS::default();
                 if self.voice.GetStatus(&mut status, std::ptr::null_mut()).is_ok() {
-                    if status.dwRunningState == 2 {
-                        has_started = true;
-                        let elapsed = start_wait.elapsed().as_secs_f32();
-                        smoothed_level = calculate_viseme_audio_level(
-                            status.VisemeId.0,
-                            status.PhonemeId as u32,
-                            elapsed,
-                            smoothed_level,
-                        );
-                        set_tts_audio_level(smoothed_level);
-                    } else if has_started {
+                    if status.ulCurrentStream == target_stream {
+                        if status.dwRunningState == 2 {
+                            has_started = true;
+                            let elapsed = start_wait.elapsed().as_secs_f32();
+                            smoothed_level = calculate_viseme_audio_level(
+                                status.VisemeId.0,
+                                status.PhonemeId as u32,
+                                elapsed,
+                                smoothed_level,
+                            );
+                            set_tts_audio_level(smoothed_level);
+                        } else if has_started {
+                            set_tts_audio_level(0.0);
+                            break;
+                        } else if start_wait.elapsed() > STARTUP_TIMEOUT {
+                            set_tts_audio_level(0.0);
+                            break;
+                        }
+                    } else if status.ulCurrentStream > target_stream {
                         set_tts_audio_level(0.0);
                         break;
                     } else if start_wait.elapsed() > STARTUP_TIMEOUT {

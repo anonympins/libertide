@@ -108,6 +108,8 @@ pub struct NumberedElementTarget {
     pub value: String,
     #[serde(default)]
     pub window_id: Option<isize>,
+    #[serde(default)]
+    pub prediction_score: f32,
 }
 
 impl NumberedElementTarget {

@@ -1121,22 +1121,7 @@ impl OverlayApp {
             self.hover_had_lost_focus = false;
             play_earcon(Earcon::Success);
 
-            let overlay_id = self.get_libertide_window_id();
-            if !self.switch_windows.iter().any(|w| w.id == overlay_id) {
-                let (win_x, win_y, win_w, win_h) = {
-                    let p = self.window_pos.unwrap_or(eframe::egui::pos2(100.0, 100.0));
-                    (p.x as i32, p.y as i32, self.current_win_w as i32, self.current_win_h as i32)
-                };
-                self.switch_windows.insert(0, SwitchWindowTarget {
-                    id: overlay_id,
-                    title: "Libertide".to_string(),
-                    click_x: win_x + win_w / 2,
-                    click_y: win_y + 20,
-                    rect: [win_x, win_y, win_x + win_w, win_y + win_h],
-                });
-            }
-
-            self.switch_to_libertide_window();
+            self.start_switch_windows_navigation();
         } else {
             self.is_hidden = false;
             self.numbered_targets.clear();

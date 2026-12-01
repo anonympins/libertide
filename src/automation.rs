@@ -579,6 +579,7 @@ pub fn collect_numbered_targets_for_window(hwnd: HWND) -> Vec<NumberedElementTar
                 name: display_name,
                 value: val_summary,
                 window_id: Some(hwnd.0 as isize),
+                prediction_score: 0.0,
             }
         })
         .collect();
@@ -605,6 +606,7 @@ pub fn collect_numbered_targets_for_window(hwnd: HWND) -> Vec<NumberedElementTar
                 name: display,
                 value: String::new(),
                 window_id: Some(hwnd.0 as isize),
+                prediction_score: 0.0,
             });
             for (i, t) in targets.iter_mut().enumerate() {
                 t.index = i + 1;
@@ -1155,6 +1157,7 @@ pub fn collect_numbered_targets_for_active_window() -> Vec<NumberedElementTarget
             shortcut: String::new(),
             value: e.value,
             window_id: None,
+            prediction_score: 0.0,
         })
         .collect();
 
@@ -1352,6 +1355,7 @@ pub fn collect_numbered_targets_for_active_window() -> Vec<NumberedElementTarget
             shortcut: String::new(),
             value: e.value,
             window_id: None,
+            prediction_score: 0.0,
         })
         .collect();
 
@@ -1464,6 +1468,7 @@ pub fn inject_text_reader_target(zone: &mut NavigationZone) {
         shortcut: "Entrée".to_string(),
         value: String::new(),
         window_id: zone.targets.first().and_then(|t| t.window_id),
+        prediction_score: 0.0,
     };
 
     zone.targets.insert(0, reader_target);

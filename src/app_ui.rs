@@ -1442,6 +1442,7 @@ impl OverlayApp {
                                 shortcut: String::new(),
                                 value: String::new(),
                                 window_id: Some(w.id),
+                                prediction_score: 0.0,
                             }
                         }).collect();
                         let _ = self.tts_sender.send(TtsCommand::Stop);
@@ -1474,6 +1475,7 @@ impl OverlayApp {
                             shortcut: String::new(),
                             value: String::new(),
                             window_id: Some(w.id),
+                            prediction_score: 0.0,
                         }
                     }).collect();
                     let base_msg = t!("speech.back_to_windows").to_string();
@@ -1637,7 +1639,7 @@ impl OverlayApp {
 
                         if let Some(wid) = cur_hwnd_id {
                             if self.is_libertide_window_id(wid) {
-                                if self.switch_access_mode {
+                                if self.switch_access_mode && self.switch_step != SwitchAccessStep::Windows {
                                     self.switch_to_libertide_window();
                                     ctx.request_repaint();
                                 }
@@ -1646,6 +1648,10 @@ impl OverlayApp {
                         }
 
                         if self.switch_access_mode {
+                            if self.switch_step == SwitchAccessStep::Windows {
+                                self.refresh_numbered_targets_for_window(target_hwnd.0 as isize);
+                                return;
+                            }
                             self.is_hidden = true;
                         }
                         if !self.switch_access_mode {
@@ -1856,11 +1862,6 @@ impl OverlayApp {
 
                         self.switch_focus_index %= num_windows;
                         if step_next || step_prev {
-                            clear_screen_numbered_badges();
-                            self.numbered_targets.clear();
-                            self.switch_zones.clear();
-                            self.switch_active_zone_index = None;
-
                             if step_prev {
                                 self.switch_focus_index = if self.switch_focus_index == 0 || self.switch_focus_index >= num_windows {
                                     num_windows - 1
@@ -1870,64 +1871,11 @@ impl OverlayApp {
                             } else {
                                 self.switch_focus_index = (self.switch_focus_index + 1) % num_windows;
                             }
-                            self.switch_focus_index %= num_windows;
-                            let cur_win = self.switch_windows[self.switch_focus_index].clone();
-                            self.switch_last_tick = Instant::now();
-                            self.last_switch_input = Instant::now();
-                            self.hover_controls_speech_enabled = false;
                             if user_nav_hit {
+                                let cur_win = &self.switch_windows[self.switch_focus_index];
                                 play_earcon_spatial(Earcon::Navigation, cur_win.click_x, cur_win.click_y);
                             }
-                            self.switch_auto_scroll = self.is_single_switch_mode();
-                            self.hover_physical_mouse_moved = false;
-
-                            self.switch_active_window_id = Some(cur_win.id);
-                            self.numbered_last_hwnd = Some(cur_win.id);
-                            self.switch_zones.clear();
-                            self.switch_active_zone_index = None;
-                            self.numbered_targets.clear();
-                            clear_screen_numbered_badges();
-
-                            let is_libertide = self.is_libertide_window_id(cur_win.id);
-                            if is_libertide {
-                                self.is_hidden = false;
-                                clear_screen_numbered_badges();
-                                #[cfg(windows)]
-                                {
-                                    let hwnd = windows::Win32::Foundation::HWND(cur_win.id as _);
-                                    if !hwnd.0.is_null() {
-                                        force_foreground_window(hwnd);
-                                    }
-                                }
-                            } else {
-                                self.is_hidden = true;
-                                #[cfg(windows)]
-                                {
-                                    let hwnd = windows::Win32::Foundation::HWND(cur_win.id as _);
-                                    focus_and_isolate_window(hwnd);
-                                    let mut r = windows::Win32::Foundation::RECT::default();
-                                    if unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut r).is_ok() } {
-                                        draw_screen_orange_border([r.left, r.top, r.right, r.bottom]);
-                                    } else {
-                                        draw_screen_orange_border(cur_win.rect);
-                                    }
-                                    set_global_cursor_pos(cur_win.click_x, cur_win.click_y);
-                                    self.hover_last_cursor_pos = Some((cur_win.click_x, cur_win.click_y));
-                                }
-                                #[cfg(not(windows))]
-                                {
-                                    focus_and_isolate_window(&cur_win.title);
-                                    set_global_cursor_pos(cur_win.click_x, cur_win.click_y);
-                                    self.hover_last_cursor_pos = Some((cur_win.click_x, cur_win.click_y));
-                                }
-
-                                self.refresh_numbered_targets_for_window(cur_win.id);
-                            }
-
-                            let _ = self.tts_sender.send(TtsCommand::Stop);
-                            let vocal_msg = format!("{} : {}", self.switch_focus_index + 1, cur_win.title);
-                            let _ = self.tts_sender.send(TtsCommand::Speak(vocal_msg));
-                            self.hover_last_announced_target = Some(cur_win.id as usize);
+                            self.focus_switch_window_step(self.switch_focus_index);
                             ctx.request_repaint();
                         }
 

@@ -5215,6 +5215,67 @@ impl LocalLlamaEngine {
 
         fast_tags
     }
+
+    /// Classe et ordonne les cibles d'interface par ordre de probabilité d'action
+    /// pour le balayage au contacteur (Adaptive Predictive Scanning).
+    pub fn rank_targets_predictive(
+        &self,
+        window_title: &str,
+        targets_summary: &[(&str, &str, usize)], // (role, name, original_index)
+    ) -> Vec<usize> {
+        if targets_summary.is_empty() {
+            return Vec::new();
+        }
+        let preset = get_active_preset();
+        let mut items_desc = String::with_capacity(targets_summary.len() * 40);
+        for (role, name, idx) in targets_summary.iter().take(35) {
+            let clean_name = name.trim();
+            if !clean_name.is_empty() {
+                items_desc.push_str(&format!("{}: [{} - {}], ", idx, role, clean_name));
+            }
+        }
+
+        let prompt = format!(
+            "Tu es l'optimiseur de contacteur pour handicap moteur de Libertide.\n\
+            Fenêtre active : \"{}\"\n\
+            Éléments à l'écran : {}\n\
+            Quels sont les 3 à 5 numéros des éléments les plus logiques ou probables où l'utilisateur souhaite cliquer en priorité (ex: valider, accepter, champ suivant, lecture) ?\n\
+            Réponds STRICTEMENT par la liste des identifiants séparés par une virgule (ex: 4, 1, 9).",
+            window_title, items_desc
+        );
+
+        let formatted = match preset.family {
+            ModelFamily::Llama3 => format!(
+                "<|begin_of_text|><|start_header_id|>system<|end_header_id|>\n\nTu sélectionnes les boutons et contrôles prioritaires pour une personne handicapée.<|eot_id|><|start_header_id|>user<|end_header_id|>\n\n{}<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n",
+                prompt
+            ),
+            ModelFamily::ChatML => format!(
+                "<|im_start|>system\nTu sélectionnes les boutons et contrôles prioritaires pour une personne handicapée.<|im_end|>\n<|im_start|>user\n{}<|im_end|>\n<|im_start|>assistant\n",
+                prompt
+            ),
+        };
+
+        if let Ok(resp) = self.generate_fast(&formatted, 25) {
+            let parsed_indices: Vec<usize> = resp
+                .split(|c: char| c == ',' || c == ' ' || c == ';' || c == '\n')
+                .filter_map(|s| s.trim().parse::<usize>().ok())
+                .collect();
+            if !parsed_indices.is_empty() {
+                return parsed_indices;
+            }
+        }
+        Vec::new()
+    }
+}
+
+/// Reranking prédictif appelé par le module de contacteur (avec repli thread-safe)
+pub fn predict_target_priorities(window_title: &str, targets: &[(&str, &str, usize)]) -> Vec<usize> {
+    let lock = LOCAL_ENGINE.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some(ref engine) = *lock {
+        engine.rank_targets_predictive(window_title, targets)
+    } else {
+        Vec::new()
+    }
 }
 
 /// Résout les tags sémantiques pertinents pour n'importe quelle requête (utilisable par tous les LLM)
