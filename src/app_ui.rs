@@ -159,11 +159,17 @@ impl OverlayApp {
                         let prev_status = self.status;
                         let has_pending_twitch = self.active_tab == ActiveTab::Chat && !self.pending_twitch_speech.is_empty();
                         if !has_pending_twitch {
-                            self.status = new_status;
+                            // Si le micro est activement en cours d'enregistrement, un statut Idle
+                            // provenant du TTS ou d'une tâche d'arrière-plan ne doit pas écraser l'écoute active.
+                            if new_status == AgentStatus::Idle && self.is_recording {
+                                self.status = AgentStatus::Listening;
+                            } else {
+                                self.status = new_status;
+                            }
                         }
                         if new_status == AgentStatus::Listening {
                             self.is_recording = true;
-                        } else if new_status == AgentStatus::Idle {
+                        } else if new_status == AgentStatus::Idle && !self.is_recording {
                             self.is_recording = false;
                             if self.dictation_mode && self.switch_access_mode {
                                 if let Some(ref target) = self.dictation_origin_target {
@@ -539,11 +545,11 @@ impl OverlayApp {
                         ctx.request_repaint();
                     }
                 }
-                AgentEvent::LiveSubtitleUpdate { text, spectrum } => {
+                AgentEvent::LiveSubtitleUpdate { text, spectrum, is_final } => {
                     if !crate::audio::is_live_subtitles_active() {
                         continue;
                     }
-                    floating_window::update_live_subtitles(text, spectrum);
+                    floating_window::update_live_subtitles(text, spectrum, is_final);
                     for card in &self.floating_cards {
                         if matches!(card.content, FloatingContentType::Subtitles { .. }) {
                             let vp_id = egui::ViewportId::from_hash_of(&card.id);
@@ -1436,6 +1442,7 @@ impl OverlayApp {
                                 shortcut: String::new(),
                                 value: String::new(),
                                 window_id: Some(w.id),
+                                prediction_score: 0.0,
                             }
                         }).collect();
                         let _ = self.tts_sender.send(TtsCommand::Stop);
@@ -1445,7 +1452,8 @@ impl OverlayApp {
                         } else {
                             base_msg
                         };
-                        let _ = self.tts_sender.send(TtsCommand::Speak(msg));
+                        let clean_speech = sanitize_for_tts(&msg);
+                        let _ = self.tts_sender.send(TtsCommand::Speak(clean_speech));
                         play_earcon(Earcon::Success);
                     }
                 } else if self.switch_step == SwitchAccessStep::Zones {
@@ -1468,6 +1476,7 @@ impl OverlayApp {
                             shortcut: String::new(),
                             value: String::new(),
                             window_id: Some(w.id),
+                            prediction_score: 0.0,
                         }
                     }).collect();
                     let base_msg = t!("speech.back_to_windows").to_string();
@@ -1551,7 +1560,7 @@ impl OverlayApp {
                                 self.numbered_targets = result.targets.clone();
                             }
                         } else if self.switch_step == SwitchAccessStep::Windows {
-                            self.numbered_targets = result.targets.clone();
+                            return;
                         } else if self.switch_step == SwitchAccessStep::Zones {
                             if let Some(cur_zone) = self.switch_zones.get(self.switch_focus_index % self.switch_zones.len().max(1)) {
                                 let mut active_targets = cur_zone.targets.clone();
@@ -1631,7 +1640,7 @@ impl OverlayApp {
 
                         if let Some(wid) = cur_hwnd_id {
                             if self.is_libertide_window_id(wid) {
-                                if self.switch_access_mode {
+                                if self.switch_access_mode && self.switch_step != SwitchAccessStep::Windows {
                                     self.switch_to_libertide_window();
                                     ctx.request_repaint();
                                 }
@@ -1640,6 +1649,10 @@ impl OverlayApp {
                         }
 
                         if self.switch_access_mode {
+                            if self.switch_step == SwitchAccessStep::Windows {
+                                self.refresh_numbered_targets_for_window(target_hwnd.0 as isize);
+                                return;
+                            }
                             self.is_hidden = true;
                         }
                         if !self.switch_access_mode {
@@ -1753,14 +1766,25 @@ impl OverlayApp {
                 && self.last_switch_input.elapsed() >= Duration::from_millis(600)
                 && self.switch_last_tick.elapsed() >= auto_scan_interval;
 
-            let mut switch_input_hit = egui_enter || egui_space || hook_enter_or_space;
-            let nav_next_hit = egui_nav_next || hook_nav_next || auto_scan_tick;
-            let nav_prev_hit = egui_nav_prev || hook_nav_prev;
+            let debounce_ms = crate::keyboard_hook::SWITCH_DEBOUNCE_MS.load(Ordering::Relaxed).max(200);
+            let can_accept_user_nav = self.last_switch_input.elapsed() >= Duration::from_millis(debounce_ms);
 
-            let user_nav_hit = (egui_nav_next || hook_nav_next) || (egui_nav_prev || hook_nav_prev);
+            let raw_user_nav_next = egui_nav_next || hook_nav_next;
+            let raw_user_nav_prev = egui_nav_prev || hook_nav_prev;
+            let raw_switch_input = egui_enter || egui_space || hook_enter_or_space;
+
+            let user_nav_next = can_accept_user_nav && raw_user_nav_next;
+            let user_nav_prev = can_accept_user_nav && raw_user_nav_prev;
+            let mut switch_input_hit = can_accept_user_nav && raw_switch_input;
+
+            let nav_next_hit = user_nav_next || auto_scan_tick;
+            let nav_prev_hit = user_nav_prev;
+
+            let user_nav_hit = user_nav_next || user_nav_prev;
 
             if switch_input_hit || nav_next_hit || nav_prev_hit {
                 self.last_switch_input = Instant::now();
+                self.switch_last_tick = Instant::now();
             }
 
             if let Some((cur_x, cur_y)) = get_global_cursor_pos() {
@@ -1850,11 +1874,6 @@ impl OverlayApp {
 
                         self.switch_focus_index %= num_windows;
                         if step_next || step_prev {
-                            clear_screen_numbered_badges();
-                            self.numbered_targets.clear();
-                            self.switch_zones.clear();
-                            self.switch_active_zone_index = None;
-
                             if step_prev {
                                 self.switch_focus_index = if self.switch_focus_index == 0 || self.switch_focus_index >= num_windows {
                                     num_windows - 1
@@ -1864,64 +1883,11 @@ impl OverlayApp {
                             } else {
                                 self.switch_focus_index = (self.switch_focus_index + 1) % num_windows;
                             }
-                            self.switch_focus_index %= num_windows;
-                            let cur_win = self.switch_windows[self.switch_focus_index].clone();
-                            self.switch_last_tick = Instant::now();
-                            self.last_switch_input = Instant::now();
-                            self.hover_controls_speech_enabled = false;
                             if user_nav_hit {
+                                let cur_win = &self.switch_windows[self.switch_focus_index];
                                 play_earcon_spatial(Earcon::Navigation, cur_win.click_x, cur_win.click_y);
                             }
-                            self.switch_auto_scroll = self.is_single_switch_mode();
-                            self.hover_physical_mouse_moved = false;
-
-                            self.switch_active_window_id = Some(cur_win.id);
-                            self.numbered_last_hwnd = Some(cur_win.id);
-                            self.switch_zones.clear();
-                            self.switch_active_zone_index = None;
-                            self.numbered_targets.clear();
-                            clear_screen_numbered_badges();
-
-                            let is_libertide = self.is_libertide_window_id(cur_win.id);
-                            if is_libertide {
-                                self.is_hidden = false;
-                                clear_screen_numbered_badges();
-                                #[cfg(windows)]
-                                {
-                                    let hwnd = windows::Win32::Foundation::HWND(cur_win.id as _);
-                                    if !hwnd.0.is_null() {
-                                        force_foreground_window(hwnd);
-                                    }
-                                }
-                            } else {
-                                self.is_hidden = true;
-                                #[cfg(windows)]
-                                {
-                                    let hwnd = windows::Win32::Foundation::HWND(cur_win.id as _);
-                                    focus_and_isolate_window(hwnd);
-                                    let mut r = windows::Win32::Foundation::RECT::default();
-                                    if unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut r).is_ok() } {
-                                        draw_screen_orange_border([r.left, r.top, r.right, r.bottom]);
-                                    } else {
-                                        draw_screen_orange_border(cur_win.rect);
-                                    }
-                                    set_global_cursor_pos(cur_win.click_x, cur_win.click_y);
-                                    self.hover_last_cursor_pos = Some((cur_win.click_x, cur_win.click_y));
-                                }
-                                #[cfg(not(windows))]
-                                {
-                                    focus_and_isolate_window(&cur_win.title);
-                                    set_global_cursor_pos(cur_win.click_x, cur_win.click_y);
-                                    self.hover_last_cursor_pos = Some((cur_win.click_x, cur_win.click_y));
-                                }
-
-                                self.refresh_numbered_targets_for_window(cur_win.id);
-                            }
-
-                            let _ = self.tts_sender.send(TtsCommand::Stop);
-                            let vocal_msg = format!("{} : {}", self.switch_focus_index + 1, cur_win.title);
-                            let _ = self.tts_sender.send(TtsCommand::Speak(vocal_msg));
-                            self.hover_last_announced_target = Some(cur_win.id as usize);
+                            self.focus_switch_window_step(self.switch_focus_index);
                             ctx.request_repaint();
                         }
 
@@ -3935,37 +3901,66 @@ impl OverlayApp {
         if let Some((target_x, target_y)) = self.eye_tracker.calibration.current_screen_target(scr_w, scr_h) {
             let center = egui::pos2(target_x, target_y);
             let progress = self.eye_tracker.calibration.progress();
-            let p_idx = self.eye_tracker.calibration.current_point_index + 1;
+            let time = ctx.input(|i| i.time);
 
             painter.rect_filled(
                 egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(scr_w, scr_h)),
                 egui::CornerRadius::ZERO,
-                egui::Color32::from_rgba_unmultiplied(10, 12, 16, 225),
+                egui::Color32::from_rgba_unmultiplied(8, 10, 16, 235),
             );
 
+            // Traînée de particules magiques (particules orbitales autour de la cible)
+            for p in 0..7 {
+                let p_offset = p as f64 * 0.85;
+                let angle = (time * 3.5 + p_offset) as f32;
+                let dist = 18.0 + (p as f32 * 3.0);
+                let trail_pos = center + egui::vec2(angle.cos() * dist, angle.sin() * dist);
+                let alpha = (180.0 * (1.0 - p as f32 / 7.0)).max(20.0) as u8;
+                painter.circle_filled(
+                    trail_pos,
+                    (4.0 - p as f32 * 0.4).max(1.5),
+                    egui::Color32::from_rgba_unmultiplied(0, 229, 255, alpha),
+                );
+            }
+
+            // Halo externe scintillant de la bulle ludique
+            let pulse = ((time * 6.0).sin().abs() * 6.0) as f32;
+            painter.circle_filled(
+                center,
+                36.0 + pulse,
+                egui::Color32::from_rgba_unmultiplied(0, 180, 255, 45),
+            );
+
+            // Anneau de progression radiale
             painter.circle_stroke(
                 center,
-                32.0,
-                egui::Stroke::new(3.0, egui::Color32::from_rgb(0, 180, 255)),
+                28.0,
+                egui::Stroke::new(3.5, egui::Color32::from_rgba_unmultiplied(255, 255, 255, 60)),
             );
             painter.circle_filled(
                 center,
-                30.0 * progress,
-                egui::Color32::from_rgba_unmultiplied(0, 230, 118, 180),
+                27.0 * progress,
+                egui::Color32::from_rgba_unmultiplied(0, 230, 118, 175),
             );
-            painter.circle_filled(center, 7.0, egui::Color32::WHITE);
 
-            let text = t!("eyetracking.calibration_instruction", current = p_idx, total = 9).to_string();
+            // Noyau lumineux central ("l'étoile à suivre")
+            painter.circle_filled(center, 9.0, egui::Color32::from_rgb(255, 235, 59));
+            painter.circle_filled(center, 4.0, egui::Color32::WHITE);
+
+            // Consigne claire et valorisante pour l'utilisateur
+            let remaining_secs = (9.0 * (1.0 - progress)).max(0.0);
+            let instruction = format!("✨ Suivez l'étoile des yeux ({:.0}s) — Échap pour quitter", remaining_secs);
             painter.text(
-                egui::pos2(center.x, center.y + 44.0),
+                egui::pos2(scr_w * 0.5, 48.0),
                 egui::Align2::CENTER_CENTER,
-                text,
-                egui::FontId::proportional(18.0),
+                instruction,
+                egui::FontId::proportional(20.0),
                 egui::Color32::WHITE,
             );
         } else {
             self.eye_tracker.calibration.is_active = false;
             self.position_initialized = false;
+            crate::overlay::play_earcon(crate::overlay::Earcon::Success);
             ctx.request_repaint();
         }
         ctx.request_repaint();

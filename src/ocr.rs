@@ -1920,6 +1920,7 @@ fn convert_vlm_elements_to_targets(
                 shortcut: "Entrée".to_string(),
                 value: String::new(),
                 window_id: None,
+                prediction_score: 0.0,
             });
         }
     }
@@ -1996,6 +1997,7 @@ pub fn enrich_targets_with_ocr(
                         shortcut: "Entrée".to_string(),
                         value: visual_zone_color(next_index).to_string(),
                         window_id: Some(hwnd.0 as isize),
+                        prediction_score: 0.0,
                     });
                 }
             }
@@ -2049,6 +2051,7 @@ pub fn enrich_targets_with_ocr(
                             shortcut: "Entrée".to_string(),
                             value: visual_zone_color(next_index).to_string(),
                             window_id: Some(hwnd.0 as isize),
+                            prediction_score: 0.0,
                         });
                     }
                 }
@@ -2099,10 +2102,11 @@ pub fn enrich_targets_with_ocr(
                             click_y,
                             rect: cand_rect,
                             name: text,
-                            role: "texte (Windows OCR)".to_string(),
+                            role: "".to_string(),
                             shortcut: "Entrée".to_string(),
                             value: visual_zone_color(next_index).to_string(),
                             window_id: Some(hwnd.0 as isize),
+                            prediction_score: 0.0,
                         });
                     }
                 }
@@ -2158,6 +2162,7 @@ pub fn enrich_targets_with_ocr(
             shortcut: "Entrée".to_string(),
             value: visual_zone_color(next_index).to_string(),
             window_id: Some(hwnd.0 as isize),
+            prediction_score: 0.0,
         });
     }
 }

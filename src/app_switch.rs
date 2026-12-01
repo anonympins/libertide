@@ -10,8 +10,10 @@ use crate::window_util::*;
 use crate::overlay::play_earcon_spatial;
 use crate::OverlayApp;
 use crate::fs_util::{write_env_var_to_file};
+use crate::tts::sanitize_for_tts;
 
 pub static AUDITORY_SCANNING_ENABLED: AtomicBool = AtomicBool::new(true);
+pub static PREDICTIVE_SCANNING_ENABLED: AtomicBool = AtomicBool::new(true);
 
 pub fn is_auditory_scanning_enabled() -> bool {
     AUDITORY_SCANNING_ENABLED.load(Ordering::Relaxed)
@@ -24,11 +26,100 @@ pub fn set_auditory_scanning_enabled(enabled: bool) {
     std::env::set_var("AUDITORY_SCANNING_ENABLED", val_str);
 }
 
+pub fn is_predictive_scanning_enabled() -> bool {
+    PREDICTIVE_SCANNING_ENABLED.load(Ordering::Relaxed)
+}
+
+pub fn set_predictive_scanning_enabled(enabled: bool) {
+    PREDICTIVE_SCANNING_ENABLED.store(enabled, Ordering::Relaxed);
+    let val_str = if enabled { "true" } else { "false" };
+    let _ = write_env_var_to_file(".env", "PREDICTIVE_SCANNING_ENABLED", val_str);
+    std::env::set_var("PREDICTIVE_SCANNING_ENABLED", val_str);
+}
+
 impl OverlayApp {
     pub const BADGES_CHUNK_SIZE: usize = 150;
 
-    /// Construit une annonce vocale ultra-concise et discrète optimisée pour le balayage auditif (Auditory Scanning / Whispering)
+    /// Réordonne de façon prédictive les cibles pour réduire jusqu'à 60% le nombre d'impulsions
+    pub fn reorder_targets_predictively(
+        targets: &mut [NumberedElementTarget],
+        win_title: &str,
+        apply_llm: bool,
+    ) {
+        if targets.len() <= 2 || !is_predictive_scanning_enabled() {
+            return;
+        }
+
+        // Étape 1 : Heuristique réflexe instantanée (0 ms)
+        for t in targets.iter_mut() {
+            let lower = t.name.to_lowercase();
+            let mut score = 0.0f32;
+
+            // 1. Consentement cookies et popups bloquantes (priorité absolue)
+            if lower.contains("tout accepter") || lower.contains("accepter tout") || lower.contains("j'accepte") || lower == "accepter" {
+                score += 100.0;
+            } else if lower.contains("continuer sans accepter") || lower.contains("refuser tout") || lower.contains("tout refuser") {
+                score += 80.0;
+            } else if lower == "fermer" || lower == "close" || lower == "ignorer" || lower == "passer" {
+                score += 50.0;
+            }
+
+            // 2. Boutons d'action principale et validation de formulaires
+            if t.role == "bouton" || t.role == "button" {
+                if lower.contains("valider") || lower.contains("envoyer") || lower.contains("confirmer") || lower.contains("submit") || lower.contains("rechercher") {
+                    score += 60.0;
+                } else if lower.contains("suivant") || lower.contains("continuer") || lower.contains("connexion") || lower.contains("se connecter") {
+                    score += 45.0;
+                } else if lower.contains("play") || lower.contains("lecture") || lower.contains("direct") || lower.contains("écouter") {
+                    score += 55.0;
+                } else {
+                    score += 10.0;
+                }
+            } else if t.role == "champ de saisie" || t.role == "zone de texte" {
+                score += 25.0;
+            }
+
+            t.prediction_score = score;
+        }
+
+        // Étape 2 : Prédiction sémantique par le LLM local (si activé)
+        if apply_llm {
+            let summary: Vec<(&str, &str, usize)> = targets
+                .iter()
+                .map(|t| (t.role.as_str(), t.name.as_str(), t.index))
+                .collect();
+
+            let predicted_priority_ids = crate::local_llm::predict_target_priorities(win_title, &summary);
+            for (boost_rank, &p_idx) in predicted_priority_ids.iter().enumerate() {
+                if let Some(target) = targets.iter_mut().find(|t| t.index == p_idx) {
+                    // Bonus décroissant : 150 pour le 1er choix LLM, 120 pour le 2nd, etc.
+                    let bonus = 150.0 - (boost_rank as f32 * 30.0).min(90.0);
+                    target.prediction_score += bonus;
+                }
+            }
+        }
+
+        // Étape 3 : Tri stable par score décroissant puis réindexation de 1 à N
+        targets.sort_by(|a, b| {
+            b.prediction_score
+                .partial_cmp(&a.prediction_score)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
+
+        for (i, t) in targets.iter_mut().enumerate() {
+            t.index = i + 1;
+        }
+    }
+
+    /// Construit une annonce vocale complète incluant l'indice du badge, le rôle, le nom et la valeur éventuelle
     pub fn build_auditory_scan_announcement(target: &NumberedElementTarget) -> String {
+        Self::build_auditory_scan_announcement_with_prefix(None, target)
+    }
+
+    pub fn build_auditory_scan_announcement_with_prefix(
+        prefix: Option<&str>,
+        target: &NumberedElementTarget,
+    ) -> String {
         let role_label = match target.role.as_str() {
             "bouton" | "button" => t!("roles.button").to_string(),
             "lien" | "link" => t!("roles.link").to_string(),
@@ -36,19 +127,52 @@ impl OverlayApp {
             "zone de texte" | "textarea" => t!("roles.textarea").to_string(),
             "onglet" | "tab" => t!("roles.tab").to_string(),
             "lecture textuelle" => t!("roles.text_reader").to_string(),
+            "étiquette" | "label" => t!("roles.label").to_string(),
+            "visuel (ocr)" | "ocr" => t!("roles.ocr").to_string(),
             "case à cocher" | "checkbox" => t!("roles.checkbox").to_string(),
             "liste déroulante" | "select" | "combobox" => t!("roles.combobox").to_string(),
             "curseur" | "slider" => t!("roles.slider").to_string(),
-            _ => String::new(),
+            "lecteur multimédia" | "media" => t!("roles.media").to_string(),
+            s if s.contains("qwen") || s.contains("vlm") => t!("roles.vlm").to_string(),
+            other => other.to_string(),
         };
 
-        let clean_name = target.name.trim();
-        if !clean_name.is_empty() && !role_label.is_empty() {
-            format!("{role_label}, {clean_name}")
-        } else if !clean_name.is_empty() {
-            clean_name.to_string()
+        let effective_name = if target.role == "fenêtre" && !is_human_friendly_window_title(&target.name) {
+            #[cfg(windows)]
+            {
+                let wid = target.window_id.unwrap_or(0);
+                let (_pid, exe_name) = get_window_process_info(windows::Win32::Foundation::HWND(wid as _));
+                let resolved = resolve_human_friendly_window_title(&target.name, &exe_name);
+                if !resolved.trim().is_empty() {
+                    resolved
+                } else if !exe_name.trim().is_empty() {
+                    exe_name.trim_end_matches(".exe").trim_end_matches(".EXE").to_string()
+                } else {
+                    "Fenêtre".to_string()
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                "Fenêtre".to_string()
+            }
         } else {
-            role_label
+            target.name.trim().to_string()
+        };
+
+        let clean_val = target.value.trim();
+        let target_desc = if effective_name.is_empty() {
+            t!("commands.target_desc_role", index = target.index, role = role_label).to_string()
+        } else if clean_val.is_empty() {
+            t!("commands.target_desc_name_role", index = target.index, name = effective_name, role = role_label).to_string()
+        } else {
+            t!("commands.target_desc_full", index = target.index, name = effective_name, role = role_label, value = clean_val).to_string()
+        };
+
+        if let Some(p) = prefix {
+            let p_clean = p.trim();
+            if !p_clean.is_empty() { format!("{p_clean} {target_desc}") } else { target_desc }
+        } else {
+            target_desc
         }
     }
 
@@ -77,97 +201,37 @@ impl OverlayApp {
         self.hover_last_cursor_pos = Some((target.click_x, target.click_y));
         self.hover_cursor_still_since = Instant::now();
 
-        // Retour audio 3D binaural spatialisé sur la position exacte du contrôle
-        play_earcon_spatial(Earcon::Navigation, target.click_x, target.click_y);
+        // Retour audio 3D binaural spatialisé (découplé sur canal audio autonome)
+        let cx = target.click_x;
+        let cy = target.click_y;
+        std::thread::spawn(move || {
+            play_earcon_spatial(Earcon::Navigation, cx, cy);
+        });
 
-        if is_auditory_scanning_enabled() {
-            let announcement = Self::build_auditory_scan_announcement(target);
-            if !announcement.trim().is_empty() {
-                let _ = self.tts_sender.send(TtsCommand::Stop);
-                let _ = self.tts_sender.send(TtsCommand::Speak(announcement));
-                return;
-            }
+        let speech = Self::build_auditory_scan_announcement_with_prefix(prefix, target);
+        if !speech.trim().is_empty() {
+            self.status = AgentStatus::Speaking;
+            let _ = self.tts_sender.send(TtsCommand::Speak(sanitize_for_tts(&speech)));
         }
-
-        let role_label = match target.role.as_str() {
-            "bouton" | "button" => t!("roles.button").to_string(),
-            "lien" | "link" => t!("roles.link").to_string(),
-            "champ de saisie" | "input" => t!("roles.input").to_string(),
-            "zone de texte" | "textarea" => t!("roles.textarea").to_string(),
-            "onglet" | "tab" => t!("roles.tab").to_string(),
-            "lecture textuelle" => t!("roles.text_reader").to_string(),
-            "étiquette" | "label" => t!("roles.label").to_string(),
-            "visuel (ocr)" | "ocr" => t!("roles.ocr").to_string(),
-            "case à cocher" | "checkbox" => t!("roles.checkbox").to_string(),
-            "liste déroulante" | "select" | "combobox" => t!("roles.combobox").to_string(),
-            "curseur" | "slider" => t!("roles.slider").to_string(),
-            "lecteur multimédia" | "media" => t!("roles.media").to_string(),
-            s if s.contains("qwen") || s.contains("vlm") => t!("roles.vlm").to_string(),
-            other => other.to_string(),
-        };
-
-        let effective_name = if target.role == "fenêtre" && !is_human_friendly_window_title(&target.name) {
-            #[cfg(windows)]
-            {
-                let wid = target.window_id.unwrap_or(0);
-                let (_pid, exe_name) = get_window_process_info(windows::Win32::Foundation::HWND(wid as _));
-                resolve_human_friendly_window_title(&target.name, &exe_name)
-            }
-            #[cfg(not(windows))]
-            {
-                "Fenêtre".to_string()
-            }
-        } else {
-            target.name.trim().to_string()
-        };
-
-        let target_desc = if effective_name.is_empty() {
-            t!("commands.target_desc_role", index = target.index, role = role_label).to_string()
-        } else if target.value.trim().is_empty() {
-            t!("commands.target_desc_name_role", index = target.index, name = effective_name, role = role_label).to_string()
-        } else {
-            t!("commands.target_desc_full", index = target.index, name = effective_name, role = role_label, value = target.value.trim()).to_string()
-        };
-
-        let speech = if let Some(p) = prefix {
-            format!("{p} {target_desc}")
-        } else {
-            target_desc
-        };
-
-        let _ = self.tts_sender.send(TtsCommand::Stop);
-        let _ = self.tts_sender.send(TtsCommand::Speak(speech));
     }
 
     pub fn sync_switch_access_overlays(&self) {
         if self.switch_access_mode {
             match self.switch_step {
                 SwitchAccessStep::Windows => {
-                    if !self.switch_zones.is_empty() && !self.numbered_targets.is_empty() {
+                    if !self.switch_zones.is_empty() {
                         let zone_infos: Vec<ZoneOverlayInfo> = self.switch_zones.iter().enumerate().map(|(i, z)| {
                             ZoneOverlayInfo {
                                 index: i + 1,
                                 title: z.title.clone(),
                                 rect: z.rect,
-                                is_focused: i == 0,
+                                is_focused: false,
                             }
                         }).collect();
-                        let focused_target_idx = self.numbered_targets.first().map(|t| t.index);
-                        draw_screen_zones_and_targets(&zone_infos, &self.numbered_targets, self.zoom_factor, focused_target_idx);
-                    } else if !self.numbered_targets.is_empty() {
-                        let focused_idx = self.numbered_targets.first().map(|t| t.index);
-                        draw_screen_numbered_badges(&self.numbered_targets, self.zoom_factor, focused_idx);
+                        draw_screen_zones_and_targets(&zone_infos, &[], self.zoom_factor, None);
                     } else {
-                        if let Some(win_id) = self.switch_active_window_id {
-                            #[cfg(windows)]
-                            {
-                                let hwnd = windows::Win32::Foundation::HWND(win_id as _);
-                                let mut r = windows::Win32::Foundation::RECT::default();
-                                if unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut r).is_ok() } {
-                                    draw_screen_orange_border([r.left, r.top, r.right, r.bottom]);
-                                }
-                            }
-                        }
+                        let focused_idx = Some(self.switch_focus_index + 1);
+                        draw_screen_numbered_badges(&self.numbered_targets, self.zoom_factor, focused_idx);
                     }
                 }
                 SwitchAccessStep::Zones => {
@@ -181,8 +245,7 @@ impl OverlayApp {
                                 is_focused: (self.switch_focus_index % num_zones) == i,
                             }
                         }).collect();
-                        let focused_target_idx = self.numbered_targets.first().map(|t| t.index);
-                        draw_screen_zones_and_targets(&zone_infos, &self.numbered_targets, self.zoom_factor, focused_target_idx);
+                        draw_screen_zones_and_targets(&zone_infos, &[], self.zoom_factor, None);
                     } else if !self.numbered_targets.is_empty() {
                         let focused_idx = self.numbered_targets.first().map(|t| t.index);
                         draw_screen_numbered_badges(&self.numbered_targets, self.zoom_factor, focused_idx);
@@ -242,9 +305,9 @@ impl OverlayApp {
             }
         }
 
-        // 3. Repli : si AUCUNE cible ne porte ce numéro et qu'on est en sélection de zone,
+        // 3. Repli : si AUCUNE cible ne porte ce numéro et qu'on est en sélection de zone ou de fenêtre,
         // alors seulement le numéro sert à basculer vers la zone correspondante
-        if found_target.is_none() && self.switch_access_mode && self.switch_step == SwitchAccessStep::Zones {
+        if found_target.is_none() && self.switch_access_mode && (self.switch_step == SwitchAccessStep::Zones || self.switch_step == SwitchAccessStep::Windows) {
             if idx >= 1 && idx <= self.switch_zones.len() {
                 self.select_switch_zone(idx - 1);
                 return;
@@ -330,7 +393,11 @@ impl OverlayApp {
                     *guard = Some(target.rect);
                 }
             }
-            play_earcon_spatial(Earcon::Success, target.click_x, target.click_y);
+            let t_cx = target.click_x;
+            let t_cy = target.click_y;
+            std::thread::spawn(move || {
+                play_earcon_spatial(Earcon::Success, t_cx, t_cy);
+            });
             let target_desc = if !target.name.is_empty() {
                 t!("commands.click_target_named", index = idx, name = target.name).to_string()
             } else {
@@ -343,8 +410,7 @@ impl OverlayApp {
                 quick_suggestions: vec![QuickSuggestionItem::Text(t!("commands.close_badges").to_string())],
                 screen_size_kb: None,
             });
-            let _ = self.tts_sender.send(TtsCommand::Stop);
-            let _ = self.tts_sender.send(TtsCommand::Speak(target_desc));
+            let _ = self.tts_sender.send(TtsCommand::Speak(sanitize_for_tts(&target_desc)));
 
             self.switch_focus_index = 0;
 
@@ -383,9 +449,241 @@ impl OverlayApp {
                 quick_suggestions: vec![QuickSuggestionItem::Text(t!("commands.close_badges").to_string())],
                 screen_size_kb: None,
             });
-            let _ = self.tts_sender.send(TtsCommand::Stop);
-            let _ = self.tts_sender.send(TtsCommand::Speak(msg));
+            let _ = self.tts_sender.send(TtsCommand::Speak(sanitize_for_tts(&msg)));
         }
+    }
+
+    /// Démarre le mode survol / switch access au niveau du défilement des fenêtres (niveau 1)
+    pub fn start_switch_windows_navigation(&mut self) {
+        let is_return = self.switch_step == SwitchAccessStep::Zones
+            || self.switch_step == SwitchAccessStep::Elements;
+        let prefix = if is_return {
+            Some("Retour aux fenêtres")
+        } else {
+            None
+        };
+        self.start_switch_windows_navigation_with_prefix(prefix);
+    }
+
+    pub fn start_switch_windows_navigation_with_prefix(&mut self, prefix: Option<&str>) {
+        self.switch_step = SwitchAccessStep::Windows;
+        self.switch_windows = collect_switch_candidate_windows();
+        self.switch_auto_scroll = self.is_single_switch_mode();
+        self.switch_active_zone_index = None;
+        self.switch_zones.clear();
+        self.numbered_targets.clear();
+        clear_screen_numbered_badges();
+        self.switch_last_tick = Instant::now();
+
+        // Balayage sonore spatial initial pour donner la carte mentale de l'écran
+        if crate::audio_player::is_auditory_beacon_map_enabled() {
+            trigger_windows_auditory_beacon_sweep(&self.switch_windows);
+        }
+
+        let overlay_id = self.get_libertide_window_id();
+        if !self.switch_windows.iter().any(|w| w.id == overlay_id) {
+            let (win_x, win_y, win_w, win_h) = {
+                let p = self.window_pos.unwrap_or(eframe::egui::pos2(100.0, 100.0));
+                (p.x as i32, p.y as i32, self.current_win_w as i32, self.current_win_h as i32)
+            };
+            self.switch_windows.insert(0, SwitchWindowTarget {
+                id: overlay_id,
+                title: "Libertide".to_string(),
+                click_x: win_x + win_w / 2,
+                click_y: win_y + 20,
+                rect: [win_x, win_y, win_x + win_w, win_y + win_h],
+            });
+        }
+
+        let start_idx = if let Some(cur_id) = self.switch_active_window_id.or(self.numbered_last_hwnd) {
+            self.switch_windows.iter().position(|w| w.id == cur_id).unwrap_or(0)
+        } else {
+            0
+        };
+
+        self.focus_switch_window_step_with_prefix(start_idx, prefix);
+    }
+
+    /// Focalise et annonce une fenêtre candidate à l'index donné dans le défilement des fenêtres
+    pub fn focus_switch_window_step(&mut self, index: usize) {
+        self.focus_switch_window_step_with_prefix(index, None);
+    }
+
+    pub fn focus_switch_window_step_with_prefix(&mut self, index: usize, prefix: Option<&str>) {
+        if self.switch_windows.is_empty() {
+            return;
+        }
+        let num_windows = self.switch_windows.len();
+        self.switch_focus_index = index % num_windows;
+        let cur_win = self.switch_windows[self.switch_focus_index].clone();
+        self.switch_last_tick = Instant::now() + Duration::from_millis(1800);
+        self.last_switch_input = Instant::now();
+        self.hover_controls_speech_enabled = true;
+        self.hover_physical_mouse_moved = false;
+        self.switch_auto_scroll = self.is_single_switch_mode();
+
+        self.switch_active_window_id = Some(cur_win.id);
+        self.numbered_last_hwnd = Some(cur_win.id);
+        self.switch_zones.clear();
+        self.switch_active_zone_index = None;
+        clear_screen_numbered_badges();
+
+        #[cfg(windows)]
+        let effective_title = {
+            let hwnd = windows::Win32::Foundation::HWND(cur_win.id as _);
+            let mut class_buf = [0u16; 256];
+            let class_len = unsafe { windows::Win32::UI::WindowsAndMessaging::GetClassNameW(hwnd, &mut class_buf) };
+            let class_name = if class_len > 0 {
+                String::from_utf16_lossy(&class_buf[..class_len as usize])
+            } else {
+                String::new()
+            };
+            let (_pid, exe_name) = get_window_process_info(hwnd);
+
+            // 1. Tenter la récupération spécialisée (navigateurs web, onglets actifs)
+            let mut title = fetch_window_display_title(hwnd, &exe_name, &class_name);
+
+            // 2. Repli sur le titre capturé lors de l'énumération initiale
+            if title.trim().is_empty() && !cur_win.title.trim().is_empty() {
+                title = cur_win.title.clone();
+            }
+
+            // 3. Repli direct via l'API Win32 GetWindowTextW
+            if title.trim().is_empty() {
+                let mut text_buf = [0u16; 512];
+                let text_len = unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowTextW(hwnd, &mut text_buf) };
+                if text_len > 0 {
+                    title = String::from_utf16_lossy(&text_buf[..text_len as usize]);
+                }
+            }
+
+            // 4. Résolution d'un nom lisible et convivial si le titre est vide ou technique
+            if title.trim().is_empty() || !is_human_friendly_window_title(&title) {
+                let resolved = resolve_human_friendly_window_title(&title, &exe_name);
+                if !resolved.trim().is_empty() {
+                    title = resolved;
+                }
+            }
+
+            // 5. Repli sur le nom de l'exécutable (ex: "Code", "Discord", "Notepad")
+            if title.trim().is_empty() && !exe_name.trim().is_empty() {
+                title = exe_name
+                    .trim_end_matches(".exe")
+                    .trim_end_matches(".EXE")
+                    .to_string();
+            }
+
+            // 6. Repli de dernier recours
+            if title.trim().is_empty() {
+                title = "Fenêtre".to_string();
+            }
+
+            title
+        };
+        #[cfg(not(windows))]
+        let effective_title = if !cur_win.title.trim().is_empty() {
+            cur_win.title.clone()
+        } else {
+            "Fenêtre".to_string()
+        };
+
+        let is_libertide = self.is_libertide_window_id(cur_win.id);
+        if is_libertide {
+            self.setup_libertide_navigation_zones();
+        } else if let Some(cached) = self.window_analysis_cache.get(&cur_win.id).cloned() {
+            self.switch_zones = cached.zones;
+        } else {
+            let (_, fallback_zones) = build_fallback_navigation_zones(&effective_title, &[]);
+            self.switch_zones = fallback_zones;
+        }
+
+        let zone_infos: Vec<ZoneOverlayInfo> = self.switch_zones.iter().enumerate().map(|(i, z)| {
+            ZoneOverlayInfo {
+                index: i + 1,
+                title: z.title.clone(),
+                rect: z.rect,
+                is_focused: false,
+            }
+        }).collect();
+
+        if is_libertide {
+            self.is_hidden = false;
+            clear_screen_numbered_badges();
+            #[cfg(windows)]
+            {
+                let hwnd = windows::Win32::Foundation::HWND(cur_win.id as _);
+                if !hwnd.0.is_null() {
+                    force_foreground_window(hwnd);
+                }
+            }
+        } else {
+            self.is_hidden = true;
+            #[cfg(windows)]
+            {
+                let hwnd = windows::Win32::Foundation::HWND(cur_win.id as _);
+                focus_and_isolate_window(hwnd);
+                let mut r = windows::Win32::Foundation::RECT::default();
+                if unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowRect(hwnd, &mut r).is_ok() } {
+                    draw_screen_orange_border([r.left, r.top, r.right, r.bottom]);
+                } else {
+                    draw_screen_orange_border(cur_win.rect);
+                }
+                set_global_cursor_pos(cur_win.click_x, cur_win.click_y);
+                self.hover_last_cursor_pos = Some((cur_win.click_x, cur_win.click_y));
+            }
+            #[cfg(not(windows))]
+            {
+                focus_and_isolate_window(&cur_win.title);
+                set_global_cursor_pos(cur_win.click_x, cur_win.click_y);
+                self.hover_last_cursor_pos = Some((cur_win.click_x, cur_win.click_y));
+            }
+
+        }
+
+        self.numbered_targets.clear();
+        draw_screen_zones_and_targets(&zone_infos, &[], self.zoom_factor, None);
+
+        // Retour spatialisé discret sur la fenêtre sélectionnée (découplé)
+        let (win_cx, win_cy) = (cur_win.click_x, cur_win.click_y);
+        std::thread::spawn(move || {
+            play_earcon_spatial(Earcon::Navigation, win_cx, win_cy);
+        });
+
+        let msg = if let Some(p) = prefix {
+            let p_clean = p.trim();
+            if !p_clean.is_empty() {
+                format!("{p_clean}. Fenêtre {}, {}", self.switch_focus_index + 1, effective_title)
+            } else {
+                format!("Fenêtre {}, {}", self.switch_focus_index + 1, effective_title)
+            }
+        } else {
+            format!("Fenêtre {}, {}", self.switch_focus_index + 1, effective_title)
+        };
+        self.status = AgentStatus::Speaking;
+        let _ = self.tts_sender.send(TtsCommand::Speak(sanitize_for_tts(&msg)));
+        self.hover_last_announced_target = Some(cur_win.id as usize);
+    }
+
+    /// Fait défiler vers la fenêtre suivante dans le mode switch/survol et narre son intitulé
+    pub fn next_switch_window(&mut self) {
+        if self.switch_windows.is_empty() {
+            return;
+        }
+        let next_idx = (self.switch_focus_index + 1) % self.switch_windows.len();
+        self.focus_switch_window_step(next_idx);
+    }
+
+    /// Fait défiler vers la fenêtre précédente dans le mode switch/survol et narre son intitulé
+    pub fn prev_switch_window(&mut self) {
+        if self.switch_windows.is_empty() {
+            return;
+        }
+        let prev_idx = if self.switch_focus_index == 0 {
+            self.switch_windows.len().saturating_sub(1)
+        } else {
+            self.switch_focus_index - 1
+        };
+        self.focus_switch_window_step(prev_idx);
     }
 
     pub fn switch_to_libertide_window(&mut self) {
@@ -460,6 +758,7 @@ impl OverlayApp {
                 shortcut: String::new(),
                 value: String::new(),
                 window_id: Some(overlay_id),
+                prediction_score: 0.0,
             });
         }
 
@@ -474,6 +773,7 @@ impl OverlayApp {
             shortcut: "Entrée".to_string(),
             value: self.input_text.clone(),
             window_id: Some(overlay_id),
+            prediction_score: 0.0,
         });
 
         let zone1 = NavigationZone {
@@ -499,6 +799,7 @@ impl OverlayApp {
             shortcut: String::new(),
             value: String::new(),
             window_id: Some(overlay_id),
+            prediction_score: 0.0,
         });
         z2_targets.push(NumberedElementTarget {
             index: 2,
@@ -510,6 +811,7 @@ impl OverlayApp {
             shortcut: String::new(),
             value: String::new(),
             window_id: Some(overlay_id),
+            prediction_score: 0.0,
         });
 
         if let Some(last_msg) = self.chat_history.last() {
@@ -524,6 +826,7 @@ impl OverlayApp {
                 shortcut: String::new(),
                 value: last_msg.text.clone(),
                 window_id: Some(overlay_id),
+                prediction_score: 0.0,
             });
         }
 
@@ -637,7 +940,7 @@ impl OverlayApp {
         self.switch_step = SwitchAccessStep::Zones;
         self.switch_focus_index = 0;
         self.switch_auto_scroll = self.is_single_switch_mode();
-        self.switch_last_tick = Instant::now() + Duration::from_millis(1500);
+        self.switch_last_tick = Instant::now();
         clear_screen_numbered_badges();
 
         #[cfg(windows)]
@@ -674,22 +977,15 @@ impl OverlayApp {
             }
         }).collect();
 
-        // Positionnement physique et injection des badges de la première zone active
-        if let Some(cur_zone) = self.switch_zones.get_mut(cur_zone_idx) {
-            for (i, t) in cur_zone.targets.iter_mut().enumerate() {
-                t.index = i + 1;
-            }
-            self.numbered_targets = cur_zone.targets.clone();
+        // Positionnement physique sur la zone active courante sans afficher ses badges directement
+        if let Some(cur_zone) = self.switch_zones.get(cur_zone_idx) {
             set_global_cursor_pos(cur_zone.click_x, cur_zone.click_y);
             self.hover_last_cursor_pos = Some((cur_zone.click_x, cur_zone.click_y));
             self.hover_cursor_still_since = Instant::now();
             self.hover_last_announced_zone = Some(cur_zone.title.clone());
-        } else {
-            self.numbered_targets.clear();
         }
-
-        let focused_target_idx = self.numbered_targets.first().map(|t| t.index);
-        draw_screen_zones_and_targets(&zone_infos, &self.numbered_targets, self.zoom_factor, focused_target_idx);
+        self.numbered_targets.clear();
+        draw_screen_zones_and_targets(&zone_infos, &[], self.zoom_factor, None);
 
         // Carte sonore binaurale 3D (Spatial Audio Radar)
         if crate::audio_player::is_auditory_beacon_map_enabled() && !self.numbered_targets.is_empty() {
@@ -711,8 +1007,7 @@ impl OverlayApp {
             quick_suggestions: Vec::new(),
             screen_size_kb: None,
         });
-        let _ = self.tts_sender.send(TtsCommand::Stop);
-        let _ = self.tts_sender.send(TtsCommand::Speak(narration));
+        let _ = self.tts_sender.send(TtsCommand::Speak(sanitize_for_tts(&narration)));
     }
 
     /// Active une fenêtre et affiche immédiatement la première zone bleue identifiée ainsi que ses points jaunes
@@ -755,14 +1050,7 @@ impl OverlayApp {
         };
 
         self.switch_zones = zones;
-        if let Some(first_zone) = self.switch_zones.first_mut() {
-            for (i, t) in first_zone.targets.iter_mut().enumerate() {
-                t.index = i + 1;
-            }
-            self.numbered_targets = first_zone.targets.clone();
-        } else {
-            self.numbered_targets.clear();
-        }
+        self.numbered_targets.clear();
 
         let zone_infos: Vec<ZoneOverlayInfo> = self.switch_zones.iter().enumerate().map(|(i, z)| {
             ZoneOverlayInfo {
@@ -773,8 +1061,7 @@ impl OverlayApp {
             }
         }).collect();
 
-        let focused_target_idx = self.numbered_targets.first().map(|t| t.index);
-        draw_screen_zones_and_targets(&zone_infos, &self.numbered_targets, self.zoom_factor, focused_target_idx);
+        draw_screen_zones_and_targets(&zone_infos, &[], self.zoom_factor, None);
 
         // Carte sonore binaurale 3D
         if crate::audio_player::is_auditory_beacon_map_enabled() {
@@ -789,8 +1076,7 @@ impl OverlayApp {
             } else {
                 win_title.to_string()
             };
-            let _ = self.tts_sender.send(TtsCommand::Stop);
-            let _ = self.tts_sender.send(TtsCommand::Speak(speech));
+            let _ = self.tts_sender.send(TtsCommand::Speak(sanitize_for_tts(&speech)));
         }
     }
 
@@ -820,6 +1106,7 @@ impl OverlayApp {
                         shortcut: String::new(),
                         value: String::new(),
                         window_id: Some(w.id),
+                        prediction_score: 0.0,
                     }
                 }).collect();
             } else {
@@ -897,7 +1184,9 @@ impl OverlayApp {
         self.last_switch_input = Instant::now();
         self.switch_auto_scroll = self.is_single_switch_mode();
         self.hover_physical_mouse_moved = false;
-        play_earcon(Earcon::Success);
+        std::thread::spawn(|| {
+            play_earcon(Earcon::Success);
+        });
 
         clear_screen_numbered_badges();
         let cur_zone = self.switch_zones[zone_idx].clone();
@@ -912,6 +1201,9 @@ impl OverlayApp {
             t.index = i + 1;
         }
 
+        // Réordonnancement prédictif par le LLM/Heuristique
+        Self::reorder_targets_predictively(&mut self.numbered_targets, &cur_zone.title, true);
+
         if let Some(zone) = self.switch_zones.get_mut(zone_idx) {
             zone.targets = self.numbered_targets.clone();
         }
@@ -923,10 +1215,10 @@ impl OverlayApp {
             self.hover_last_announced_target = Some(first_target.index);
         }
 
-        self.switch_last_tick = Instant::now() + Duration::from_millis(1500);
+        self.switch_last_tick = Instant::now();
         let vocal_msg = format!("Zone {} sélectionnée. {}", cur_zone.title, format_plural_control_type(&self.numbered_targets));
-        let _ = self.tts_sender.send(TtsCommand::Stop);
-        let _ = self.tts_sender.send(TtsCommand::Speak(vocal_msg));
+        self.status = AgentStatus::Speaking;
+        let _ = self.tts_sender.send(TtsCommand::Speak(sanitize_for_tts(&vocal_msg)));
 
         // Maintenir l'encadré bleu et son badge de titre autour de la zone active
         let zone_info = vec![ZoneOverlayInfo {

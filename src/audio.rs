@@ -357,8 +357,8 @@ impl WhisperEngine {
         let active_locale = rust_i18n::locale();
         let lang_code = active_locale.split(['-', '_']).next().unwrap_or("fr");
         let num_threads = std::thread::available_parallelism()
-            .map(|n| (n.get() as i32 / 3).clamp(1, 2))
-            .unwrap_or(2);
+            .map(|n| (n.get() as i32 * 3 / 4).clamp(4, 8))
+            .unwrap_or(4);
         params.set_n_threads(num_threads);
         params.set_language(Some(lang_code));
         params.set_translate(false);
@@ -400,8 +400,8 @@ impl WhisperEngine {
 
         let mut params = FullParams::new(SamplingStrategy::Greedy { best_of: 1 });
         let num_threads = std::thread::available_parallelism()
-            .map(|n| (n.get() as i32 / 2).clamp(2, 4))
-            .unwrap_or(2);
+            .map(|n| (n.get() as i32 * 3 / 4).clamp(4, 8))
+            .unwrap_or(4);
         params.set_n_threads(num_threads);
         // "auto" active la détection automatique de n'importe quelle langue parlée
         params.set_language(Some("auto"));
@@ -1766,9 +1766,9 @@ pub fn spawn_audio_worker(event_tx: Sender<AgentEvent>, _api_key: String) -> Sen
 
                 // Déclenchement spéculatif par fenêtres glissantes pendant la parole active (~450 ms)
                 if speech_detected
-                    && audio_16k_buffer.len() >= 8000
-                    && audio_16k_buffer.len().saturating_sub(last_speculative_samples_dispatched) >= 4000
-                    && last_speculative_instant.elapsed() >= Duration::from_millis(450)
+                    && audio_16k_buffer.len() >= 3200
+                    && audio_16k_buffer.len().saturating_sub(last_speculative_samples_dispatched) >= 2000
+                    && last_speculative_instant.elapsed() >= Duration::from_millis(200)
                     && !is_spec_busy.load(Ordering::SeqCst)
                 {
                     is_spec_busy.store(true, Ordering::SeqCst);
@@ -1867,7 +1867,7 @@ pub fn spawn_audio_worker(event_tx: Sender<AgentEvent>, _api_key: String) -> Sen
                     }
                 }
 
-                std::thread::sleep(Duration::from_millis(20));
+                std::thread::sleep(Duration::from_millis(10));
             }
             crate::set_mic_audio_level(0.0);
         }
@@ -1979,23 +1979,39 @@ fn run_live_subtitles_loop(
         std::thread::sleep(Duration::from_millis(100));
     }
 
-    let (transcribe_tx, transcribe_rx) = channel::<(Vec<f32>, bool, bool)>();
+    struct LiveSubtitleTask {
+        samples: Vec<f32>,
+        translate: bool,
+        diarize: bool,
+        is_final: bool,
+    }
+
+    let (transcribe_tx, transcribe_rx) = channel::<LiveSubtitleTask>();
     let is_transcribing = Arc::new(AtomicBool::new(false));
-    let current_sub_text = Arc::new(Mutex::new(String::new()));
 
     let mut diarizer = SpeakerDiarizer::new();
     // Worker dédié à l'inférence Whisper pour ne jamais bloquer la capture ni l'égaliseur
     {
         let whisper_instance = Arc::clone(&whisper_instance);
         let is_transcribing = Arc::clone(&is_transcribing);
-        let current_sub_text = Arc::clone(&current_sub_text);
+        let event_tx_worker = event_tx.clone();
         std::thread::Builder::new()
             .name("live_subtitles_inference".to_string())
             .spawn(move || loop {
-                let (samples, translate, diarize) = match transcribe_rx.recv() {
+                let mut task = match transcribe_rx.recv() {
                     Ok(payload) => payload,
                     Err(_) => break,
                 };
+                // Coalescing immédiat : absorber toutes les requêtes en attente pour ne traiter que la plus récente
+                if !task.is_final {
+                    while let Ok(next) = transcribe_rx.try_recv() {
+                        task = next;
+                        if task.is_final {
+                            break;
+                        }
+                    }
+                }
+                let LiveSubtitleTask { samples, translate, diarize, is_final } = task;
                 {
                     let transcribe_res = {
                         let mut guard = whisper_instance.lock().unwrap();
@@ -2005,6 +2021,8 @@ fn run_live_subtitles_loop(
                             Err("Moteur Whisper non disponible.".to_string())
                         }
                     };
+                    is_transcribing.store(false, Ordering::SeqCst);
+
                     if let Ok(text) = transcribe_res {
                         let mut trimmed = text.trim().to_string();
                         if !trimmed.is_empty()
@@ -2018,13 +2036,19 @@ fn run_live_subtitles_loop(
                             if translate && !trimmed.contains("🌐") {
                                 trimmed = format!("{trimmed} 🌐");
                             }
-                            if let Ok(mut lock) = current_sub_text.lock() {
-                                *lock = trimmed.to_string();
-                            }
+                            let _ = event_tx_worker.send(AgentEvent::LiveSubtitleUpdate {
+                                text: trimmed,
+                                spectrum: [0.0; 16],
+                                is_final,
+                            });
+                        } else if is_final {
+                            let _ = event_tx_worker.send(AgentEvent::LiveSubtitleUpdate {
+                                text: String::new(),
+                                spectrum: [0.0; 16],
+                                is_final: true,
+                            });
                         }
                     }
-                    is_transcribing.store(false, Ordering::SeqCst);
-                    std::thread::sleep(Duration::from_millis(30));
                 }
             })
             .expect("Échec lancement worker live_subtitles_inference");
@@ -2185,6 +2209,7 @@ fn run_live_subtitles_loop(
         let mut speech_start = Instant::now();
         let mut last_spectrum_send = Instant::now();
         let mut last_transcribe_time = Instant::now();
+        let mut last_dispatched_len = 0usize;
         let mut noise_floor: f32 = 0.005;
 
         while LIVE_SUBTITLES_RUNNING.load(Ordering::SeqCst) {
@@ -2215,13 +2240,13 @@ fn run_live_subtitles_loop(
 
             compute_spectrum_16(&raw_mono_buffer, sample_rate as f32, &mut current_spectrum);
 
-            if last_spectrum_send.elapsed() >= Duration::from_millis(50) {
+            if last_spectrum_send.elapsed() >= Duration::from_millis(25) {
                 last_spectrum_send = Instant::now();
-                let text = current_sub_text.lock().map(|g| g.clone()).unwrap_or_default();
                 if LIVE_SUBTITLES_RUNNING.load(Ordering::SeqCst) {
                     let _ = event_tx.send(AgentEvent::LiveSubtitleUpdate {
-                        text,
+                        text: String::new(),
                         spectrum: current_spectrum,
+                        is_final: false,
                     });
                 }
             }
@@ -2253,53 +2278,79 @@ fn run_live_subtitles_loop(
             if speech_detected {
                 let silence_dur = last_sound_time.elapsed();
                 let total_dur = speech_start.elapsed();
+                let delta_samples = audio_16k_buffer.len().saturating_sub(last_dispatched_len);
 
-                let has_natural_pause = silence_dur >= Duration::from_millis(400) && audio_16k_buffer.len() >= 8000;
-                let max_duration_reached = total_dur >= Duration::from_millis(3000) && audio_16k_buffer.len() >= 16000;
+                let has_natural_pause = silence_dur >= Duration::from_millis(280) && audio_16k_buffer.len() >= 4000;
+                let max_duration_reached = (total_dur >= Duration::from_millis(1400) || audio_16k_buffer.len() >= 22400)
+                    && audio_16k_buffer.len() >= 4000;
+                let delta_ready = !has_natural_pause && !max_duration_reached && delta_samples >= 1200;
 
-                // Cooldown minimal de 800 ms entre deux requêtes d'inférence
-                if (has_natural_pause || max_duration_reached)
+                // 1. Décodage incrémental spéculatif temps réel (< 80 ms, 2x plus réactif)
+                if delta_ready
                     && !is_transcribing.load(Ordering::SeqCst)
-                    && last_transcribe_time.elapsed() >= Duration::from_millis(800)
+                    && last_transcribe_time.elapsed() >= Duration::from_millis(75)
                 {
                     last_transcribe_time = Instant::now();
-                    // Ne pas dépasser 4 secondes d'audio transmises d'un coup à Whisper
-                    let transcribe_buf = if audio_16k_buffer.len() > 16000 * 4 {
-                        audio_16k_buffer[audio_16k_buffer.len() - (16000 * 4)..].to_vec()
+                    last_dispatched_len = audio_16k_buffer.len();
+
+                    let window_size = 22400; // Fenêtre glissante courte de 1.4s max
+                    let transcribe_buf = if audio_16k_buffer.len() > window_size {
+                        audio_16k_buffer[audio_16k_buffer.len() - window_size..].to_vec()
                     } else {
                         audio_16k_buffer.clone()
                     };
 
+                    is_transcribing.store(true, Ordering::SeqCst);
+                    let translate = is_live_subtitles_translate();
+                    let diarize = is_live_subtitles_diarization();
+                    let _ = transcribe_tx.send(LiveSubtitleTask {
+                        samples: transcribe_buf,
+                        translate,
+                        diarize,
+                        is_final: false,
+                    });
+                }
+
+                // 2. Clôture de segment (pause naturelle ou découpage de phrase glissante)
+                if (has_natural_pause || max_duration_reached)
+                    && !is_transcribing.load(Ordering::SeqCst)
+                {
+                    let final_buf = audio_16k_buffer.clone();
                     if has_natural_pause {
                         speech_detected = false;
                         audio_16k_buffer.clear();
+                        last_dispatched_len = 0;
                         noise_floor = 0.005;
-                    } else {
-                        // Conserver 0.6s de recouvrement pour ne pas tronquer les mots
-                        let keep = 9600.min(audio_16k_buffer.len());
+                    } else if max_duration_reached {
+                        // Masquage de phase (250 ms = 4000 échantillons à 16 kHz) lors du découpage glissant
+                        let keep = 4000.min(audio_16k_buffer.len());
                         let drain_len = audio_16k_buffer.len() - keep;
                         audio_16k_buffer.drain(0..drain_len);
+                        last_dispatched_len = keep;
                         speech_start = Instant::now();
                     }
 
                     is_transcribing.store(true, Ordering::SeqCst);
                     let translate = is_live_subtitles_translate();
                     let diarize = is_live_subtitles_diarization();
-                    let _ = transcribe_tx.send((transcribe_buf, translate, diarize));
-                } else if audio_16k_buffer.len() > 16000 * 5 {
-                    // Écrêter les données les plus anciennes SANS écraser speech_start
-                    let overflow = audio_16k_buffer.len() - (16000 * 4);
+                    let _ = transcribe_tx.send(LiveSubtitleTask {
+                        samples: final_buf,
+                        translate,
+                        diarize,
+                        is_final: true,
+                    });
+                } else if audio_16k_buffer.len() > 22400 * 2 {
+                    // Écrêter les données les plus anciennes
+                    let overflow = audio_16k_buffer.len() - 22400;
                     audio_16k_buffer.drain(0..overflow);
+                    last_dispatched_len = last_dispatched_len.saturating_sub(overflow);
                 }
             }
 
-            std::thread::sleep(Duration::from_millis(15));
+            std::thread::sleep(Duration::from_millis(8));
         }
 
         drop(stream);
-        if let Ok(mut lock) = current_sub_text.lock() {
-            lock.clear();
-        }
         println!("[Live Subtitles] Flux de capture loopback arrêté.");
     }
 }

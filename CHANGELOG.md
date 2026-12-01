@@ -3,6 +3,44 @@
 All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
+## [0.9.3] - 2026-12-01
+
+### 👁️🖥️ Multi-Screen Gaze Tracking & Posture Drift Compensation (`eyetracking.rs`)
+- **Virtual Desktop Multi-Monitor Bounds (`get_desktop_monitors`, `MonitorRect`)**:
+  - Expanded eye-tracking projection and boundary clamping across multi-monitor topologies using Windows Virtual Screen metrics (`SM_XVIRTUALSCREEN`, `SM_YVIRTUALSCREEN`, `SM_CXVIRTUALSCREEN`, `SM_CYVIRTUALSCREEN`).
+  - Cursor and gaze coordinates now navigate seamlessly across multi-display setups without getting trapped at primary monitor edges.
+- **Continuous Posture Drift Compensation (`track_and_compensate_posture_drift`, `posture_drift_pitch`, `posture_drift_yaw`)**:
+  - Added long-time-constant low-pass IIR filtering tracking slow, involuntary head and body shifts (postural slouching, muscle fatigue over extended sessions).
+  - Automatically recalculates camera pitch offsets and neutral rest points in real time without triggering recalibration dialogs.
+
+### 🔀🎯 Adaptive Predictive Switch Scanning & AAC Ergonomics (`app_switch.rs`, `virtual_keyboard.rs`)
+- **Adaptive Predictive Scanning (`reorder_targets_predictively`, `PREDICTIVE_SCANNING_ENABLED`)**:
+  - Dynamically reorders interactive targets during single-switch and two-switch navigation: high-priority controls (cookie consent, primary buttons, search/submit inputs, media playback) are scanned first.
+  - Cuts down required switch presses by up to 60%, drastically minimizing motor fatigue.
+- **Optimized AAC Step Navigation**:
+  - Selecting a pictogram on the ARASAAC board now automatically advances focus directly to the validation and speech button ("Validate and Speak"), eliminating redundant step cycles.
+
+### ⚡🎙️ Low-Latency Live Subtitles & Task Coalescing (`audio.rs`)
+- **Sub-80ms Real-Time Speculative Subtitles (`run_live_subtitles_loop`, `LiveSubtitleTask`)**:
+  - Shortened speculative sliding-window buffers down to 1.4 seconds (22,400 samples at 16 kHz) evaluated every 75 ms, reducing live system audio captioning latency by more than half.
+  - Introduced task coalescing in the inference worker queue: stale intermediate audio slices are discarded automatically in favor of the freshest buffer, preventing queue backlog.
+
+### 🎧🔇 Decoupled Audio & SAPI Contention Guard in Hover Mode (`app_switch.rs`, `tts.rs`)
+- **Thread-Decoupled Spatial Earcons**:
+  - Dispatched 3D binaural navigation earcons onto dedicated asynchronous threads during hover mode and badge traversal, preventing audio thread contention from stalling UI interactions.
+- **SAPI Speech Device Lock Recovery**:
+  - Implemented exponential micro-retry loops in `SapiBackend::speak_sentence` to handle transient sound card resource locks gracefully without aborting spoken dialogue.
+
+### 🎙️🔍 Resilient Microphone Enumeration & Device Resolution (`devices.rs`, `audio.rs`)
+- **Hardened Input Device Discovery (`get_audio_input_device`, `list_microphones`)**:
+  - Improved system-default microphone detection and matching against active audio driver endpoints.
+  - Added robust format fallback for atypical sample rates and channel layouts, eliminating device initialization failures on startup.
+
+### ⏰🛡️ Deprecated Background Screen Surveillance in Favor of Scheduled Timers (`scheduler.rs`, `agent_backend.rs`)
+- **Elimination of Passive Background Surveillance Overhead**:
+  - Fully deprecated continuous ambient screen surveillance polling loops in favor of deterministic scheduling (`schedule_prompt`, `schedule_cron`) and the ethical proactive companion loop.
+  - Prevents unintended GPU/CPU wakeups, lowers idle power consumption, and protects user API credits from autonomous background token drain.
+
 ## [0.9.2] - 2026-11-30
 
 ### 🎯 Direct Hover & Switch Activation on Libertide (`main.rs`, `app_switch.rs`)

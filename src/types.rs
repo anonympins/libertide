@@ -108,6 +108,8 @@ pub struct NumberedElementTarget {
     pub value: String,
     #[serde(default)]
     pub window_id: Option<isize>,
+    #[serde(default)]
+    pub prediction_score: f32,
 }
 
 impl NumberedElementTarget {
@@ -630,6 +632,7 @@ pub enum AgentEvent {
     LiveSubtitleUpdate {
         text: String,
         spectrum: [f32; 16],
+        is_final: bool,
     },
     OpenTwitchChannel {
         channel: String,
@@ -668,7 +671,6 @@ pub enum AgentCommand {
     Prompt(String),
     ClearHistory,
     SearchTwitch(String),
-    PeriodicScreenCheck,
     UndoLastAction,
     AnalyzeNavigationZones {
         window_id: isize,

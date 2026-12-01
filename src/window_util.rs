@@ -6,11 +6,17 @@ use windows::core::w;
 #[cfg(windows)]
 use windows::Win32::Foundation::{BOOL, HWND, LPARAM, RECT};
 #[cfg(windows)]
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
+};
+#[cfg(windows)]
+use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation};
+#[cfg(windows)]
 use windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY;
 #[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, FindWindowW, GetClassNameW, GetForegroundWindow, GetSystemMetrics,
-    GetWindowRect, GetWindowTextLengthW, GetWindowTextW, IsIconic, IsWindowVisible,
+    GetWindowRect, GetWindowTextLengthW, GetWindowTextW, FindWindowExW, IsIconic, IsWindowVisible,
     SetForegroundWindow, SetWindowPos, ShowWindow, SystemParametersInfoW, SM_CXSCREEN,
     SM_CYSCREEN, SPI_GETWORKAREA, SWP_NOZORDER, SWP_SHOWWINDOW, SW_MAXIMIZE, SW_RESTORE,
     SW_SHOWMINNOACTIVE,
@@ -166,6 +172,10 @@ pub fn is_human_friendly_window_title(title: &str) -> bool {
         || lower == "null"
         || lower == "undefined"
         || lower == "applicationframewindow"
+        || lower == "applicationframehost"
+        || lower == "fenêtre"
+        || lower == "fenetre"
+        || lower == "window"
     {
         return false;
     }
@@ -197,16 +207,48 @@ pub fn clean_process_name(exe_name: &str) -> String {
     if stem.is_empty() || stem.eq_ignore_ascii_case("inconnu") || stem.eq_ignore_ascii_case("unknown") {
         return String::new();
     }
-    let friendly = match stem.to_lowercase().as_str() {
+    let s_lower = stem.to_lowercase();
+    let friendly = match s_lower.as_str() {
         "msedge" => "Microsoft Edge",
         "chrome" => "Google Chrome",
         "firefox" => "Mozilla Firefox",
-        "code" => "Visual Studio Code",
-        "windowsterminal" => "Terminal Windows",
+        "brave" => "Brave",
+        "opera" | "opera_gx" => "Opera",
+        "vivaldi" => "Vivaldi",
+        "code" | "code - oss" => "Visual Studio Code",
+        "devenv" => "Visual Studio",
+        "windowsterminal" | "wt" => "Terminal Windows",
+        "cmd" => "Invite de commandes",
+        "powershell" | "pwsh" => "PowerShell",
         "explorer" => "Explorateur de fichiers",
         "notepad" => "Bloc-notes",
         "taskmgr" => "Gestionnaire des tâches",
-        "systemsettings" => "Paramètres",
+        "systemsettings" | "applicationframehost" => "Paramètres Windows",
+        "calculatorapp" | "calc" => "Calculatrice",
+        "spotify" => "Spotify",
+        "discord" => "Discord",
+        "slack" => "Slack",
+        "teams" | "ms-teams" => "Microsoft Teams",
+        "steam" | "steamwebhelper" => "Steam",
+        "vlc" => "VLC Media Player",
+        "obs64" | "obs" => "OBS Studio",
+        "mspaint" => "Paint",
+        "thunderbird" => "Thunderbird",
+        "outlook" => "Outlook",
+        "winword" => "Word",
+        "excel" => "Excel",
+        "powerpnt" => "PowerPoint",
+        "idea64" | "idea" => "IntelliJ IDEA",
+        "rustrover64" | "rustrover" => "RustRover",
+        "clion64" | "clion" => "CLion",
+        "pycharm64" | "pycharm" => "PyCharm",
+        "rider64" | "rider" => "Rider",
+        "webstorm64" | "webstorm" => "WebStorm",
+        "sublime_text" => "Sublime Text",
+        "cursor" => "Cursor",
+        "zed" => "Zed",
+        "telegram" => "Telegram",
+        "whatsapp" => "WhatsApp",
         _ => stem,
     };
     if friendly == stem {
@@ -239,6 +281,64 @@ pub fn resolve_human_friendly_window_title(title: &str, exe_name: &str) -> Strin
             "Fenêtre".to_string()
         }
     }
+}
+
+/// Extrait le meilleur nom d'affichage pour une fenêtre Windows (GetWindowText, Child UWP, UIA ou processus)
+#[cfg(windows)]
+pub fn fetch_window_display_title(hwnd: HWND, exe_name: &str, raw_class_name: &str) -> String {
+    // 1. Essai de lecture GetWindowText standard
+    let length = unsafe { GetWindowTextLengthW(hwnd) };
+    let mut title = if length > 0 {
+        let mut buf = vec![0u16; (length + 1) as usize];
+        let copied = unsafe { GetWindowTextW(hwnd, &mut buf) };
+        if copied > 0 {
+            String::from_utf16_lossy(&buf[..copied as usize]).trim().to_string()
+        } else {
+            String::new()
+        }
+    } else {
+        String::new()
+    };
+
+    // 2. Fenêtres hôtes UWP (ApplicationFrameWindow pour Paramètres, Calculatrice, Store...)
+    if (title.is_empty() || !is_human_friendly_window_title(&title)) && raw_class_name.eq_ignore_ascii_case("ApplicationFrameWindow") {
+        unsafe {
+            if let Ok(core_hwnd) = FindWindowExW(hwnd, HWND(std::ptr::null_mut()), w!("Windows.UI.Core.CoreWindow"), None) {
+                if !core_hwnd.0.is_null() {
+                    let core_len = GetWindowTextLengthW(core_hwnd);
+                    if core_len > 0 {
+                        let mut cbuf = vec![0u16; (core_len + 1) as usize];
+                        let copied = GetWindowTextW(core_hwnd, &mut cbuf);
+                        if copied > 0 {
+                            let c_title = String::from_utf16_lossy(&cbuf[..copied as usize]).trim().to_string();
+                            if is_human_friendly_window_title(&c_title) {
+                                title = c_title;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // 3. Si toujours non concluant, interroger UI Automation pour récupérer le Name racine
+    if title.is_empty() || !is_human_friendly_window_title(&title) {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+            if let Ok(uia) = CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER) {
+                if let Ok(elem) = uia.ElementFromHandle(hwnd) {
+                    if let Ok(name_bstr) = elem.CurrentName() {
+                        let uia_name = name_bstr.to_string().trim().to_string();
+                        if is_human_friendly_window_title(&uia_name) {
+                            title = uia_name;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    resolve_human_friendly_window_title(&title, exe_name)
 }
 
 #[cfg(windows)]
@@ -645,19 +745,6 @@ pub fn is_system_tray_or_desktop(_hwnd: impl std::fmt::Display) -> bool {
 unsafe extern "system" fn enum_windows_callback(hwnd: HWND, lparam: LPARAM) -> BOOL {
     let list = &mut *(lparam.0 as *mut Vec<(HWND, String)>);
     if IsWindowVisible(hwnd).as_bool() {
-        let length = GetWindowTextLengthW(hwnd);
-        let title = if length > 0 {
-            let mut buf = vec![0u16; (length + 1) as usize];
-            let copied = GetWindowTextW(hwnd, &mut buf);
-            if copied > 0 {
-                String::from_utf16_lossy(&buf[..copied as usize])
-            } else {
-                String::new()
-            }
-        } else {
-            String::new()
-        };
-
         let mut class_buf = [0u16; 256];
         let class_len = GetClassNameW(hwnd, &mut class_buf);
         let class_name = if class_len > 0 {
@@ -667,10 +754,11 @@ unsafe extern "system" fn enum_windows_callback(hwnd: HWND, lparam: LPARAM) -> B
         };
 
         let (_pid, exe_name) = get_window_process_info(hwnd);
+        let friendly_title = fetch_window_display_title(hwnd, &exe_name, &class_name);
 
-        if is_toast_notification_window(hwnd, &class_name, &title) {
-            let display_title = if is_human_friendly_window_title(&title) {
-                title.trim().to_string()
+        if is_toast_notification_window(hwnd, &class_name, &friendly_title) {
+            let display_title = if is_human_friendly_window_title(&friendly_title) {
+                friendly_title.trim().to_string()
             } else {
                 "Notification Windows".to_string()
             };
@@ -681,7 +769,6 @@ unsafe extern "system" fn enum_windows_callback(hwnd: HWND, lparam: LPARAM) -> B
             let has_rect = GetWindowRect(hwnd, &mut r).is_ok();
             let is_real_window = is_iconic || (has_rect && (r.right - r.left) >= 100 && (r.bottom - r.top) >= 60);
             if is_real_window && (!is_window_cloaked(hwnd) || is_iconic) {
-                let friendly_title = resolve_human_friendly_window_title(&title, &exe_name);
                 if !friendly_title.is_empty() && friendly_title != "Program Manager" {
                     list.push((hwnd, friendly_title));
                 }

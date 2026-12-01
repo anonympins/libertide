@@ -807,7 +807,6 @@ pub fn apply_imported_user_profile(profile: &UserProfilePackage) -> Result<(), S
     println!("[Vault] Application du profil importé : \"{}\"...", profile.profile_name);
 
     // 1. Sauvegarde des variables .env
-    let env_path = find_env_file();
     for (k, v) in &profile.env_vars {
         std::env::set_var(k, v);
         let _ = write_env_var_to_file(".env", k, v);
@@ -832,7 +831,7 @@ pub fn apply_imported_user_profile(profile: &UserProfilePackage) -> Result<(), S
 
     // 5. Échantillon de voix de référence
     if let Some(ref b64_wav) = profile.voice_sample_wav_b64 {
-        if let Ok(wav_bytes) = crate::fs_util::base64_decode_simple(b64_wav) {
+        if let Ok(wav_bytes) = base64_decode_simple(b64_wav) {
             let dest = PathBuf::from("models").join("voice_reference.wav");
             if let Some(p) = dest.parent() { let _ = std::fs::create_dir_all(p); }
             let _ = std::fs::write(dest, wav_bytes);
