@@ -9,6 +9,10 @@ use std::time::{Duration, Instant};
 use eframe::egui;
 use serde::{Deserialize, Serialize};
 use crate::theme::ThemeColors;
+#[cfg(windows)]
+use windows::Win32::Graphics::Gdi::{
+    EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO,
+};
 use nokhwa::pixel_format::RgbFormat;
 use nokhwa::utils::{ApiBackend, CameraIndex, RequestedFormat, RequestedFormatType, Resolution};
 use nokhwa::{query, Camera};
@@ -18,6 +22,74 @@ use crate::types::{AgentEvent, NumberedElementTarget};
 #[cfg(windows)]
 extern "system" {
     fn GetAsyncKeyState(vKey: i32) -> i16;
+}
+
+// ============================================================================
+// Détection et Topologie Multi-Écrans (Virtual Desktop Bounds)
+// ============================================================================
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct MonitorRect {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+    pub is_primary: bool,
+}
+
+/// Récupère l'ensemble des moniteurs physiques actifs et le rectangle global du bureau virtuel
+pub fn get_desktop_monitors() -> (Vec<MonitorRect>, (i32, i32, i32, i32)) {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::{BOOL, LPARAM, RECT};
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+            SM_YVIRTUALSCREEN,
+        };
+
+        let vx = unsafe { GetSystemMetrics(SM_XVIRTUALSCREEN) };
+        let vy = unsafe { GetSystemMetrics(SM_YVIRTUALSCREEN) };
+        let vw = unsafe { GetSystemMetrics(SM_CXVIRTUALSCREEN) };
+        let vh = unsafe { GetSystemMetrics(SM_CYVIRTUALSCREEN) };
+
+        let mut monitors = Vec::new();
+        unsafe extern "system" fn enum_mon_proc(
+            hmon: HMONITOR,
+            _hdc: HDC,
+            _rect: *mut RECT,
+            lparam: LPARAM,
+        ) -> BOOL {
+            let list = &mut *(lparam.0 as *mut Vec<MonitorRect>);
+            let mut mi = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if GetMonitorInfoW(hmon, &mut mi).as_bool() {
+                let w = mi.rcMonitor.right - mi.rcMonitor.left;
+                let h = mi.rcMonitor.bottom - mi.rcMonitor.top;
+                let is_primary = (mi.dwFlags & 1) != 0;
+                list.push(MonitorRect {
+                    x: mi.rcMonitor.left,
+                    y: mi.rcMonitor.top,
+                    width: w,
+                    height: h,
+                    is_primary,
+                });
+            }
+            BOOL(1)
+        }
+
+        unsafe {
+            let _ = EnumDisplayMonitors(None, None, Some(enum_mon_proc), LPARAM(&mut monitors as *mut _ as isize));
+        }
+
+        (monitors, (vx, vy, vw, vh))
+    }
+    #[cfg(not(windows))]
+    {
+        let (w, h) = crate::window_util::get_desktop_screen_dimensions();
+        (vec![MonitorRect { x: 0, y: 0, width: w as i32, height: h as i32, is_primary: true }], (0, 0, w as i32, h as i32))
+    }
 }
 
 pub static IS_MOUSE_OVERRIDDEN: AtomicBool = AtomicBool::new(false);
@@ -1892,6 +1964,11 @@ pub struct EyeTrackingController {
     pub mouse_override_debounce: Duration,
     pub freeze_until: Option<Instant>,
     pub pause_duration_on_click: Duration,
+    pub posture_drift_pitch: LowPassFilter,
+    pub posture_drift_yaw: LowPassFilter,
+    pub last_posture_adapt: Instant,
+    pub active_monitors: Vec<MonitorRect>,
+    pub virtual_desktop_bounds: (i32, i32, i32, i32),
 }
 
 impl Default for EyeTrackingController {
@@ -2005,6 +2082,8 @@ impl Default for EyeTrackingController {
             .and_then(|s| s.trim().parse::<u64>().ok())
             .unwrap_or(2500);
 
+        let (active_monitors, virtual_desktop_bounds) = get_desktop_monitors();
+
         let model = GazePolynomialModel::load_from_file().unwrap_or_default();
 
         Self {
@@ -2037,6 +2116,11 @@ impl Default for EyeTrackingController {
             mouse_override_debounce: Duration::from_millis(mouse_override_ms),
             freeze_until: None,
             pause_duration_on_click: Duration::from_millis(650),
+            posture_drift_pitch: LowPassFilter::new(),
+            posture_drift_yaw: LowPassFilter::new(),
+            last_posture_adapt: Instant::now(),
+            active_monitors,
+            virtual_desktop_bounds,
         }
     }
 }
@@ -2214,6 +2298,53 @@ impl EyeTrackingController {
         }
     }
 
+    /// Compense la dérive continue de posture (affaissement corporel, fatigue, rotation lente de la tête)
+    pub fn track_and_compensate_posture_drift(&mut self, raw_pitch: f32, raw_yaw: f32) {
+        let now = Instant::now();
+        if now.duration_since(self.last_posture_adapt) < Duration::from_millis(100) {
+            return;
+        }
+        self.last_posture_adapt = now;
+
+        // Filtre à très longue constante de temps (~20 secondes) pour capturer uniquement la dérive posturale
+        // et ignorer les saccades et fixations rapides
+        let drift_alpha = 0.0035f32;
+        let smoothed_pitch = self.posture_drift_pitch.filter(raw_pitch, drift_alpha);
+        let smoothed_yaw = self.posture_drift_yaw.filter(raw_yaw, drift_alpha);
+
+        if is_auto_calibration_enabled() && !self.calibration.is_active && !is_calibration_active() {
+            // Si la posture moyenne s'écarte de plus de 1.5° de l'assiette neutre, recalage doux
+            if smoothed_pitch.abs() > 1.2 {
+                let current_pitch = get_camera_pitch_offset();
+                // Recalage souple de 5% du décalage résiduel
+                let corrected_pitch = current_pitch - (smoothed_pitch * 0.05);
+                set_camera_pitch_offset(corrected_pitch);
+            }
+
+            if is_eye_continuous_mode() && smoothed_yaw.abs() > 0.08 {
+                let cur_ox = get_eye_offset_x();
+                let corrected_ox = cur_ox + (smoothed_yaw * 0.02);
+                set_eye_offset_x(corrected_ox);
+            }
+        }
+    }
+
+    /// Rafraîchit la géométrie des moniteurs si la configuration d'affichage a changé
+    pub fn refresh_monitor_topology_if_needed(&mut self) {
+        static LAST_REFRESH: Mutex<Option<Instant>> = Mutex::new(None);
+        let should_check = LAST_REFRESH.lock().map_or(true, |mut g| {
+            let now = Instant::now();
+            let ok = g.map_or(true, |t| now.duration_since(t) > Duration::from_secs(3));
+            if ok { *g = Some(now); }
+            ok
+        });
+        if should_check {
+            let (monitors, bounds) = get_desktop_monitors();
+            self.active_monitors = monitors;
+            self.virtual_desktop_bounds = bounds;
+        }
+    }
+
     #[inline]
     pub fn is_mouse_overridden(&self) -> bool {
         let overridden = if let Some(until) = self.mouse_override_until {
@@ -2315,6 +2446,12 @@ impl EyeTrackingController {
         let effective_raw_y = if is_eye_invert_y() { -raw_eye_y } else { raw_eye_y };
         let effective_yaw = if is_eye_invert_x() { -head_yaw } else { head_yaw };
         let effective_pitch = if is_eye_invert_y() { -head_pitch } else { head_pitch };
+
+        // Dérive posturale continue
+        self.track_and_compensate_posture_drift(head_pitch, effective_raw_x);
+
+        // Multi-écrans : rafraîchissement topologique
+        self.refresh_monitor_topology_if_needed();
 
         if self.calibration.is_active {
             let finished = self.calibration.feed_sample_and_advance(
@@ -2493,8 +2630,15 @@ impl EyeTrackingController {
             }
 
             let (prev_x, prev_y) = self.current_lerp_pos.unwrap_or((screen_w * 0.5, screen_h * 0.5));
-            let mut pos_x = (prev_x + self.cursor_vel.0 * dt).clamp(0.0, screen_w);
-            let mut pos_y = (prev_y + self.cursor_vel.1 * dt).clamp(0.0, screen_h);
+            
+            // Multi-Moniteurs : calcul des limites globales en espace virtuel étendu
+            let bounds = self.virtual_desktop_bounds;
+            let virt_min_x = (bounds.0 as f32 / ppp.max(0.1)) - work_area_offset.0;
+            let virt_max_x = virt_min_x + (bounds.2 as f32 / ppp.max(0.1));
+            let virt_min_y = (bounds.1 as f32 / ppp.max(0.1)) - work_area_offset.1;
+            let virt_max_y = virt_min_y + (bounds.3 as f32 / ppp.max(0.1));
+            let mut pos_x = (prev_x + self.cursor_vel.0 * dt).clamp(virt_min_x.min(0.0), virt_max_x.max(screen_w));
+            let mut pos_y = (prev_y + self.cursor_vel.1 * dt).clamp(virt_min_y.min(0.0), virt_max_y.max(screen_h));
 
             // Snapping magnétique doux sur les éléments cliquables proches
             let phys_x = (work_area_offset.0 + pos_x) * ppp;
@@ -2569,8 +2713,13 @@ impl EyeTrackingController {
             )
         };
 
-        let raw_screen_x = raw_screen_x.clamp(0.0, screen_w);
-        let raw_screen_y = raw_screen_y.clamp(0.0, screen_h);
+        let bounds = self.virtual_desktop_bounds;
+        let virt_min_x = (bounds.0 as f32 / ppp.max(0.1)) - work_area_offset.0;
+        let virt_max_x = virt_min_x + (bounds.2 as f32 / ppp.max(0.1));
+        let virt_min_y = (bounds.1 as f32 / ppp.max(0.1)) - work_area_offset.1;
+        let virt_max_y = virt_min_y + (bounds.3 as f32 / ppp.max(0.1));
+        let raw_screen_x = raw_screen_x.clamp(virt_min_x.min(0.0), virt_max_x.max(screen_w));
+        let raw_screen_y = raw_screen_y.clamp(virt_min_y.min(0.0), virt_max_y.max(screen_h));
 
         // 2. Filtrage One Euro (stabilisation haute fidélité sans latence sur les saccades)
         let (filt_x, filt_y) = self.filter.filter((raw_screen_x, raw_screen_y));
@@ -2683,8 +2832,8 @@ impl EyeTrackingController {
             vel_y = 0.0;
         }
 
-        let local_x = cur_x.clamp(0.0, screen_w);
-        let local_y = cur_y.clamp(0.0, screen_h);
+        let local_x = cur_x.clamp(virt_min_x.min(0.0), virt_max_x.max(screen_w));
+        let local_y = cur_y.clamp(virt_min_y.min(0.0), virt_max_y.max(screen_h));
 
         self.cursor_vel = (vel_x, vel_y);
         self.current_lerp_pos = Some((local_x, local_y));
