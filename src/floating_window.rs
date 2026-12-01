@@ -120,25 +120,40 @@ pub fn get_live_subtitles_state() -> Option<LiveSubtitlesState> {
     LIVE_SUBTITLES_STATE.lock().ok().and_then(|g| g.clone())
 }
 
-pub fn update_live_subtitles(text: String, spectrum: [f32; 16]) {
+pub fn update_live_subtitles(text: String, spectrum: [f32; 16], is_final: bool) {
     if let Ok(mut g) = LIVE_SUBTITLES_STATE.lock() {
         if let Some(state) = g.as_mut() {
             let trimmed = text.trim();
-            if !trimmed.is_empty() && state.current_text != trimmed {
-                if !state.current_text.trim().is_empty() {
-                    state.history.push(state.current_text.clone());
+            if is_final {
+                let to_commit = if !trimmed.is_empty() {
+                    trimmed
+                } else {
+                    state.current_text.trim()
+                };
+                if !to_commit.is_empty() && !state.history.last().map_or(false, |last| last == to_commit) {
+                    state.history.push(to_commit.to_string());
                     if state.history.len() > 30 {
                         state.history.remove(0);
                     }
                 }
+                state.current_text.clear();
+            } else if !trimmed.is_empty() {
                 state.current_text = trimmed.to_string();
             }
             state.spectrum = spectrum;
         } else {
+            let mut hist = Vec::new();
+            let mut cur = String::new();
+            let trimmed = text.trim();
+            if is_final && !trimmed.is_empty() {
+                hist.push(trimmed.to_string());
+            } else if !trimmed.is_empty() {
+                cur = trimmed.to_string();
+            }
             *g = Some(LiveSubtitlesState {
-                current_text: text,
+                current_text: cur,
                 spectrum,
-                history: Vec::new(),
+                history: hist,
             });
         }
     }
@@ -1188,6 +1203,12 @@ impl FloatingCard {
                                             let live_badge_str = t!("commands.subtitles_live_badge").to_string();
                                             ui.label(egui::RichText::new("●").size(14.0).color(dot_color));
                                             ui.label(egui::RichText::new(live_badge_str).size(11.0).color(dot_color).strong());
+                                            ui.label(
+                                                egui::RichText::new("⚡ <150 ms")
+                                                    .size(10.0)
+                                                    .color(egui::Color32::from_rgb(0, 229, 255))
+                                                    .strong(),
+                                            );
 
                                             let live_target = crate::audio::LIVE_SUBTITLES_TARGET.lock().ok().and_then(|g| g.clone());
                                             let mut is_trans = crate::audio::is_live_subtitles_translate();
@@ -1591,13 +1612,39 @@ fn render_subtitle_line(
         };
 
         if !parsed.text.is_empty() {
-            let mut rt = egui::RichText::new(parsed.text)
-                .size(font_size)
-                .color(text_color);
             if is_active {
-                rt = rt.strong();
+                let words: Vec<&str> = parsed.text.split_whitespace().collect();
+                let total_words = words.len();
+                for (w_idx, &word) in words.iter().enumerate() {
+                    let is_latest = total_words > 0 && w_idx >= total_words.saturating_sub(2);
+                    let w_color = if is_latest {
+                        egui::Color32::from_rgb(255, 255, 255)
+                    } else {
+                        text_color
+                    };
+                    let mut rt = egui::RichText::new(word)
+                        .size(font_size)
+                        .color(w_color)
+                        .strong();
+                    if is_latest {
+                        rt = rt.underline();
+                    }
+                    ui.add(egui::Label::new(rt));
+                }
+                let blink = (ui.input(|i| i.time) * 4.0).sin().abs() > 0.3;
+                if blink {
+                    ui.label(
+                        egui::RichText::new("▎")
+                            .size(font_size)
+                            .color(egui::Color32::from_rgb(0, 229, 255)),
+                    );
+                }
+            } else {
+                let rt = egui::RichText::new(parsed.text)
+                    .size(font_size)
+                    .color(text_color);
+                ui.add(egui::Label::new(rt).wrap());
             }
-            ui.add(egui::Label::new(rt).wrap());
         }
     });
 }

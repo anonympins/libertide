@@ -545,11 +545,11 @@ impl OverlayApp {
                         ctx.request_repaint();
                     }
                 }
-                AgentEvent::LiveSubtitleUpdate { text, spectrum } => {
+                AgentEvent::LiveSubtitleUpdate { text, spectrum, is_final } => {
                     if !crate::audio::is_live_subtitles_active() {
                         continue;
                     }
-                    floating_window::update_live_subtitles(text, spectrum);
+                    floating_window::update_live_subtitles(text, spectrum, is_final);
                     for card in &self.floating_cards {
                         if matches!(card.content, FloatingContentType::Subtitles { .. }) {
                             let vp_id = egui::ViewportId::from_hash_of(&card.id);

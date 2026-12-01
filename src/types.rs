@@ -630,6 +630,7 @@ pub enum AgentEvent {
     LiveSubtitleUpdate {
         text: String,
         spectrum: [f32; 16],
+        is_final: bool,
     },
     OpenTwitchChannel {
         channel: String,
