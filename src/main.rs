@@ -1817,7 +1817,6 @@ fn main() -> eframe::Result<()> {
     #[cfg(windows)]
     crate::window_util::ensure_window_event_hook();
 
-    spawn_periodic_screen_monitor(cmd_tx.clone());
     crate::scheduler::spawn_proactive_companion_loop(cmd_tx.clone());
     spawn_agent_backend(cmd_rx, cmd_tx.clone(), event_tx.clone(), tts_tx.clone(), llm_config.clone());
 

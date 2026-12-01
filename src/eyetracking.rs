@@ -1475,6 +1475,8 @@ pub struct CalibrationSession {
     pub current_point_index: usize,
     pub point_dwell_start: Instant,
     pub point_duration: Duration,
+    pub target_history: Vec<(Instant, (f32, f32))>,
+    pub eye_velocity_history: Vec<(Instant, (f32, f32))>,
     pub accumulated_samples: Vec<CalibrationSample>,
     pub is_active: bool,
 }
@@ -1482,12 +1484,14 @@ pub struct CalibrationSession {
 impl Default for CalibrationSession {
     fn default() -> Self {
         Self {
-            mode: CalibrationMode::Grid9Points,
+            mode: CalibrationMode::SmoothPursuitCurve,
             session_start: Instant::now(),
-            total_duration: Duration::from_millis(12000), // 12 secondes de poursuite continue
+            total_duration: Duration::from_millis(9000), // 9 secondes optimales pour l'attention
             current_point_index: 0,
             point_dwell_start: Instant::now(),
             point_duration: Duration::from_millis(1200),
+            target_history: Vec::with_capacity(300),
+            eye_velocity_history: Vec::with_capacity(300),
             accumulated_samples: Vec::new(),
             is_active: false,
         }
@@ -1501,6 +1505,8 @@ impl CalibrationSession {
         self.session_start = Instant::now();
         self.current_point_index = 0;
         self.point_dwell_start = Instant::now();
+        self.target_history.clear();
+        self.eye_velocity_history.clear();
         self.accumulated_samples.clear();
         self.is_active = true;
     }
@@ -1664,12 +1670,58 @@ impl CalibrationSession {
         match self.mode {
             CalibrationMode::SmoothPursuitCurve => {
                 let elapsed = self.session_start.elapsed();
+                let now = Instant::now();
 
-                // Ignore les 400 premières ms (accrochage fovéal initial)
-                if elapsed >= Duration::from_millis(400) {
-                    // Compensation de la latence oculomotrice de poursuite (~110 ms)
-                    let compensated_time = elapsed.saturating_sub(Duration::from_millis(110));
-                    let (nx, ny) = lissajous_normalized_target(
+                // Enregistrement de la position théorique instantanée
+                let (cur_nx, cur_ny) = lissajous_normalized_target(
+                    elapsed.as_secs_f32(),
+                    self.total_duration.as_secs_f32(),
+                );
+                self.target_history.push((now, (cur_nx * screen_w, cur_ny * screen_h)));
+                self.eye_velocity_history.push((now, (eye_x, eye_y)));
+
+                // Ignore les 500 premières ms (accrochage fovéal initial)
+                if elapsed >= Duration::from_millis(500) {
+                    // Calcul dynamique de la latence oculomotrice par corrélation croisée des vitesses
+                    let estimated_latency_ms = if self.target_history.len() >= 25 && self.eye_velocity_history.len() >= 25 {
+                        let mut best_delay_ms = 120u64;
+                        let mut best_corr = -1.0f32;
+                        for test_delay_ms in (70..=260).step_by(15) {
+                            let test_dur = Duration::from_millis(test_delay_ms);
+                            let mut sum_dot = 0.0f32;
+                            let mut count = 0usize;
+
+                            for i in (10..self.eye_velocity_history.len().saturating_sub(1)).rev().take(30) {
+                                let (t_eye, p_eye) = self.eye_velocity_history[i];
+                                let prev_eye = self.eye_velocity_history[i - 1].1;
+                                let v_eye_x = p_eye.0 - prev_eye.0;
+                                let v_eye_y = p_eye.1 - prev_eye.1;
+                                let eye_mag = v_eye_x.hypot(v_eye_y);
+                                if eye_mag < 0.001 { continue; }
+
+                                let target_time = t_eye.checked_sub(test_dur).unwrap_or(self.session_start);
+                                if let Some(target_pos) = self.target_history.iter().min_by_key(|(t, _)| {
+                                    if *t > target_time { t.duration_since(target_time) } else { target_time.duration_since(*t) }
+                                }) {
+                                    let dx = target_pos.1.0 - (cur_nx * screen_w);
+                                    let dy = target_pos.1.1 - (cur_ny * screen_h);
+                                    let dot = (v_eye_x * dx + v_eye_y * dy) / (eye_mag.max(0.001));
+                                    sum_dot += dot;
+                                    count += 1;
+                                }
+                            }
+                            if count > 8 && sum_dot > best_corr {
+                                best_corr = sum_dot;
+                                best_delay_ms = test_delay_ms;
+                            }
+                        }
+                        best_delay_ms
+                    } else {
+                        120
+                    };
+
+                    let compensated_time = elapsed.saturating_sub(Duration::from_millis(estimated_latency_ms));
+                    let (target_nx, target_ny) = lissajous_normalized_target(
                         compensated_time.as_secs_f32(),
                         self.total_duration.as_secs_f32(),
                     );
@@ -1678,8 +1730,8 @@ impl CalibrationSession {
                         eye_y,
                         head_yaw,
                         head_pitch,
-                        screen_x: nx * screen_w,
-                        screen_y: ny * screen_h,
+                        screen_x: target_nx * screen_w,
+                        screen_y: target_ny * screen_h,
                     });
                 }
 
@@ -1991,7 +2043,7 @@ impl Default for EyeTrackingController {
 
 impl EyeTrackingController {
     pub fn start_calibration(&mut self) {
-        self.calibration.mode = CalibrationMode::Grid9Points;
+        self.calibration.mode = CalibrationMode::SmoothPursuitCurve;
         self.calibration.start();
         self.filter.reset();
         self.confirmed_pred_gaze = None;

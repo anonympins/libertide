@@ -3941,37 +3941,66 @@ impl OverlayApp {
         if let Some((target_x, target_y)) = self.eye_tracker.calibration.current_screen_target(scr_w, scr_h) {
             let center = egui::pos2(target_x, target_y);
             let progress = self.eye_tracker.calibration.progress();
-            let p_idx = self.eye_tracker.calibration.current_point_index + 1;
+            let time = ctx.input(|i| i.time);
 
             painter.rect_filled(
                 egui::Rect::from_min_size(egui::pos2(0.0, 0.0), egui::vec2(scr_w, scr_h)),
                 egui::CornerRadius::ZERO,
-                egui::Color32::from_rgba_unmultiplied(10, 12, 16, 225),
+                egui::Color32::from_rgba_unmultiplied(8, 10, 16, 235),
             );
 
+            // Traînée de particules magiques (particules orbitales autour de la cible)
+            for p in 0..7 {
+                let p_offset = p as f64 * 0.85;
+                let angle = (time * 3.5 + p_offset) as f32;
+                let dist = 18.0 + (p as f32 * 3.0);
+                let trail_pos = center + egui::vec2(angle.cos() * dist, angle.sin() * dist);
+                let alpha = (180.0 * (1.0 - p as f32 / 7.0)).max(20.0) as u8;
+                painter.circle_filled(
+                    trail_pos,
+                    (4.0 - p as f32 * 0.4).max(1.5),
+                    egui::Color32::from_rgba_unmultiplied(0, 229, 255, alpha),
+                );
+            }
+
+            // Halo externe scintillant de la bulle ludique
+            let pulse = ((time * 6.0).sin().abs() * 6.0) as f32;
+            painter.circle_filled(
+                center,
+                36.0 + pulse,
+                egui::Color32::from_rgba_unmultiplied(0, 180, 255, 45),
+            );
+
+            // Anneau de progression radiale
             painter.circle_stroke(
                 center,
-                32.0,
-                egui::Stroke::new(3.0, egui::Color32::from_rgb(0, 180, 255)),
+                28.0,
+                egui::Stroke::new(3.5, egui::Color32::from_rgba_unmultiplied(255, 255, 255, 60)),
             );
             painter.circle_filled(
                 center,
-                30.0 * progress,
-                egui::Color32::from_rgba_unmultiplied(0, 230, 118, 180),
+                27.0 * progress,
+                egui::Color32::from_rgba_unmultiplied(0, 230, 118, 175),
             );
-            painter.circle_filled(center, 7.0, egui::Color32::WHITE);
 
-            let text = t!("eyetracking.calibration_instruction", current = p_idx, total = 9).to_string();
+            // Noyau lumineux central ("l'étoile à suivre")
+            painter.circle_filled(center, 9.0, egui::Color32::from_rgb(255, 235, 59));
+            painter.circle_filled(center, 4.0, egui::Color32::WHITE);
+
+            // Consigne claire et valorisante pour l'utilisateur
+            let remaining_secs = (9.0 * (1.0 - progress)).max(0.0);
+            let instruction = format!("✨ Suivez l'étoile des yeux ({:.0}s) — Échap pour quitter", remaining_secs);
             painter.text(
-                egui::pos2(center.x, center.y + 44.0),
+                egui::pos2(scr_w * 0.5, 48.0),
                 egui::Align2::CENTER_CENTER,
-                text,
-                egui::FontId::proportional(18.0),
+                instruction,
+                egui::FontId::proportional(20.0),
                 egui::Color32::WHITE,
             );
         } else {
             self.eye_tracker.calibration.is_active = false;
             self.position_initialized = false;
+            crate::overlay::play_earcon(crate::overlay::Earcon::Success);
             ctx.request_repaint();
         }
         ctx.request_repaint();

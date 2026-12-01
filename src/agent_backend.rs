@@ -431,7 +431,6 @@ pub const DICTATION_SYSTEM_INSTRUCTIONS: &str = r#"Tu es l'assistant de dictée 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum PromptTrigger {
     User,
-    Surveillance,
     Immersion { screen_changed: bool },
 }
 
@@ -514,8 +513,7 @@ pub async fn call_llm_prompt(
         });
     }
 
-    let is_proactive_or_surveillance = user_instruction.starts_with("[COMPAGNON PROACTIF")
-        || trigger == PromptTrigger::Surveillance;
+    let is_proactive_or_surveillance = user_instruction.starts_with("[COMPAGNON PROACTIF");
     if is_proactive_or_surveillance {
         if crate::ui::is_external_audio_playing() || crate::window_util::is_foreground_window_fullscreen() {
             println!("[Agent] Audio externe ou film plein écran en cours : silence préservé pour ne pas déranger.");
@@ -959,16 +957,6 @@ pub async fn call_llm_prompt(
             }
         }
 
-        if trigger == PromptTrigger::Surveillance
-            && payload.actions.is_empty() && payload.quick_suggestions.is_empty() && payload.narration.trim().is_empty()
-        {
-            println!("[Surveillance] L'IA a analysé l'écran : aucune action nécessaire.");
-            let mut hist_guard = history.lock().await;
-            hist_guard.pop();
-            hist_guard.pop();
-            let _ = event_tx.send(AgentEvent::StatusChanged(AgentStatus::Idle));
-            return;
-        }
 
         println!("[Agent] Narration (passe {}) : \"{}\"", pass, payload.narration);
         println!("[Agent] {} action(s) planifiée(s) :", payload.actions.len());
@@ -1279,14 +1267,6 @@ pub async fn call_llm_prompt(
     }
 }
 
-pub fn spawn_periodic_screen_monitor(cmd_tx: UnboundedSender<AgentCommand>) {
-    std::thread::spawn(move || {
-        loop {
-            std::thread::sleep(Duration::from_secs(60));
-            let _ = cmd_tx.send(AgentCommand::PeriodicScreenCheck);
-        }
-    });
-}
 
 pub fn spawn_agent_backend(
     mut cmd_rx: UnboundedReceiver<AgentCommand>,
@@ -1915,130 +1895,6 @@ pub fn spawn_agent_backend(
                             let results = search_twitch_channels(&query).await;
                             let _ = event_tx.send(AgentEvent::TwitchSearchResults(results));
                         });
-                    }
-                    AgentCommand::PeriodicScreenCheck => {
-                        let cur_config = resolve_llm_config();
-                        let allow_remote = crate::scheduler::PROACTIVE_ALLOW_REMOTE.load(Ordering::Relaxed);
-
-                        // Règle d'or : ne pas gaspiller de tokens sur les LLMs distants en tâche de fond
-                        if cur_config.provider != LlmProvider::Local && !allow_remote {
-                            continue;
-                        }
-
-                        // Ne pas réveiller l'IA si un film ou de la musique tourne
-                        if crate::ui::is_external_audio_playing() || crate::window_util::is_foreground_window_fullscreen() {
-                            continue;
-                        }
-                        if IS_EMERGENCY_STOPPED.load(Ordering::SeqCst)
-                        {
-                            continue;
-                        }
-                        if AGENT_BUSY.load(Ordering::SeqCst)
-                            || current_task.as_ref().map_or(false, |h| !h.is_finished())
-                        {
-                            println!("[Surveillance] Agent occupé, analyse d'écran différée.");
-                            continue;
-                        }
-
-                        let request_id = CURRENT_REQUEST_ID.fetch_add(1, Ordering::SeqCst) + 1;
-                        let history = history.clone();
-                        let last_call_time = last_call_time.clone();
-                        let event_tx = event_tx.clone();
-                        let task_tts_tx = bg_tts_tx.clone();
-                        let mut current_llm_config = resolve_llm_config();
-                        if current_llm_config.provider == LlmProvider::Local {
-                            current_llm_config.model = local_llm::get_active_preset().name.to_string();
-                        }
-
-                        current_task = Some(tokio::spawn(async move {
-                            if is_request_cancelled(request_id) { return; }
-                            if crate::ui::is_external_audio_playing() || crate::window_util::is_foreground_window_fullscreen() {
-                                return;
-                            }
-                            let current_summary = tokio::task::spawn_blocking(|| {
-                                summarize_screen_state(None, false)
-                            }).await.unwrap_or_default();
-
-                            if is_request_cancelled(request_id) { return; }
-
-                            let is_immersion = IS_IMMERSION_ACTIVE.load(Ordering::SeqCst);
-                            if is_immersion {
-                                let (screen_diff, screen_changed) = {
-                                    let mut hist = IMMERSION_SCREEN_HISTORY.lock().unwrap_or_else(|e| e.into_inner());
-                                    let last_summary = hist.last().cloned();
-                                    hist.push(current_summary.clone());
-                                    if hist.len() > 6 {
-                                        hist.remove(0);
-                                    }
-                                    if let Some(prev) = last_summary {
-                                        let diff = compute_screen_diff(&prev, &current_summary);
-                                        let changed = !diff.trim().is_empty();
-                                        (diff, changed)
-                                    } else {
-                                        (String::new(), true)
-                                    }
-                                };
-
-                                if !screen_changed {
-                                    println!("[Immersion] Aucun changement à l'écran, silence préservé.");
-                                    return;
-                                }
-
-                                let immersion_prompt = if screen_diff.is_empty() {
-                                    format!(
-                                        "[Suivi du mode immersion - état initial]\n\n\
-                                        [État d'écran actuel] :\n{}\n\n\
-                                        Instruction : Session d'immersion active. Consigne de silence absolu : réponds STRICTEMENT avec \"narration\": \"\", \"actions\": [], \"quick_suggestions\": [].",
-                                        truncate_with_notice(&current_summary, 1500)
-                                    )
-                                } else {
-                                    format!(
-                                        "[Suivi du mode immersion - différentiel des changements]\n\n\
-                                        {}\n\n\
-                                        Instruction impérative : Analyse UNIQUEMENT et STRICTEMENT les lignes de changement ci-dessus (+ et -). \
-                                        Ne commente absolument rien de ce qui est fixe ou inchangé. \
-                                        Consigne de silence absolu : si ces changements font partie du travail normal de l'utilisateur, réponds STRICTEMENT avec \"narration\": \"\", \"actions\": [], \"quick_suggestions\": []. \
-                                        Ne commente que les éléments modifiés si une intervention ou suggestion est réellement utile.",
-                                        truncate_with_notice(&screen_diff, 1800)
-                                    )
-                                };
-
-                                println!("[Immersion] Changement détecté (diff: {} octets), transmission du diff au LLM...", screen_diff.len());
-                                call_llm_prompt(current_llm_config, "Suivi immersion".to_string(), immersion_prompt, history, event_tx, task_tts_tx.clone(), last_call_time, PromptTrigger::Immersion { screen_changed: true }, request_id).await;
-                                return;
-                            }
-
-                            let prev_summary = {
-                                let mut lock = LAST_SCREEN_SUMMARY.lock().unwrap_or_else(|e| e.into_inner());
-                                let prev = lock.clone();
-                                *lock = Some(current_summary.clone());
-                                prev
-                            };
-
-                            if let Some(prev) = prev_summary {
-                                if prev.trim() == current_summary.trim() {
-                                    println!("[Surveillance] Aucun changement à l'écran.");
-                                    return;
-                                }
-
-                                println!("[Surveillance] Changement détecté, transmission du différentiel au LLM...");
-                                let diff_prompt = format!(
-                                    "[Surveillance périodique automatique de l'écran]\n\n\
-                                    [État d'écran précédent] :\n{}\n\n\
-                                    [État d'écran actuel] :\n{}\n\n\
-                                    Instruction : Analyse les différences entre ces deux états d'écran. \
-                                    Détermine si une intervention ou une suite d'actions est nécessaire ou utile pour assister l'utilisateur.\n\
-                                    - Si aucune intervention concrète n'est requise : réponds STRICTEMENT avec \"actions\": [] et \"narration\": \"\" pour préserver le silence.\n\
-                                    - RÈGLE D'ORIGINALITÉ STRICTE : Si tu décides d'intervenir pour papoter ou suggérer une aide, interdiction absolue d'utiliser des formules stéréotypées (\"Je vois que tu travailles sur...\", \"L'horloge vient de passer à...\", \"Rien d'urgent ne nécessite mon intervention\", \"Je reste en veille bienveillante\"). Sois spontané, concis, original ou garde le silence.",
-                                    truncate_with_notice(&prev, 1500),
-                                    truncate_with_notice(&current_summary, 1500)
-                                );
-
-                                call_llm_prompt(current_llm_config, "Surveillance écran".to_string(), diff_prompt, history, event_tx, task_tts_tx, last_call_time, PromptTrigger::Surveillance, request_id).await;
-                            } else {
-                                println!("[Surveillance] Premier instantané d'écran enregistré.");
-                            }
-                        }));
                     }
                     AgentCommand::UndoLastAction => {
                         let _ = CURRENT_REQUEST_ID.fetch_add(1, Ordering::SeqCst);

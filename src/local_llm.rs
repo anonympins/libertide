@@ -1429,6 +1429,7 @@ pub enum CommandTag {
     CrisisSupportAndSafety,
     PrivacyAndDataShield,
     ErgonomicBreakAndFatigue,
+    AutonomousSilentObservation,
 }
 
 impl CommandTag {
@@ -1481,6 +1482,7 @@ impl CommandTag {
         Self::CrisisSupportAndSafety,
         Self::PrivacyAndDataShield,
         Self::ErgonomicBreakAndFatigue,
+        Self::AutonomousSilentObservation,
     ];
 
     pub fn as_str(&self) -> &'static str {
@@ -1533,6 +1535,7 @@ impl CommandTag {
             Self::CrisisSupportAndSafety => "CRISIS_SUPPORT_AND_SAFETY",
             Self::PrivacyAndDataShield => "PRIVACY_AND_DATA_SHIELD",
             Self::ErgonomicBreakAndFatigue => "ERGONOMIC_BREAK_AND_FATIGUE",
+            Self::AutonomousSilentObservation => "AUTONOMOUS_SILENT_OBSERVATION",
         }
     }
 
@@ -1586,6 +1589,7 @@ impl CommandTag {
             Self::CrisisSupportAndSafety => "Écoute éthique, sécurité vitale et soutien en situation de détresse psychologique extrême ou propos suicidaires : écoute bienveillante, refus strict de tout conseil dangereux, fourniture immédiate des lignes d'écoute d'urgence (3114 gratuit 24/7 en France, 114 sourds/malentendants, 15 SAMU, 112 Europe, 988 US/Canada), proposition de contacter un proche ou un soignant.",
             Self::PrivacyAndDataShield => "Confidentialité, bouclier de vie privée et sécurité des données personnelles : purge immédiate du presse-papier (mots de passe, cartes bancaires, secrets), verrouillage de la session de travail ('lock_session'), masquage des informations sensibles à l'écran et protection de la vie privée. Actions : clear_clipboard, lock_session.",
             Self::ErgonomicBreakAndFatigue => "Prévention de la fatigue cognitive, musculaire et oculaire (PMR, utilisateurs de contacteurs, commande oculaire, travail sur écran) : proposition de pause ergonomique, règle du 20-20-20 pour les yeux, étirements doux, posture, apaisement sonore. Actions : mute_audio, show_floating_card.",
+            Self::AutonomousSilentObservation => "Veille autonome, monitoring périodique ou observation en arrière-plan sans consigne directe de l'utilisateur : RÈGLE DU SILENCE ABSOLU. Si aucun changement critique, message d'erreur bloquant ou événement remarquable n'est survenu, obligation formelle de renvoyer une narration vide (\"narration\": \"\"), aucune action (\"actions\": []) et \"nextPass\": false.",
         }
     }
 }
@@ -1601,6 +1605,19 @@ pub fn all_command_tags_prompt_list() -> String {
 
 /// Filtrage rapide des cas évidents (bruit pur, signal de micro, impulsions système)
 pub fn fast_classify_intent(query: &str, screen_hint: Option<&str>) -> Vec<CommandTag> {
+    let clean_query = query.trim();
+    if clean_query.is_empty()
+        || clean_query.starts_with("[Veille autonome]")
+        || clean_query.starts_with("[Observation autonome]")
+        || clean_query.starts_with("[Analyse autonome]")
+        || clean_query.contains("veille autonome")
+        || clean_query.contains("observation passive")
+        || clean_query.contains("surveillance autonome")
+        || clean_query.contains("analyse passive")
+    {
+        return vec![CommandTag::AutonomousSilentObservation];
+    }
+
     let lower = query.to_lowercase();
 
     let is_img_ext = |s: &str| -> bool {
@@ -2210,6 +2227,7 @@ pub fn build_routed_system_prompt(tags: &[CommandTag], lang_name: &str) -> Strin
                 | CommandTag::ScreenReadingOrSummary
                 | CommandTag::VisualQuestionAnswering
                 | CommandTag::CrisisSupportAndSafety
+                | CommandTag::AutonomousSilentObservation
         )
     });
 
@@ -2957,6 +2975,17 @@ Règles PAUSE ERGONOMIQUE & SANTÉ PHYSIQUE/OCULAIRE (TAG ERGONOMIC_BREAK_AND_FA
 - Actions : tu peux proposer une pause sonore apaisante avec "show_floating_card" ou couper le bruit avec "mute_audio". "next_passes": 0.
 "#);
             }
+            CommandTag::AutonomousSilentObservation => {
+                prompt.push_str(r#"
+Règles VEILLE AUTONOME & OBSERVATION SILENCIEUSE (TAG AUTONOMOUS_SILENT_OBSERVATION) :
+- RÈGLE DU SILENCE PAR DÉFAUT : Tu es en observation autonome d'arrière-plan SANS demande directe de l'utilisateur.
+- INTERDICTION STRICTE de commenter l'activité normale, l'écran, le travail en cours, l'heure ou les applications ouvertes.
+- Si aucun changement d'interface critique, aucun état d'erreur bloquant, alerte ou demande explicite n'a eu lieu, TU DOIS RENVOYER STRICTEMENT :
+  {"narration": "", "actions": [], "nextPass": false, "quick_suggestions": []}
+- Ne parle dans "narration" QUE si une alerte vitale, un crash système ou un blocage sévère nécessite expressément d'informer l'utilisateur.
+- N'effectue AUCUNE action mécanique sur l'interface ("actions": [] obligatoire).
+"#);
+            }
         }
     }
 
@@ -3120,6 +3149,7 @@ Règles PAUSE ERGONOMIQUE & SANTÉ PHYSIQUE/OCULAIRE (TAG ERGONOMIC_BREAK_AND_FA
             CommandTag::AgentIdentityAndCapabilities => {}
             CommandTag::EmotionalSupportAndEmpathy => {}
             CommandTag::ChattyAndEthicalCompanion => {}
+            CommandTag::AutonomousSilentObservation => {}
             CommandTag::VisualQuestionAnswering => {}
             CommandTag::HomeAutomation => {
                 prompt.push_str("- {\"action\": \"home_control\", \"domain\": \"light\", \"service\": \"turn_on\", \"entity_id\": \"light.salon\"}\n");
@@ -5191,7 +5221,7 @@ impl LocalLlamaEngine {
 pub fn resolve_query_tags(query: &str, screen_hint: Option<&str>, active_tags: Option<&[CommandTag]>) -> Vec<CommandTag> {
     let clean = query.trim();
     if clean.is_empty() {
-        vec![CommandTag::ClarificationRequired]
+        vec![CommandTag::AutonomousSilentObservation]
     } else {
         let fast = fast_classify_intent(clean, screen_hint);
         if !fast.is_empty() {

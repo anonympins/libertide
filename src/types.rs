@@ -669,7 +669,6 @@ pub enum AgentCommand {
     Prompt(String),
     ClearHistory,
     SearchTwitch(String),
-    PeriodicScreenCheck,
     UndoLastAction,
     AnalyzeNavigationZones {
         window_id: isize,
