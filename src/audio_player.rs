@@ -2,7 +2,7 @@ use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
 use std::collections::VecDeque;
 use std::sync::mpsc::{channel, Sender};
 use std::sync::{Arc, Mutex};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 use std::thread;
 use crate::fs_util::{write_env_var_to_file};
@@ -19,6 +19,7 @@ pub struct AudioPlayer {
     sender: Sender<(u64, Vec<f32>, u32, AudioPlaybackMode)>,
     ring_buffer: Arc<Mutex<VecDeque<f32>>>,
     generation: Arc<AtomicU64>,
+    queued_count: Arc<AtomicUsize>,
 }
 
 /// Applique la spatialisation binaurale 3D (ITD + ILD + filtre d'élévation de pinna)
@@ -131,6 +132,8 @@ impl AudioPlayer {
         let ring_buffer_clone = Arc::clone(&ring_buffer);
         let generation = Arc::new(AtomicU64::new(0));
         let generation_clone = Arc::clone(&generation);
+        let queued_count = Arc::new(AtomicUsize::new(0));
+        let queued_clone = Arc::clone(&queued_count);
         let rx = Arc::new(Mutex::new(rx));
 
         let is_currently_ducking = Arc::new(AtomicBool::new(false));
@@ -252,9 +255,11 @@ impl AudioPlayer {
                     Err(_) => break,
                 };
                 if gen != generation_clone.load(Ordering::SeqCst) {
+                    queued_clone.fetch_sub(1, Ordering::SeqCst);
                     continue;
                 }
                 if raw_samples.is_empty() {
+                    queued_clone.fetch_sub(1, Ordering::SeqCst);
                     continue;
                 }
 
@@ -290,10 +295,12 @@ impl AudioPlayer {
                     }
                 };
                 if gen != generation_clone.load(Ordering::SeqCst) {
+                    queued_clone.fetch_sub(1, Ordering::SeqCst);
                     continue;
                 }
                 let mut buf = ring_buffer.lock().unwrap_or_else(|e| e.into_inner());
                 buf.extend(converted);
+                queued_clone.fetch_sub(1, Ordering::SeqCst);
             }
         });
 
@@ -301,28 +308,33 @@ impl AudioPlayer {
             sender: tx,
             ring_buffer: ring_buffer_clone,
             generation,
+            queued_count,
         })
     }
 
     pub fn play_samples(&self, samples: Vec<f32>, sample_rate: u32) {
         let gen = self.generation.load(Ordering::SeqCst);
+        self.queued_count.fetch_add(1, Ordering::SeqCst);
         let _ = self.sender.send((gen, samples, sample_rate, AudioPlaybackMode::MonoCentered));
     }
 
     /// Joue un flux audio mono en le spatialisant en 3D selon les coordonnées écran (X, Y)
     pub fn play_spatial_samples(&self, samples: Vec<f32>, sample_rate: u32, click_x: i32, click_y: i32) {
         let gen = self.generation.load(Ordering::SeqCst);
+        self.queued_count.fetch_add(1, Ordering::SeqCst);
         let _ = self.sender.send((gen, samples, sample_rate, AudioPlaybackMode::MonoSpatialized { click_x, click_y }));
     }
 
     /// Joue un flux audio stéréo entrelacé pré-spatialisé
     pub fn play_stereo_samples(&self, stereo_samples: Vec<f32>, sample_rate: u32) {
         let gen = self.generation.load(Ordering::SeqCst);
+        self.queued_count.fetch_add(1, Ordering::SeqCst);
         let _ = self.sender.send((gen, stereo_samples, sample_rate, AudioPlaybackMode::StereoInterleaved));
     }
 
     pub fn stop(&self) {
         self.generation.fetch_add(1, Ordering::SeqCst);
+        self.queued_count.store(0, Ordering::SeqCst);
         let mut buf = self.ring_buffer.lock().unwrap_or_else(|e| e.into_inner());
         buf.clear();
         std::thread::spawn(|| {
@@ -332,6 +344,9 @@ impl AudioPlayer {
     }
 
     pub fn is_playing(&self) -> bool {
+        if self.queued_count.load(Ordering::SeqCst) > 0 {
+            return true;
+        }
         self.ring_buffer
             .lock()
             .map(|b| !b.is_empty())

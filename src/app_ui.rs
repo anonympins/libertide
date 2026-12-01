@@ -1452,7 +1452,8 @@ impl OverlayApp {
                         } else {
                             base_msg
                         };
-                        let _ = self.tts_sender.send(TtsCommand::Speak(msg));
+                        let clean_speech = sanitize_for_tts(&msg);
+                        let _ = self.tts_sender.send(TtsCommand::Speak(clean_speech));
                         play_earcon(Earcon::Success);
                     }
                 } else if self.switch_step == SwitchAccessStep::Zones {
@@ -1559,7 +1560,7 @@ impl OverlayApp {
                                 self.numbered_targets = result.targets.clone();
                             }
                         } else if self.switch_step == SwitchAccessStep::Windows {
-                            self.numbered_targets = result.targets.clone();
+                            return;
                         } else if self.switch_step == SwitchAccessStep::Zones {
                             if let Some(cur_zone) = self.switch_zones.get(self.switch_focus_index % self.switch_zones.len().max(1)) {
                                 let mut active_targets = cur_zone.targets.clone();
@@ -1765,14 +1766,25 @@ impl OverlayApp {
                 && self.last_switch_input.elapsed() >= Duration::from_millis(600)
                 && self.switch_last_tick.elapsed() >= auto_scan_interval;
 
-            let mut switch_input_hit = egui_enter || egui_space || hook_enter_or_space;
-            let nav_next_hit = egui_nav_next || hook_nav_next || auto_scan_tick;
-            let nav_prev_hit = egui_nav_prev || hook_nav_prev;
+            let debounce_ms = crate::keyboard_hook::SWITCH_DEBOUNCE_MS.load(Ordering::Relaxed).max(200);
+            let can_accept_user_nav = self.last_switch_input.elapsed() >= Duration::from_millis(debounce_ms);
 
-            let user_nav_hit = (egui_nav_next || hook_nav_next) || (egui_nav_prev || hook_nav_prev);
+            let raw_user_nav_next = egui_nav_next || hook_nav_next;
+            let raw_user_nav_prev = egui_nav_prev || hook_nav_prev;
+            let raw_switch_input = egui_enter || egui_space || hook_enter_or_space;
+
+            let user_nav_next = can_accept_user_nav && raw_user_nav_next;
+            let user_nav_prev = can_accept_user_nav && raw_user_nav_prev;
+            let mut switch_input_hit = can_accept_user_nav && raw_switch_input;
+
+            let nav_next_hit = user_nav_next || auto_scan_tick;
+            let nav_prev_hit = user_nav_prev;
+
+            let user_nav_hit = user_nav_next || user_nav_prev;
 
             if switch_input_hit || nav_next_hit || nav_prev_hit {
                 self.last_switch_input = Instant::now();
+                self.switch_last_tick = Instant::now();
             }
 
             if let Some((cur_x, cur_y)) = get_global_cursor_pos() {

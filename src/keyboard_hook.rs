@@ -2501,20 +2501,22 @@ unsafe extern "system" fn switch_keyboard_hook_proc(
 
         if let Some(event) = switch_event {
             let now = Instant::now();
+            let debounce = Duration::from_millis(SWITCH_DEBOUNCE_MS.load(Ordering::Relaxed).max(180));
             if is_down {
-                let mut already_down = false;
-                if let Ok(mut keys) = HOOK_KEYS_DOWN.lock() {
-                    if already_down {
-                        if let Ok(times) = HOOK_KEYS_DOWN_TIME.lock() {
-                            if let Some(t) = times[vk_idx] {
-                                if now.duration_since(t) > Duration::from_millis(800) {
-                                    already_down = false;
-                                }
-                            } else {
-                                already_down = false;
-                            }
+                let mut is_bouncing = false;
+                if let Ok(times) = HOOK_KEYS_DOWN_TIME.lock() {
+                    if let Some(t) = times[vk_idx] {
+                        if now.duration_since(t) < debounce {
+                            is_bouncing = true;
                         }
                     }
+                }
+                if is_bouncing {
+                    return windows::Win32::Foundation::LRESULT(1);
+                }
+
+                let mut already_down = false;
+                if let Ok(mut keys) = HOOK_KEYS_DOWN.lock() {
                     already_down = keys[vk_idx] != HookCaptureKind::None;
                     keys[vk_idx] = HookCaptureKind::SwitchNav(event);
                 }

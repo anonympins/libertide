@@ -12,6 +12,7 @@ pub(crate) use crate::types::{AgentEvent, AgentStatus, TtsCommand, VoiceGender};
 pub fn sanitize_for_tts(text: &str) -> String {
     // Normalisation préalable des caractères typographiques français et Unicode
     let normalized = text
+        .replace('\0', " ")
         .replace(['’', '‘', 'ʼ', 'ʻ'], "'")
         .replace(['«', '»', '“', '”', '"'], " ")
         .replace('…', "...")
@@ -104,8 +105,19 @@ pub fn sanitize_for_tts(text: &str) -> String {
                 continue;
             }
         }
+        // Remplacement des emojis et symboles graphiques non prononçables par un espace
+        if ('\u{1F000}'..='\u{1FAFF}').contains(&c)
+            || ('\u{2600}'..='\u{27BF}').contains(&c)
+            || ('\u{2300}'..='\u{23FF}').contains(&c)
+            || ('\u{2B50}'..='\u{2B55}').contains(&c)
+            || ('\u{FE00}'..='\u{FE0F}').contains(&c)
+        {
+            result.push(' ');
+            i += 1;
+            continue;
+        }
         match c {
-            '*' | '#' | '`' | '_' | '~' | '{' | '}' | '[' | ']' | '|' | '\\' | '^' | '@' => result.push(' '),
+            '*' | '#' | '`' | '_' | '~' | '{' | '}' | '[' | ']' | '(' | ')' | '|' | '\\' | '^' | '@' => result.push(' '),
             '&' => result.push_str(" et "),
             '%' => result.push_str(" pour cent "),
             '€' => result.push_str(" euros "),
@@ -114,7 +126,7 @@ pub fn sanitize_for_tts(text: &str) -> String {
             '=' => result.push_str(" égal "),
             '°' => result.push_str(" degrés "),
             '>' | '<' | '/' => result.push(' '),
-            _ if !c.is_control() => result.push(c),
+            _ if c != '\0' && !c.is_control() => result.push(c),
             _ => {}
         }
         i += 1;
@@ -203,6 +215,10 @@ pub fn split_into_sentences(text: &str) -> Vec<String> {
 
     sentences
         .into_iter()
+        .map(|s| {
+            s.trim_matches(|ch: char| ch == ':' || ch == ';' || ch == ',' || ch == '-' || ch == ' ' || ch == '.')
+                .to_string()
+        })
         .filter(|s| s.chars().any(|c| c.is_alphanumeric()))
         .collect()
 }
@@ -375,7 +391,47 @@ unsafe fn find_and_apply_voice(
         }
     }
 
-    println!("[TTS] Aucune voix française trouvée dans les catégories SAPI / OneCore.");
+    // 4. Ultime repli universel Windows : n'importe quelle voix installée sur le système
+    for &cat_path in &category_paths {
+        let category: Result<ISpObjectTokenCategory, _> =
+            CoCreateInstance(&SpObjectTokenCategory, None, CLSCTX_ALL);
+        let Ok(category) = category else { continue };
+        if category.SetId(cat_path, BOOL(0)).is_err() {
+            continue;
+        }
+        let Ok(enum_tokens) = category.EnumTokens(PCWSTR::null(), PCWSTR::null()) else {
+            continue;
+        };
+        let mut count = 0u32;
+        if enum_tokens.GetCount(&mut count).is_err() || count == 0 {
+            continue;
+        }
+        for i in 0..count {
+            let Ok(token) = enum_tokens.Item(i) else { continue };
+            if voice.SetVoice(&token).is_ok() {
+                let id_str = if let Ok(id) = token.GetId() {
+                    if !id.0.is_null() {
+                        let mut len = 0;
+                        while *id.0.add(len) != 0 {
+                            len += 1;
+                        }
+                        let s = String::from_utf16_lossy(std::slice::from_raw_parts(id.0, len));
+                        CoTaskMemFree(id.0 as _);
+                        s
+                    } else {
+                        String::new()
+                    }
+                } else {
+                    String::new()
+                };
+                let display = id_str.rsplit('\\').next().unwrap_or(&id_str);
+                println!("[TTS SAPI] Ultime repli universel : voix système active '{display}' sélectionnée.");
+                return;
+            }
+        }
+    }
+
+    println!("[TTS SAPI] Aucune voix spécifique trouvée, conservation du paramètre système par défaut.");
 }
 
 /// Calcule le niveau d'ouverture labiale et de dynamique audio à partir des visèmes/phonèmes SAPI
@@ -989,6 +1045,8 @@ pub struct NativeVoiceCloneBackend {
     model_dir: PathBuf,
     #[cfg(feature = "sherpa")]
     tts_engine: Option<sherpa_rs::tts::VitsTts>,
+    #[cfg(feature = "sherpa")]
+    alt_tts_engine: Option<(String, sherpa_rs::tts::VitsTts)>,
 }
 
 fn to_clean_path_for_c(path: &Path) -> String {
@@ -1122,6 +1180,8 @@ impl NativeVoiceCloneBackend {
             model_dir,
             #[cfg(feature = "sherpa")]
             tts_engine,
+            #[cfg(feature = "sherpa")]
+            alt_tts_engine: None,
         })
     }
 
@@ -1140,11 +1200,69 @@ impl NativeVoiceCloneBackend {
             #[cfg(feature = "sherpa")]
             {
                 self.tts_engine = Self::create_engine(&self.model_dir);
+                self.alt_tts_engine = None;
+            }
+        }
+    }
+
+    #[cfg(feature = "sherpa")]
+    fn run_sherpa_synthesis(
+        engine: &mut sherpa_rs::tts::VitsTts,
+        text: &str,
+        gender_label: &str,
+    ) -> Result<(Vec<f32>, u32), String> {
+        let sid = std::env::var("VOICE_SPEAKER_ID")
+            .ok()
+            .and_then(|s| s.trim().parse::<i32>().ok())
+            .unwrap_or(0);
+        let speed = std::env::var("VOICE_SPEED")
+            .ok()
+            .and_then(|s| s.trim().parse::<f32>().ok())
+            .unwrap_or(1.0);
+
+        println!("[TTS Native] Synthèse Piper VITS ({}) pour : \"{}\"", gender_label, text);
+        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            engine.create(text, sid, speed)
+        }));
+
+        match res {
+            Ok(Ok(audio)) => {
+                let mut samples = audio.samples;
+                for s in samples.iter_mut() {
+                    if !s.is_finite() {
+                        *s = 0.0;
+                    }
+                }
+                let max_peak = samples.iter().map(|s| s.abs()).fold(0.0f32, f32::max);
+                if samples.is_empty() || max_peak < 0.0001 {
+                    eprintln!(
+                        "[TTS Native] Échec : audio généré vide ou inaudible ({}) (échantillons: {}, amplitude crête: {:.6}) pour : \"{}\"",
+                        gender_label, samples.len(), max_peak, text
+                    );
+                    return Err(format!(
+                        "Échantillons audio vides ou inaudibles (nb: {}, max: {:.6})",
+                        samples.len(), max_peak
+                    ));
+                }
+                Ok((samples, audio.sample_rate as u32))
+            }
+            Ok(Err(e)) => {
+                eprintln!("[TTS Native] Erreur synthèse Sherpa Vits ({}) : {e}", gender_label);
+                Err(format!("Erreur synthèse Sherpa Vits ({gender_label}) : {e}"))
+            }
+            Err(panic_payload) => {
+                eprintln!("[TTS Native] Panic intercepté dans Sherpa Vits ({}) : {:?}", gender_label, panic_payload);
+                Err("Panic dans Sherpa Vits".to_string())
             }
         }
     }
 
     pub fn synthesize(&mut self, text: &str) -> Result<(Vec<f32>, u32), String> {
+        let clean = text.trim().replace('\0', "");
+        if clean.is_empty() || !clean.chars().any(|c| c.is_alphanumeric()) {
+            return Err("Texte vide ou sans caractère prononçable".to_string());
+        }
+
         #[cfg(feature = "sherpa")]
         {
             if self.tts_engine.is_none() {
@@ -1156,26 +1274,65 @@ impl NativeVoiceCloneBackend {
                 self.tts_engine = Self::create_engine(&self.model_dir);
             }
 
-            if let Some(ref mut engine) = self.tts_engine {
-                let sid = std::env::var("VOICE_SPEAKER_ID")
-                    .ok()
-                    .and_then(|s| s.trim().parse::<i32>().ok())
-                    .unwrap_or(0);
-                let speed = std::env::var("VOICE_SPEED")
-                    .ok()
-                    .and_then(|s| s.trim().parse::<f32>().ok())
-                    .unwrap_or(1.0);
+            // 1. Synthèse avec le moteur principal configuré
+            let primary_res = if let Some(ref mut engine) = self.tts_engine {
+                Self::run_sherpa_synthesis(engine, &clean, &self.gender)
+            } else {
+                Err(format!("Moteur Piper VITS ({}) non initialisé", self.gender))
+            };
 
-                println!("[TTS Native] Synthèse Piper VITS ({}) pour : \"{}\"", self.gender, text);
-                let audio = engine
-                    .create(text, sid, speed)
-                    .map_err(|e| format!("Erreur synthèse Sherpa Vits ({}) : {e}", self.gender))?;
-                return Ok((audio.samples, audio.sample_rate as u32));
+            match primary_res {
+                Ok(result) => return Ok(result),
+                Err(primary_err) => {
+                    eprintln!(
+                        "[TTS Native] Voix principale Piper ({}) en échec : {primary_err}",
+                        self.gender
+                    );
+                    if primary_err.contains("Panic") {
+                        self.tts_engine = None;
+                    }
+
+                    // 2. Repli local voix alternative (Piper) : si female échoue -> male, ou inversement
+                    let alt_gender = match self.gender.as_str() {
+                        "female" => "male",
+                        "male" => "female",
+                        _ => "",
+                    };
+
+                    if !alt_gender.is_empty() {
+                        let alt_dir = PathBuf::from("models").join("voice-clone").join(alt_gender);
+                        let (alt_model, alt_tokens, alt_data) = find_voice_clone_files(&alt_dir);
+                        if alt_model.is_some() && alt_tokens.is_some() && alt_data.is_some() {
+                            if self.alt_tts_engine.as_ref().map_or(true, |(g, _)| g != alt_gender) {
+                                println!("[TTS Native] Initialisation du moteur alternatif Piper ({alt_gender})...");
+                                if let Some(eng) = Self::create_engine(&alt_dir) {
+                                    self.alt_tts_engine = Some((alt_gender.to_string(), eng));
+                                }
+                            }
+
+                            if let Some((ref g, ref mut alt_eng)) = self.alt_tts_engine {
+                                println!("[TTS Native] Tentative de repli Piper sur voix alternative ({g})...");
+                                match Self::run_sherpa_synthesis(alt_eng, &clean, g) {
+                                    Ok(res) => {
+                                        println!("[TTS Native] Succès du repli voix alternative Piper ({g}) !");
+                                        return Ok(res);
+                                    }
+                                    Err(alt_err) => {
+                                        eprintln!("[TTS Native] Échec également avec la voix alternative Piper ({g}) : {alt_err}");
+                                        if alt_err.contains("Panic") {
+                                            self.alt_tts_engine = None;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    return Err(primary_err);
+                }
             }
         }
 
-        // Repli si le modèle ONNX n'est pas encore téléchargé dans models/voice-clone/
-        Err(format!("Moteur de synthèse vocale Piper VITS ({}) non initialisé dans models/voice-clone/{}.", self.gender, self.gender))
+        Err(format!("Moteur de synthèse vocale Piper VITS ({}) non disponible.", self.gender))
     }
 
     pub fn stop(&self) {
@@ -1230,7 +1387,21 @@ impl NativeVoiceCloneBackend {
         }
 
         let (samples, rate) = self.synthesize(sentence)?;
+        if samples.is_empty() {
+            return Err("Aucun échantillon audio à jouer".to_string());
+        }
+        let dur = samples.len() as f32 / rate as f32;
+        println!(
+            "[TTS Native] Lancement lecture audio ({:.2}s, {} échantillons à {} Hz) pour : \"{}\"",
+            dur, samples.len(), rate, sentence
+        );
         self.player.play_samples(samples, rate);
+
+        // Attente active sécurisée de l'injection des échantillons dans le flux
+        let wait_start = Instant::now();
+        while !self.player.is_playing() && wait_start.elapsed() < Duration::from_millis(300) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
 
         while self.player.is_playing() {
             let t = std::time::SystemTime::now()
@@ -1283,6 +1454,8 @@ impl NativeVoiceCloneBackend {
             }
         }
 
+        // Pause de purge pour laisser le DAC matériel vider ses derniers tampons
+        std::thread::sleep(Duration::from_millis(45));
         set_tts_audio_level(0.0);
         Ok(false)
     }
@@ -1437,6 +1610,10 @@ impl HttpVoiceCloneBackend {
 
         if let Some((mut samples, rate)) = decode_wav_to_samples(&bytes) {
             normalize_audio_samples(&mut samples, 0.92);
+            let max_amp = samples.iter().fold(0.0f32, |acc, &x| acc.max(x.abs()));
+            if samples.is_empty() || max_amp < 0.0001 {
+                return Err(format!("Audio serveur de clonage vide ou inaudible (crête: {:.6})", max_amp));
+            }
             Ok((samples, rate))
         } else {
             Err("Échec décodage WAV de la voix clonée".to_string())
@@ -1497,6 +1674,11 @@ impl HttpVoiceCloneBackend {
         let (samples, rate) = self.synthesize(sentence)?;
         self.player.play_samples(samples, rate);
 
+        let wait_start = Instant::now();
+        while !self.player.is_playing() && wait_start.elapsed() < Duration::from_millis(300) {
+            std::thread::sleep(Duration::from_millis(5));
+        }
+
         while self.player.is_playing() {
             std::thread::sleep(Duration::from_millis(20));
 
@@ -1540,6 +1722,7 @@ impl HttpVoiceCloneBackend {
                 }
             }
         }
+        std::thread::sleep(Duration::from_millis(45));
         set_tts_audio_level(0.0);
         Ok(false)
     }
@@ -1672,7 +1855,21 @@ impl SystemTtsBackend for SapiBackend {
         let active_wide_buf: Vec<u16> = sentence.encode_utf16().chain(std::iter::once(0)).collect();
 
         unsafe {
-            if self.voice.Speak(PCWSTR(active_wide_buf.as_ptr()), self.base_flags, None).is_err() {
+            let mut speak_res = self.voice.Speak(PCWSTR(active_wide_buf.as_ptr()), self.base_flags, None);
+            if speak_res.is_err() {
+                // Découplage de la contention audio : si un earcon ou son spatialisé utilise
+                // temporairement le périphérique audio, retenter après de brèves micro-pauses
+                // au lieu d'avorter silencieusement la phrase.
+                for _ in 0..6 {
+                    std::thread::sleep(Duration::from_millis(30));
+                    speak_res = self.voice.Speak(PCWSTR(active_wide_buf.as_ptr()), self.base_flags, None);
+                    if speak_res.is_ok() {
+                        break;
+                    }
+                }
+            }
+            if let Err(ref e) = speak_res {
+                eprintln!("[TTS SAPI] Erreur lancement synthèse vocale SAPI (code: {:?}): {:?}", e.code(), sentence);
                 return false;
             }
 
@@ -1750,6 +1947,7 @@ impl SystemTtsBackend for SapiBackend {
                             set_tts_audio_level(0.0);
                             break;
                         } else if start_wait.elapsed() > STARTUP_TIMEOUT {
+                            eprintln!("[TTS SAPI] Timeout en attente de flux audio : \"{}\"", sentence);
                             set_tts_audio_level(0.0);
                             break;
                         }
@@ -2043,7 +2241,7 @@ impl SystemTtsBackend for CompositeTtsBackend {
                 match nat.speak_sentence(sentence, rx, pending_cmd, sentence_queue) {
                     Ok(interrupted) => return interrupted,
                     Err(err) => {
-                        eprintln!("[TTS Native] Repli sur le backend système ({err})");
+                        eprintln!("[TTS Native] Échec synthèse native Piper ({err}). Repli automatique sur le synthétiseur système.");
                     }
                 }
             }
@@ -2051,8 +2249,10 @@ impl SystemTtsBackend for CompositeTtsBackend {
 
         // 3. Repli système (SAPI sur Windows, say sur macOS, spd-say/espeak sur Linux)
         if let Some(ref mut sys) = self.system_backend {
+            println!("[TTS Fallback] Synthèse vocale système pour : \"{}\"", sentence);
             sys.speak_sentence(sentence, rx, pending_cmd, sentence_queue)
         } else {
+            eprintln!("[TTS Fallback] Aucun backend système disponible pour la phrase : \"{}\"", sentence);
             false
         }
     }
@@ -2062,6 +2262,12 @@ impl SystemTtsBackend for CompositeTtsBackend {
 pub fn spawn_tts_worker(event_tx: StdSender<AgentEvent>, initial_voice: VoiceGender) -> StdSender<TtsCommand> {
     let (tx, rx) = channel::<TtsCommand>();
     std::thread::spawn(move || {
+        let mut last_spoken_text = String::new();
+        let mut last_spoken_time = Instant::now();
+
+        loop {
+            let rx_ref = &rx;
+            let event_tx_ref = &event_tx;
         let mut current_gender = initial_voice;
 
         #[cfg(windows)]
@@ -2104,11 +2310,12 @@ pub fn spawn_tts_worker(event_tx: StdSender<AgentEvent>, initial_voice: VoiceGen
 
         let mut pending_cmd: Option<TtsCommand> = None;
 
-        loop {
+        let worker_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            loop {
             let mut cmd = if let Some(c) = pending_cmd.take() {
                 c
             } else {
-                match rx.recv() {
+                match rx_ref.recv() {
                     Ok(c) => c,
                     Err(_) => break,
                 }
@@ -2160,18 +2367,28 @@ pub fn spawn_tts_worker(event_tx: StdSender<AgentEvent>, initial_voice: VoiceGen
                     composite_backend.stop();
                     set_tts_audio_level(0.0);
                     let clean_text = sanitize_for_tts(&raw_text);
+                    if clean_text.trim().is_empty() {
+                        let _ = event_tx_ref.send(AgentEvent::StatusChanged(AgentStatus::Idle));
+                        let _ = event_tx_ref.send(AgentEvent::TtsFinished);
+                        continue;
+                    }
+                    if clean_text == last_spoken_text && last_spoken_time.elapsed() < Duration::from_millis(400) {
+                        continue;
+                    }
+                    last_spoken_text = clean_text.clone();
+                    last_spoken_time = Instant::now();
                     let mut sentence_queue: VecDeque<String> = split_into_sentences(&clean_text).into();
                     if sentence_queue.is_empty() {
-                        let _ = event_tx.send(AgentEvent::StatusChanged(AgentStatus::Idle));
-                        let _ = event_tx.send(AgentEvent::TtsFinished);
+                        let _ = event_tx_ref.send(AgentEvent::StatusChanged(AgentStatus::Idle));
+                        let _ = event_tx_ref.send(AgentEvent::TtsFinished);
                         continue;
                     }
 
-                    let _ = event_tx.send(AgentEvent::StatusChanged(AgentStatus::Speaking));
+                    let _ = event_tx_ref.send(AgentEvent::StatusChanged(AgentStatus::Speaking));
                     let mut was_interrupted = false;
 
                     while let Some(sentence) = sentence_queue.pop_front() {
-                        if composite_backend.speak_sentence(&sentence, &rx, &mut pending_cmd, &mut sentence_queue) {
+                        if composite_backend.speak_sentence(&sentence, rx_ref, &mut pending_cmd, &mut sentence_queue) {
                             was_interrupted = true;
                             break;
                         }
@@ -2181,8 +2398,8 @@ pub fn spawn_tts_worker(event_tx: StdSender<AgentEvent>, initial_voice: VoiceGen
                         let pause_start = Instant::now();
                         while pause_start.elapsed() < pause_dur {
                             std::thread::sleep(Duration::from_millis(10));
-                            if let Ok(mut next_cmd) = rx.try_recv() {
-                                while let Ok(more) = rx.try_recv() {
+                            if let Ok(mut next_cmd) = rx_ref.try_recv() {
+                                while let Ok(more) = rx_ref.try_recv() {
                                     match more {
                                         TtsCommand::SetGender(g) => {
                                             current_gender = g;
@@ -2235,8 +2452,8 @@ pub fn spawn_tts_worker(event_tx: StdSender<AgentEvent>, initial_voice: VoiceGen
 
                     if !was_interrupted {
                         set_tts_audio_level(0.0);
-                        let _ = event_tx.send(AgentEvent::StatusChanged(AgentStatus::Idle));
-                        let _ = event_tx.send(AgentEvent::TtsFinished);
+                        let _ = event_tx_ref.send(AgentEvent::StatusChanged(AgentStatus::Idle));
+                        let _ = event_tx_ref.send(AgentEvent::TtsFinished);
                     }
                 }
                 TtsCommand::Enqueue(raw_text) => {
@@ -2246,11 +2463,11 @@ pub fn spawn_tts_worker(event_tx: StdSender<AgentEvent>, initial_voice: VoiceGen
                         continue;
                     }
 
-                    let _ = event_tx.send(AgentEvent::StatusChanged(AgentStatus::Speaking));
+                    let _ = event_tx_ref.send(AgentEvent::StatusChanged(AgentStatus::Speaking));
                     let mut was_interrupted = false;
 
                     while let Some(sentence) = sentence_queue.pop_front() {
-                        if composite_backend.speak_sentence(&sentence, &rx, &mut pending_cmd, &mut sentence_queue) {
+                        if composite_backend.speak_sentence(&sentence, rx_ref, &mut pending_cmd, &mut sentence_queue) {
                             was_interrupted = true;
                             break;
                         }
@@ -2260,8 +2477,8 @@ pub fn spawn_tts_worker(event_tx: StdSender<AgentEvent>, initial_voice: VoiceGen
                         let pause_start = Instant::now();
                         while pause_start.elapsed() < pause_dur {
                             std::thread::sleep(Duration::from_millis(10));
-                            if let Ok(mut next_cmd) = rx.try_recv() {
-                                while let Ok(more) = rx.try_recv() {
+                            if let Ok(mut next_cmd) = rx_ref.try_recv() {
+                                while let Ok(more) = rx_ref.try_recv() {
                                     match more {
                                         TtsCommand::SetGender(g) => {
                                             current_gender = g;
@@ -2314,11 +2531,23 @@ pub fn spawn_tts_worker(event_tx: StdSender<AgentEvent>, initial_voice: VoiceGen
 
                     if !was_interrupted {
                         set_tts_audio_level(0.0);
-                        let _ = event_tx.send(AgentEvent::StatusChanged(AgentStatus::Idle));
-                        let _ = event_tx.send(AgentEvent::TtsFinished);
+                        let _ = event_tx_ref.send(AgentEvent::StatusChanged(AgentStatus::Idle));
+                        let _ = event_tx_ref.send(AgentEvent::TtsFinished);
                     }
                 }
             }
+            }
+        }));
+
+        if let Err(panic_err) = worker_res {
+            eprintln!("[TTS Worker] Récupération suite à une erreur critique : {:?}", panic_err);
+            set_tts_audio_level(0.0);
+            let _ = event_tx.send(AgentEvent::StatusChanged(AgentStatus::Idle));
+            let _ = event_tx.send(AgentEvent::TtsFinished);
+            std::thread::sleep(Duration::from_millis(100));
+        } else {
+            break;
+        }
         }
     });
 

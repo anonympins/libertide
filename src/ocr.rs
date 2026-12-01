@@ -2102,7 +2102,7 @@ pub fn enrich_targets_with_ocr(
                             click_y,
                             rect: cand_rect,
                             name: text,
-                            role: "texte (Windows OCR)".to_string(),
+                            role: "".to_string(),
                             shortcut: "Entrée".to_string(),
                             value: visual_zone_color(next_index).to_string(),
                             window_id: Some(hwnd.0 as isize),
