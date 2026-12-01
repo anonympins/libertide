@@ -888,11 +888,11 @@
             <p data-i18n="feedbackDesc">Aidez-nous à faire évoluer Libertide en partageant vos retours, suggestions d'amélioration ou témoignages.</p>
             <div class="feedback-form">
                 <select id="feedback-subject" class="feedback-select" onchange="updateFeedbackMailto()" aria-label="Objet du message">
-                    <option data-i18n="feedbackOpt1">💬 Avis général</option>
-                    <option data-i18n="feedbackOpt2">💡 Suggestion d'amélioration</option>
-                    <option data-i18n="feedbackOpt3">🐛 Signalement de bug</option>
-                    <option data-i18n="feedbackOpt4">♿ Question sur l'accessibilité</option>
-                    <option data-i18n="feedbackOpt5">✉️ Autre demande</option>
+                    <option value="general" data-i18n="feedbackOpt1">💬 Avis général</option>
+                    <option value="suggestion" data-i18n="feedbackOpt2">💡 Suggestion d'amélioration</option>
+                    <option value="bug" data-i18n="feedbackOpt3">🐛 Signalement de bug</option>
+                    <option value="a11y" data-i18n="feedbackOpt4">♿ Question sur l'accessibilité</option>
+                    <option value="other" data-i18n="feedbackOpt5">✉️ Autre demande</option>
                 </select>
                 <a id="feedback-btn" href="mailto:anonympins@gmail.com" class="btn btn-primary">
                     <span data-i18n="feedbackBtn">Déposer un avis</span>
@@ -1663,9 +1663,19 @@
         const select = document.getElementById('feedback-subject');
         const btn = document.getElementById('feedback-btn');
         if (!select || !btn) return;
-        const selectedOption = select.options[select.selectedIndex];
-        const subject = selectedOption ? selectedOption.text : 'Avis';
-        btn.href = `mailto:anonympins@gmail.com?subject=${encodeURIComponent(`[Libertide] ${subject}`)}`;
+
+        const val = select.value;
+        if (val === 'suggestion' || val === 'bug') {
+            btn.href = 'https://github.com/anonympins/libertide/issues';
+            btn.target = '_blank';
+            btn.rel = 'noopener noreferrer';
+        } else {
+            btn.removeAttribute('target');
+            btn.removeAttribute('rel');
+            const selectedOption = select.options[select.selectedIndex];
+            const subject = selectedOption ? selectedOption.text : 'Avis';
+            btn.href = `mailto:anonympins@gmail.com?subject=${encodeURIComponent(`[Libertide] ${subject}`)}`;
+        }
     }
 
     // Lightbox
