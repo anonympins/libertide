@@ -930,23 +930,28 @@ pub fn ensure_voice_clone_model_for_gender(model_dir: &Path, gender: &str) -> Re
     }
 
     if !downloaded {
-        println!("[TTS Clone] Téléchargement direct des fichiers séparés (model.onnx + tokens.txt)...");
-        let (onnx_url, tokens_url) = if is_ru {
+        println!("[TTS Clone] Téléchargement direct des fichiers séparés (model.onnx + tokens.txt + configuration JSON)...");
+        let (onnx_url, tokens_url, json_url) = if is_ru {
             ("https://huggingface.co/csukuangfj/vits-piper-ru_RU-irina-medium/resolve/main/ru_RU-irina-medium.onnx",
-             "https://huggingface.co/csukuangfj/vits-piper-ru_RU-irina-medium/resolve/main/tokens.txt")
+             "https://huggingface.co/csukuangfj/vits-piper-ru_RU-irina-medium/resolve/main/tokens.txt",
+             Some("https://huggingface.co/csukuangfj/vits-piper-ru_RU-irina-medium/resolve/main/ru_RU-irina-medium.onnx.json"))
         } else if is_zh {
             ("https://huggingface.co/csukuangfj/vits-piper-zh_CN-huayan-medium/resolve/main/zh_CN-huayan-medium.onnx",
-             "https://huggingface.co/csukuangfj/vits-piper-zh_CN-huayan-medium/resolve/main/tokens.txt")
+             "https://huggingface.co/csukuangfj/vits-piper-zh_CN-huayan-medium/resolve/main/tokens.txt",
+             Some("https://huggingface.co/csukuangfj/vits-piper-zh_CN-huayan-medium/resolve/main/zh_CN-huayan-medium.onnx.json"))
         } else if is_male {
             ("https://huggingface.co/csukuangfj/vits-piper-fr_FR-tom-medium/resolve/main/fr_FR-tom-medium.onnx",
-             "https://huggingface.co/csukuangfj/vits-piper-fr_FR-tom-medium/resolve/main/tokens.txt")
+             "https://huggingface.co/csukuangfj/vits-piper-fr_FR-tom-medium/resolve/main/tokens.txt",
+             Some("https://huggingface.co/csukuangfj/vits-piper-fr_FR-tom-medium/resolve/main/fr_FR-tom-medium.onnx.json"))
         } else {
             ("https://huggingface.co/csukuangfj/vits-piper-fr_FR-siwis-medium/resolve/main/fr_FR-siwis-medium.onnx",
-             "https://huggingface.co/csukuangfj/vits-piper-fr_FR-siwis-medium/resolve/main/tokens.txt")
+             "https://huggingface.co/csukuangfj/vits-piper-fr_FR-siwis-medium/resolve/main/tokens.txt",
+             Some("https://huggingface.co/csukuangfj/vits-piper-fr_FR-siwis-medium/resolve/main/fr_FR-siwis-medium.onnx.json"))
         };
 
         let dest_onnx = model_dir.join("model.onnx");
         let dest_tokens = model_dir.join("tokens.txt");
+        let dest_json = model_dir.join("model.onnx.json");
 
         let dl = |u: &str, d: &Path| -> Result<(), String> {
             rt.block_on(async {
@@ -962,7 +967,13 @@ pub fn ensure_voice_clone_model_for_gender(model_dir: &Path, gender: &str) -> Re
 
         dl(onnx_url, &dest_onnx)?;
         dl(tokens_url, &dest_tokens)?;
-        println!("[TTS Clone] Fichiers model.onnx et tokens.txt téléchargés avec succès.");
+        if let Some(j_url) = json_url {
+            let _ = dl(j_url, &dest_json);
+            if is_male {
+                let _ = dl(j_url, &model_dir.join("fr_FR-tom-medium.onnx.json"));
+            }
+        }
+        println!("[TTS Clone] Fichiers model.onnx, tokens.txt et configuration JSON téléchargés avec succès.");
     }
 
     // Nettoie un éventuel dossier espeak-ng-data incomplet (sans dossier voices)

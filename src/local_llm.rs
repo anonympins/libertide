@@ -500,10 +500,16 @@ pub async fn ensure_embedded_vlm_server_running(port: u16) -> Result<String, Str
         *proc_guard = Some(child);
     }
 
+    let check_client = reqwest::Client::builder()
+        .timeout(Duration::from_millis(300))
+        .build()
+        .unwrap_or_default();
+    let health_url = format!("http://127.0.0.1:{}/health", port);
+
     // Attendre que le serveur soit prêt (jusqu'à 15 secondes)
     for _ in 0..30 {
         tokio::time::sleep(Duration::from_millis(500)).await;
-        if is_vlm_server_alive(port).await {
+        if check_client.get(&health_url).send().await.map_or(false, |r| r.status().is_success()) {
             println!("[Embedded VLM] Serveur prêt sur le port {}", port);
             return Ok(endpoint);
         }
@@ -517,6 +523,7 @@ pub fn stop_embedded_vlm_server() {
     if let Ok(mut lock) = VLM_SERVER_PROCESS.lock() {
         if let Some(mut child) = lock.take() {
             let _ = child.kill();
+            let _ = child.wait();
         }
     }
 }
@@ -1087,8 +1094,8 @@ fn base64_decode_simple(input: &str) -> Result<Vec<u8>, String> {
             b'A'..=b'Z' => byte - b'A',
             b'a'..=b'z' => byte - b'a' + 26,
             b'0'..=b'9' => byte - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
             b'=' | b'\r' | b'\n' | b' ' => continue,
             _ => continue,
         };
@@ -1169,7 +1176,9 @@ fn decode_image_bytes_to_pixels(bytes: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
     }
     #[cfg(windows)]
     {
-        let temp_path = std::env::temp_dir().join(format!("libertide_img_{}.tmp", std::process::id()));
+        static IMG_TMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let cnt = IMG_TMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let temp_path = std::env::temp_dir().join(format!("libertide_img_{}_{}.tmp", std::process::id(), cnt));
         let _ = std::fs::write(&temp_path, bytes);
         let res = crate::ocr::load_image_file_rgba(&temp_path);
         let _ = std::fs::remove_file(&temp_path);

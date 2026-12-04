@@ -1037,17 +1037,7 @@ impl OverlayApp {
                                                             model_to_delete = Some(preset);
                                                         }
                                                     } else {
-                                                        let event_tx_clone = self.event_sender.clone();
-                                                        let p = *preset;
-                                                        let dl_btn = ui.small_button(t!("ui.vlm_dl_btn", size = p.size_desc).to_string());
-                                                        let dl_id = ui.make_persistent_id(format!("dwell_dl_vlm_model_{}", p.id));
-                                                        if make_widget_accessible_and_activated(ui, &dl_btn, theme.accent)
-                                                            || apply_dwell_to_response(ui, &mut self.dwell_state, dl_id, &dl_btn)
-                                                        {
-                                                            std::thread::spawn(move || {
-                                                                let _ = local_llm::ensure_llama_model_downloaded_for_preset(&p, &event_tx_clone);
-                                                            });
-                                                        }
+                                                        ui.label(egui::RichText::new(t!("ui.local_model_not_downloaded")).size(10.5).color(egui::Color32::from_rgb(255, 180, 80)));
                                                     }
                                                 });
                                             }
@@ -1068,14 +1058,28 @@ impl OverlayApp {
                                                 });
                                             }
 
+                                            ui.add_space(6.0);
+                                            let active_vlm_installed = local_llm::is_preset_downloaded(active_vlm);
                                             if let Some(ref dl) = self.active_download {
                                                 if dl.label.contains("VL") || dl.label.contains("Grounding") {
-                                                    ui.add_space(3.0);
                                                     ui.add(
                                                         egui::ProgressBar::new(dl.percent / 100.0)
                                                             .text(format!("{:.1}% ({:.1}/{:.1} Mo - {:.1} Mo/s)", dl.percent, dl.downloaded_mb, dl.total_mb, dl.speed_mb_s))
                                                             .animate(true),
                                                     );
+                                                }
+                                            } else if !active_vlm_installed {
+                                                let event_tx_clone = self.event_sender.clone();
+                                                let p = *active_vlm;
+                                                let btn_text = t!("ui.local_model_download_btn", name = p.name, size = p.size_desc).to_string();
+                                                let dl_btn = ui.button(egui::RichText::new(btn_text).strong().color(theme.accent));
+                                                let dl_id = ui.make_persistent_id(format!("dwell_download_vlm_model_{}", p.id));
+                                                if make_widget_accessible_and_activated(ui, &dl_btn, theme.accent)
+                                                    || apply_dwell_to_response(ui, &mut self.dwell_state, dl_id, &dl_btn)
+                                                {
+                                                    std::thread::spawn(move || {
+                                                        let _ = local_llm::ensure_llama_model_downloaded_for_preset(&p, &event_tx_clone);
+                                                    });
                                                 }
                                             }
                                         });
