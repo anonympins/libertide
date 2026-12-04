@@ -580,6 +580,7 @@ pub struct ChatEntry {
     pub timestamp: String,
     pub quick_suggestions: Vec<QuickSuggestionItem>,
     pub screen_size_kb: Option<f32>,
+    pub attached_file: Option<std::path::PathBuf>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

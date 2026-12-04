@@ -17,6 +17,154 @@ use crate::types::*;
 use crate::window_util::*;
 use crate::OverlayApp;
 
+static CHAT_IMAGE_CACHE: std::sync::Mutex<Option<std::collections::HashMap<std::path::PathBuf, (egui::TextureHandle, f32, f32)>>> = std::sync::Mutex::new(None);
+
+pub fn is_image_path(path: &std::path::Path) -> bool {
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    matches!(
+        ext.as_str(),
+        "png" | "jpg" | "jpeg" | "webp" | "bmp" | "gif" | "svg" | "ico" | "jfif" | "avif"
+    )
+}
+
+pub fn extract_image_path_from_text(text: &str) -> Option<(std::path::PathBuf, String)> {
+    for part in text.split(['"', '\'', '«', '»']) {
+        let p = std::path::Path::new(part.trim());
+        if p.is_file() && is_image_path(p) {
+            let cleaned_text = text.replace(&format!("\"{part}\""), "")
+                .replace(part, "")
+                .trim()
+                .to_string();
+            let display = if cleaned_text.is_empty() { "Analyse d'image".to_string() } else { cleaned_text };
+            return Some((p.to_path_buf(), display));
+        }
+    }
+    None
+}
+
+pub fn render_attached_image_preview(ui: &mut egui::Ui, path: &std::path::Path, theme: &ThemeColors) {
+    if !path.is_file() {
+        return;
+    }
+
+    let texture_info = {
+        let mut cache_guard = CHAT_IMAGE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let cache = cache_guard.get_or_insert_with(std::collections::HashMap::new);
+
+        if let Some((handle, w, h)) = cache.get(path) {
+            Some((handle.clone(), *w, *h))
+        } else {
+            #[cfg(windows)]
+            let loaded = crate::ocr::load_image_file_rgba(path);
+            #[cfg(not(windows))]
+            let loaded = None;
+
+            if let Some((mut pixels, w, h)) = loaded {
+                if w > 0 && h > 0 && pixels.len() >= (w * h * 4) as usize {
+                    // Windows GDI (GetDIBits) extrait les pixels au format BGRA.
+                    // On permute le Bleu (0) et le Rouge (2) pour obtenir le format RGBA attendu par egui,
+                    // et on force l'alpha à 255 si GDI l'a laissé à 0.
+                    for chunk in pixels[..(w * h * 4) as usize].chunks_exact_mut(4) {
+                        chunk.swap(0, 2);
+                        if chunk[3] == 0 {
+                            chunk[3] = 255;
+                        }
+                    }
+                    let color_image = egui::ColorImage::from_rgba_unmultiplied(
+                        [w as usize, h as usize],
+                        &pixels[..(w * h * 4) as usize],
+                    );
+                    let tex_name = format!("chat_img_{}", path.display());
+                    let handle = ui.ctx().load_texture(
+                        tex_name,
+                        color_image,
+                        egui::TextureOptions::LINEAR,
+                    );
+                    cache.insert(path.to_path_buf(), (handle.clone(), w as f32, h as f32));
+                    Some((handle, w as f32, h as f32))
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        }
+    };
+
+    let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("image");
+
+    if let Some((handle, orig_w, orig_h)) = texture_info {
+        let max_w = (ui.available_width() * 0.72).clamp(160.0, 300.0);
+        let max_h = 220.0f32;
+        let scale = (max_w / orig_w.max(1.0)).min(max_h / orig_h.max(1.0)).min(1.0);
+        let display_w = (orig_w * scale).max(80.0);
+        let display_h = (orig_h * scale).max(60.0);
+
+        egui::Frame::new()
+            .fill(theme.control_bg)
+            .stroke(egui::Stroke::new(1.0, theme.border))
+            .corner_radius(egui::CornerRadius::same(8))
+            .inner_margin(egui::Margin::same(4))
+            .show(ui, |ui| {
+                ui.vertical(|ui| {
+                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(display_w, display_h), egui::Sense::click());
+                    let painter = ui.painter();
+                    painter.rect_filled(rect, egui::CornerRadius::same(6), egui::Color32::from_rgb(16, 18, 24));
+                    painter.image(
+                        handle.id(),
+                        rect,
+                        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                        egui::Color32::WHITE,
+                    );
+
+                    let stroke_col = if resp.hovered() { theme.accent } else { theme.border_subtle };
+                    painter.rect_stroke(rect, egui::CornerRadius::same(6), egui::Stroke::new(1.0, stroke_col), egui::StrokeKind::Outside);
+
+                    if resp.on_hover_text(format!("🖼️ {} ({}×{} px)\nCliquer pour ouvrir", fname, orig_w as u32, orig_h as u32)).clicked() {
+                        let _ = crate::fs_util::open_path_with_default_app(&path.to_string_lossy());
+                    }
+
+                    ui.add_space(2.0);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(format!("🖼️ {fname}"))
+                                .size(10.5)
+                                .color(theme.text_secondary),
+                        );
+                    });
+                });
+            });
+    } else {
+        render_attached_file_chip(ui, path, theme);
+    }
+}
+
+pub fn render_attached_file_chip(ui: &mut egui::Ui, path: &std::path::Path, theme: &ThemeColors) {
+    let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("fichier");
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    let icon = match ext.as_str() {
+        "pdf" => "📕",
+        "rs" | "py" | "js" | "ts" | "c" | "cpp" | "json" | "toml" => "💻",
+        "mp3" | "wav" | "ogg" | "flac" => "🎵",
+        "mp4" | "mkv" | "avi" => "🎬",
+        _ => "📄",
+    };
+    let btn = egui::Button::new(
+        egui::RichText::new(format!("{icon} {fname}"))
+            .size(11.5)
+            .color(theme.accent)
+            .strong(),
+    )
+    .fill(theme.tab_active_bg)
+    .stroke(egui::Stroke::new(1.0, theme.border))
+    .corner_radius(egui::CornerRadius::same(6))
+    .small();
+
+    if ui.add(btn).on_hover_text(format!("Fichier joint : {}\nCliquer pour ouvrir", path.display())).clicked() {
+        let _ = crate::fs_util::open_path_with_default_app(&path.to_string_lossy());
+    }
+}
+
 impl OverlayApp {
     /// Traite l'échantillonnage et le positionnement du regard via l'Eye-Tracker
     pub fn process_gaze_tick(
@@ -140,6 +288,7 @@ impl OverlayApp {
                                 timestamp: current_time_str(),
                                 quick_suggestions: Vec::new(),
                                 screen_size_kb: None,
+                                attached_file: None,
                             });
                             play_earcon(Earcon::Success);
                         }
@@ -211,6 +360,7 @@ impl OverlayApp {
                         timestamp: current_time_str(),
                         quick_suggestions: Vec::new(),
                         screen_size_kb: None,
+                        attached_file: None,
                     });
                 }
                 AgentEvent::NarrationChunk(chunk) => {
@@ -231,6 +381,7 @@ impl OverlayApp {
                                 timestamp: current_time_str(),
                                 quick_suggestions: Vec::new(),
                                 screen_size_kb: None,
+                                attached_file: None,
                             });
                         }
                     } else {
@@ -240,6 +391,7 @@ impl OverlayApp {
                             timestamp: current_time_str(),
                             quick_suggestions: Vec::new(),
                             screen_size_kb: None,
+                            attached_file: None,
                         });
                     }
                 }
@@ -278,6 +430,7 @@ impl OverlayApp {
                                 timestamp: current_time_str(),
                                 quick_suggestions: quick_suggestions.clone(),
                                 screen_size_kb: None,
+                                attached_file: None,
                             });
                         }
                         if self.auto_read_suggestions && self.auto_read_agent_messages && self.active_tab == ActiveTab::Assistance {
@@ -319,6 +472,7 @@ impl OverlayApp {
                             timestamp: current_time_str(),
                             quick_suggestions,
                             screen_size_kb: None,
+                            attached_file: None,
                         });
                     }
                 }
@@ -335,6 +489,7 @@ impl OverlayApp {
                             QuickSuggestionItem::Text("Rappelle-moi dans 5 minutes".to_string()),
                         ],
                         screen_size_kb: None,
+                        attached_file: None,
                     });
                     ctx.request_repaint();
                 }
@@ -345,6 +500,7 @@ impl OverlayApp {
                         timestamp: current_time_str(),
                         quick_suggestions: Vec::new(),
                         screen_size_kb: None,
+                        attached_file: None,
                     });
                 }
                 AgentEvent::TranscriptionPartial(text) => {
@@ -483,6 +639,7 @@ impl OverlayApp {
                             timestamp: current_time_str(),
                             quick_suggestions: vec![QuickSuggestionItem::Text(read_suggestion)],
                             screen_size_kb: None,
+                            attached_file: None,
                         });
                     }
                     if self.status != AgentStatus::Speaking && !card_speech.trim().is_empty() {
@@ -628,9 +785,18 @@ impl OverlayApp {
         }
         self.stop_speaking();
 
+        let attached_opt = self.attached_file_path.take();
+        let mut display_prompt = prompt.trim().to_string();
         let mut prompt = prompt;
-        if let Some(attached) = self.attached_file_path.take() {
+        if let Some(ref attached) = attached_opt {
             let path_str = attached.to_string_lossy();
+            if display_prompt.is_empty() {
+                display_prompt = if is_image_path(attached) {
+                    "Analyse et décris cette image".to_string()
+                } else {
+                    format!("Analyse et décris ce fichier joint ({})", attached.file_name().and_then(|n| n.to_str()).unwrap_or("document"))
+                };
+            }
             if !prompt.contains(&*path_str) {
                 prompt = format!("{} \"{}\"", prompt.trim(), path_str);
             }
@@ -678,6 +844,7 @@ impl OverlayApp {
                 timestamp: current_time_str(),
                 quick_suggestions: vec![QuickSuggestionItem::Text("Activer le micro".to_string())],
                 screen_size_kb: None,
+                attached_file: None,
             });
             let _ = self.tts_sender.send(TtsCommand::Speak(reply));
             return;
@@ -698,6 +865,7 @@ impl OverlayApp {
                 timestamp: current_time_str(),
                 quick_suggestions: vec![QuickSuggestionItem::Text("Couper le micro".to_string())],
                 screen_size_kb: None,
+                attached_file: None,
             });
             let _ = self.tts_sender.send(TtsCommand::Speak(reply));
             return;
@@ -869,6 +1037,7 @@ impl OverlayApp {
                 timestamp: current_time_str(),
                 quick_suggestions: vec![QuickSuggestionItem::Text(t!("instrument.close_suggestion").to_string())],
                 screen_size_kb: None,
+                attached_file: None,
             });
             let _ = self.tts_sender.send(TtsCommand::Speak(msg));
             return;
@@ -881,7 +1050,7 @@ impl OverlayApp {
         {
             self.open_keyboard_card();
             let msg = t!("keyboard.opened_speech").to_string();
-            self.chat_history.push(ChatEntry { role: ChatRole::Agent, text: msg.clone(), timestamp: current_time_str(), quick_suggestions: Vec::new(), screen_size_kb: None });
+            self.chat_history.push(ChatEntry { role: ChatRole::Agent, text: msg.clone(), timestamp: current_time_str(), quick_suggestions: Vec::new(), screen_size_kb: None, attached_file: None });
             let _ = self.tts_sender.send(TtsCommand::Speak(msg));
             return;
         }
@@ -895,7 +1064,7 @@ impl OverlayApp {
         {
             self.open_aac_card();
             let msg = t!("aac.opened_speech").to_string();
-            self.chat_history.push(ChatEntry { role: ChatRole::Agent, text: msg.clone(), timestamp: current_time_str(), quick_suggestions: Vec::new(), screen_size_kb: None });
+            self.chat_history.push(ChatEntry { role: ChatRole::Agent, text: msg.clone(), timestamp: current_time_str(), quick_suggestions: Vec::new(), screen_size_kb: None, attached_file: None });
             let _ = self.tts_sender.send(TtsCommand::Speak(msg));
             return;
         }
@@ -905,10 +1074,11 @@ impl OverlayApp {
             play_earcon(Earcon::Success);
             self.chat_history.push(ChatEntry {
                 role: ChatRole::User,
-                text: prompt,
+                text: display_prompt,
                 timestamp: current_time_str(),
                 quick_suggestions: vec![QuickSuggestionItem::Text("Mode repas / travail".to_string())],
                 screen_size_kb: None,
+                attached_file: attached_opt,
             });
             self.chat_history.push(ChatEntry {
                 role: ChatRole::Agent,
@@ -916,6 +1086,7 @@ impl OverlayApp {
                 timestamp: current_time_str(),
                 quick_suggestions: vec![QuickSuggestionItem::Text("Mode repas / travail".to_string())],
                 screen_size_kb: None,
+                attached_file: None,
             });
             let _ = self.tts_sender.send(TtsCommand::Speak(res));
             return;
@@ -925,10 +1096,11 @@ impl OverlayApp {
             play_earcon(Earcon::Success);
             self.chat_history.push(ChatEntry {
                 role: ChatRole::User,
-                text: prompt,
+                text: display_prompt,
                 timestamp: current_time_str(),
                 quick_suggestions: vec![QuickSuggestionItem::Text("Mode sommeil".to_string())],
                 screen_size_kb: None,
+                attached_file: attached_opt,
             });
             self.chat_history.push(ChatEntry {
                 role: ChatRole::Agent,
@@ -936,6 +1108,7 @@ impl OverlayApp {
                 timestamp: current_time_str(),
                 quick_suggestions: vec![QuickSuggestionItem::Text("Mode sommeil".to_string())],
                 screen_size_kb: None,
+                attached_file: None,
             });
             let _ = self.tts_sender.send(TtsCommand::Speak(res));
             return;
@@ -974,10 +1147,11 @@ impl OverlayApp {
             if let Some(idx) = parsed_idx {
                 self.chat_history.push(ChatEntry {
                     role: ChatRole::User,
-                    text: prompt,
+                    text: display_prompt,
                     timestamp: current_time_str(),
                     quick_suggestions: Vec::new(),
                     screen_size_kb: None,
+                    attached_file: attached_opt,
                 });
                 self.click_numbered_target_by_index(idx);
                 if self.continuous_mode && self.status != AgentStatus::EmergencyStopped {
@@ -994,10 +1168,11 @@ impl OverlayApp {
             self.status = AgentStatus::Speaking;
             self.chat_history.push(ChatEntry {
                 role: ChatRole::User,
-                text: prompt,
+                text: display_prompt,
                 timestamp: current_time_str(),
                 quick_suggestions: Vec::new(),
                 screen_size_kb: None,
+                attached_file: attached_opt,
             });
             self.chat_history.push(ChatEntry {
                 role: ChatRole::Agent,
@@ -1005,6 +1180,7 @@ impl OverlayApp {
                 timestamp: current_time_str(),
                 quick_suggestions: Vec::new(),
                 screen_size_kb: None,
+                attached_file: None,
             });
             let _ = self.tts_sender.send(TtsCommand::Speak(speech));
             if self.continuous_mode && self.status != AgentStatus::EmergencyStopped {
@@ -1042,10 +1218,11 @@ impl OverlayApp {
             let reply = t!("speech.dismiss_hover").to_string();
             self.chat_history.push(ChatEntry {
                 role: ChatRole::User,
-                text: prompt,
+                text: display_prompt,
                 timestamp: current_time_str(),
                 quick_suggestions: Vec::new(),
                 screen_size_kb: None,
+                attached_file: attached_opt,
             });
             self.chat_history.push(ChatEntry {
                 role: ChatRole::Agent,
@@ -1053,6 +1230,7 @@ impl OverlayApp {
                 timestamp: current_time_str(),
                 quick_suggestions: Vec::new(),
                 screen_size_kb: None,
+                attached_file: None,
             });
             let _ = self.tts_sender.send(TtsCommand::Speak(reply));
             if self.continuous_mode && self.status != AgentStatus::EmergencyStopped {
@@ -1076,10 +1254,11 @@ impl OverlayApp {
             };
             self.chat_history.push(ChatEntry {
                 role: ChatRole::User,
-                text: prompt,
+                text: display_prompt,
                 timestamp: current_time_str(),
                 quick_suggestions: Vec::new(),
                 screen_size_kb: None,
+                attached_file: attached_opt,
             });
             self.chat_history.push(ChatEntry {
                 role: ChatRole::Agent,
@@ -1087,6 +1266,7 @@ impl OverlayApp {
                 timestamp: current_time_str(),
                 quick_suggestions: Vec::new(),
                 screen_size_kb: None,
+                attached_file: None,
             });
             let _ = self.tts_sender.send(TtsCommand::Speak(reply));
             if self.continuous_mode && self.status != AgentStatus::EmergencyStopped {
@@ -1109,10 +1289,11 @@ impl OverlayApp {
             play_earcon(Earcon::Success);
             self.chat_history.push(ChatEntry {
                 role: ChatRole::User,
-                text: prompt,
+                text: display_prompt,
                 timestamp: current_time_str(),
                 quick_suggestions: Vec::new(),
                 screen_size_kb: None,
+                attached_file: attached_opt,
             });
             self.chat_history.push(ChatEntry {
                 role: ChatRole::Agent,
@@ -1120,6 +1301,7 @@ impl OverlayApp {
                 timestamp: current_time_str(),
                 quick_suggestions: Vec::new(),
                 screen_size_kb: None,
+                attached_file: None,
             });
             let _ = self.tts_sender.send(TtsCommand::Speak(undo_feedback));
             self.status = AgentStatus::Idle;
@@ -1139,10 +1321,11 @@ impl OverlayApp {
             play_earcon(Earcon::Success);
             self.chat_history.push(ChatEntry {
                 role: ChatRole::User,
-                text: prompt,
+                text: display_prompt,
                 timestamp: current_time_str(),
                 quick_suggestions: Vec::new(),
                 screen_size_kb: None,
+                attached_file: attached_opt,
             });
             self.chat_history.push(ChatEntry {
                 role: ChatRole::Agent,
@@ -1150,6 +1333,7 @@ impl OverlayApp {
                 timestamp: current_time_str(),
                 quick_suggestions: Vec::new(),
                 screen_size_kb: None,
+                attached_file: None,
             });
             let _ = self.tts_sender.send(TtsCommand::Speak(feedback.to_string()));
             if self.continuous_mode && self.status != AgentStatus::EmergencyStopped {
@@ -1169,6 +1353,7 @@ impl OverlayApp {
                 timestamp: current_time_str(),
                 quick_suggestions: Vec::new(),
                 screen_size_kb: None,
+                attached_file: None,
             });
             let _ = self.tts_sender.send(TtsCommand::Speak(reply));
             self.continuous_mode = false;
@@ -1181,10 +1366,11 @@ impl OverlayApp {
                 self.status = AgentStatus::Idle;
                 self.chat_history.push(ChatEntry {
                     role: ChatRole::User,
-                    text: prompt,
+                    text: display_prompt,
                     timestamp: current_time_str(),
                     quick_suggestions: Vec::new(),
                     screen_size_kb: None,
+                    attached_file: attached_opt,
                 });
                 let reply = t!("speech.overlay_restored").to_string();
                 self.chat_history.push(ChatEntry {
@@ -1193,6 +1379,7 @@ impl OverlayApp {
                     timestamp: current_time_str(),
                     quick_suggestions: Vec::new(),
                     screen_size_kb: None,
+                    attached_file: None,
                 });
                 let _ = self.tts_sender.send(TtsCommand::Speak(reply));
                 self.continuous_mode = true;
@@ -1205,10 +1392,11 @@ impl OverlayApp {
                 self.status = AgentStatus::Idle;
                 self.chat_history.push(ChatEntry {
                     role: ChatRole::User,
-                    text: prompt,
+                    text: display_prompt,
                     timestamp: current_time_str(),
                     quick_suggestions: Vec::new(),
                     screen_size_kb: None,
+                    attached_file: attached_opt,
                 });
                 let reply = t!("speech.overlay_hidden").to_string();
                 self.chat_history.push(ChatEntry {
@@ -1217,6 +1405,7 @@ impl OverlayApp {
                     timestamp: current_time_str(),
                     quick_suggestions: Vec::new(),
                     screen_size_kb: None,
+                    attached_file: None,
                 });
                 let _ = self.tts_sender.send(TtsCommand::Speak(reply));
                 self.continuous_mode = true;
@@ -1228,6 +1417,7 @@ impl OverlayApp {
                     timestamp: current_time_str(),
                     quick_suggestions: Vec::new(),
                     screen_size_kb: None,
+                    attached_file: None,
                 });
                 let _ = self.tts_sender.send(TtsCommand::Speak(reply));
                 self.continuous_mode = true;
@@ -1237,10 +1427,11 @@ impl OverlayApp {
                 self.input_text.clear();
                 self.chat_history.push(ChatEntry {
                     role: ChatRole::User,
-                    text: prompt.clone(),
+                    text: display_prompt,
                     timestamp: current_time_str(),
                     quick_suggestions: Vec::new(),
                     screen_size_kb: None,
+                    attached_file: attached_opt,
                 });
                 let _ = self.command_sender.send(AgentCommand::Prompt(prompt));
             } else if self.continuous_mode && self.status != AgentStatus::EmergencyStopped {
@@ -1350,6 +1541,7 @@ impl OverlayApp {
                 timestamp: current_time_str(),
                 quick_suggestions: Vec::new(),
                 screen_size_kb: None,
+                attached_file: None,
             });
             self.live_transcript.clear();
             self.stop_speaking();
@@ -2994,6 +3186,7 @@ impl OverlayApp {
                                         timestamp: current_time_str(),
                                         quick_suggestions: Vec::new(),
                                         screen_size_kb: None,
+                                        attached_file: None
                                     });
                                     self.live_transcript.clear();
                                     self.stop_speaking();
@@ -3019,16 +3212,25 @@ impl OverlayApp {
         self.last_suggestion_query.clear();
         self.auto_scroll_to_bottom = true;
 
+        let attached_opt = self.attached_file_path.take();
+        let mut display_text = prompt_raw.trim().to_string();
         let mut prompt_raw = prompt_raw;
-        if let Some(attached) = self.attached_file_path.take() {
+
+        if let Some(ref attached) = attached_opt {
             let path_str = attached.to_string_lossy();
-            if prompt_raw.trim().is_empty() {
+            if display_text.is_empty() {
+                display_text = if is_image_path(attached) {
+                    "Analyse et décris cette image".to_string()
+                } else {
+                    format!("Analyse et décris ce fichier joint ({})", attached.file_name().and_then(|n| n.to_str()).unwrap_or("document"))
+                };
                 prompt_raw = format!("Analyse et décris ce fichier joint : \"{path_str}\"");
             } else if !prompt_raw.contains(&*path_str) {
                 prompt_raw = format!("{} \"{}\"", prompt_raw.trim(), path_str);
             }
         }
         let prompt = self.expand_macro(&prompt_raw);
+        let final_display_text = if display_text.is_empty() { prompt.clone() } else { display_text };
         self.live_transcript.clear();
 
         let norm_prompt = normalize_for_command_match(&prompt);
@@ -3045,10 +3247,11 @@ impl OverlayApp {
             play_earcon(Earcon::Success);
             self.chat_history.push(ChatEntry {
                 role: ChatRole::User,
-                text: prompt,
+                text: final_display_text,
                 timestamp: current_time_str(),
                 quick_suggestions: vec![QuickSuggestionItem::Text("Mode repas / travail".to_string())],
                 screen_size_kb: None,
+                attached_file: attached_opt,
             });
             self.chat_history.push(ChatEntry {
                 role: ChatRole::Agent,
@@ -3056,6 +3259,7 @@ impl OverlayApp {
                 timestamp: current_time_str(),
                 quick_suggestions: vec![QuickSuggestionItem::Text("Mode repas / travail".to_string())],
                 screen_size_kb: None,
+                attached_file: None,
             });
             let _ = self.tts_sender.send(TtsCommand::Speak(res));
             self.status = AgentStatus::Idle;
@@ -3066,10 +3270,11 @@ impl OverlayApp {
             play_earcon(Earcon::Success);
             self.chat_history.push(ChatEntry {
                 role: ChatRole::User,
-                text: prompt,
+                text: final_display_text,
                 timestamp: current_time_str(),
                 quick_suggestions: vec![QuickSuggestionItem::Text("Mode sommeil".to_string())],
                 screen_size_kb: None,
+                attached_file: attached_opt,
             });
             self.chat_history.push(ChatEntry {
                 role: ChatRole::Agent,
@@ -3077,6 +3282,7 @@ impl OverlayApp {
                 timestamp: current_time_str(),
                 quick_suggestions: vec![QuickSuggestionItem::Text("Mode sommeil".to_string())],
                 screen_size_kb: None,
+                attached_file: None,
             });
             let _ = self.tts_sender.send(TtsCommand::Speak(res));
             self.status = AgentStatus::Idle;
@@ -3089,10 +3295,11 @@ impl OverlayApp {
             self.status = AgentStatus::Speaking;
             self.chat_history.push(ChatEntry {
                 role: ChatRole::User,
-                text: prompt.clone(),
+                text: final_display_text,
                 timestamp: current_time_str(),
                 quick_suggestions: Vec::new(),
                 screen_size_kb: None,
+                attached_file: attached_opt,
             });
             self.chat_history.push(ChatEntry {
                 role: ChatRole::Agent,
@@ -3100,6 +3307,7 @@ impl OverlayApp {
                 timestamp: current_time_str(),
                 quick_suggestions: Vec::new(),
                 screen_size_kb: None,
+                attached_file: None,
             });
             let _ = self.tts_sender.send(TtsCommand::Speak(speech));
             return;
@@ -3114,10 +3322,11 @@ impl OverlayApp {
             if let Some(idx) = extract_badge_number(&norm_prompt) {
                 self.chat_history.push(ChatEntry {
                     role: ChatRole::User,
-                    text: prompt,
+                    text: final_display_text,
                     timestamp: current_time_str(),
                     quick_suggestions: Vec::new(),
                     screen_size_kb: None,
+                    attached_file: attached_opt,
                 });
                 self.click_numbered_target_by_index(idx);
                 self.status = AgentStatus::Idle;
@@ -3138,10 +3347,11 @@ impl OverlayApp {
             play_earcon(Earcon::Success);
             self.chat_history.push(ChatEntry {
                 role: ChatRole::User,
-                text: prompt,
+                text: final_display_text,
                 timestamp: current_time_str(),
                 quick_suggestions: Vec::new(),
                 screen_size_kb: None,
+                attached_file: attached_opt,
             });
             self.chat_history.push(ChatEntry {
                 role: ChatRole::Agent,
@@ -3149,6 +3359,7 @@ impl OverlayApp {
                 timestamp: current_time_str(),
                 quick_suggestions: Vec::new(),
                 screen_size_kb: None,
+                attached_file: None,
             });
             let _ = self.tts_sender.send(TtsCommand::Speak(undo_feedback));
             self.status = AgentStatus::Idle;
@@ -3159,10 +3370,11 @@ impl OverlayApp {
             play_earcon(Earcon::Success);
             self.chat_history.push(ChatEntry {
                 role: ChatRole::User,
-                text: prompt,
+                text: final_display_text,
                 timestamp: current_time_str(),
                 quick_suggestions: Vec::new(),
                 screen_size_kb: None,
+                attached_file: attached_opt,
             });
             self.chat_history.push(ChatEntry {
                 role: ChatRole::Agent,
@@ -3170,6 +3382,7 @@ impl OverlayApp {
                 timestamp: current_time_str(),
                 quick_suggestions: Vec::new(),
                 screen_size_kb: None,
+                attached_file: None,
             });
             let _ = self.tts_sender.send(TtsCommand::Speak(feedback.to_string()));
             self.status = AgentStatus::Idle;
@@ -3178,10 +3391,11 @@ impl OverlayApp {
 
         self.chat_history.push(ChatEntry {
             role: ChatRole::User,
-            text: prompt.clone(),
+            text: final_display_text,
             timestamp: current_time_str(),
             quick_suggestions: Vec::new(),
             screen_size_kb: None,
+            attached_file: attached_opt,
         });
 
         if is_cancel_scheduled_command(&prompt) {
@@ -3198,6 +3412,7 @@ impl OverlayApp {
                 timestamp: current_time_str(),
                 quick_suggestions: Vec::new(),
                 screen_size_kb: None,
+                attached_file: None,
             });
             let _ = self.tts_sender.send(TtsCommand::Speak(reply));
             self.status = AgentStatus::Idle;
@@ -3215,6 +3430,7 @@ impl OverlayApp {
                 timestamp: current_time_str(),
                 quick_suggestions: Vec::new(),
                 screen_size_kb: None,
+                attached_file: None,
             });
             let _ = self.tts_sender.send(TtsCommand::Speak(reply));
             self.status = AgentStatus::Idle;
@@ -3229,6 +3445,7 @@ impl OverlayApp {
                 timestamp: current_time_str(),
                 quick_suggestions: Vec::new(),
                 screen_size_kb: None,
+                attached_file: None,
             });
             let _ = self.tts_sender.send(TtsCommand::Speak(reply));
         } else {
@@ -3265,6 +3482,7 @@ impl OverlayApp {
                             timestamp: current_time_str(),
                             quick_suggestions: Vec::new(),
                             screen_size_kb: None,
+                            attached_file: None,
                         });
                         let _ = self.tts_sender.send(TtsCommand::Speak(reminder_feedback));
                     }
@@ -3354,6 +3572,30 @@ impl OverlayApp {
                                         }
                                     };
 
+                                    let mut resolved_img_path = None;
+                                    let mut display_body_text = entry.text.as_str();
+                                    let mut temp_extracted_text = String::new();
+
+                                    if let Some(ref p) = entry.attached_file {
+                                        if is_image_path(p) {
+                                            resolved_img_path = Some(p.clone());
+                                        } else {
+                                            render_attached_file_chip(ui, p, theme);
+                                            ui.add_space(3.0);
+                                        }
+                                    } else if entry.role == ChatRole::User {
+                                        if let Some((img_p, clean_t)) = extract_image_path_from_text(&entry.text) {
+                                            resolved_img_path = Some(img_p);
+                                            temp_extracted_text = clean_t;
+                                            display_body_text = &temp_extracted_text;
+                                        }
+                                    }
+
+                                    if let Some(ref img_path) = resolved_img_path {
+                                        render_attached_image_preview(ui, img_path, theme);
+                                        ui.add_space(4.0);
+                                    }
+
                                     let has_interactive_md = (entry.text.contains('[') && entry.text.contains("]("))
                                         || entry.text.contains("[link")
                                         || entry.text.contains("[/link]")
@@ -3370,7 +3612,7 @@ impl OverlayApp {
                                             clicked_quick_suggestion = Some(prompt);
                                         }
                                     } else {
-                                        let mut rich = egui::RichText::new(&entry.text)
+                                        let mut rich = egui::RichText::new(display_body_text)
                                             .size(text_size)
                                             .line_height(Some(line_height))
                                             .color(text_color);
@@ -4089,6 +4331,7 @@ impl OverlayApp {
                 timestamp: current_time_str(),
                 quick_suggestions: Vec::new(),
                 screen_size_kb: None,
+                attached_file: None
             });
             let _ = self.tts_sender.send(TtsCommand::Speak(speech));
         }

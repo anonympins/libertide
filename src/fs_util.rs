@@ -211,6 +211,7 @@ pub fn find_key_remaps_file() -> PathBuf {
 /// Ouvre une boîte de dialogue native pour sélectionner un fichier ou une image
 #[cfg(windows)]
 pub fn pick_file_dialog() -> Option<PathBuf> {
+    #[allow(non_snake_case)]
     #[repr(C)]
     struct OPENFILENAMEW {
         lStructSize: u32,
@@ -523,7 +524,7 @@ impl Aes256 {
                 let b = state[idx + 1];
                 let c = state[idx + 2];
                 let d = state[idx + 3];
-                let gmul2 = |x: u8| ((x << 1) ^ (if (x & 0x80) != 0 { 0x1b } else { 0 }));
+                let gmul2 = |x: u8| (x << 1) ^ (if (x & 0x80) != 0 { 0x1b } else { 0 });
                 let gmul3 = |x: u8| gmul2(x) ^ x;
                 state[idx]     = gmul2(a) ^ gmul3(b) ^ c ^ d;
                 state[idx + 1] = a ^ gmul2(b) ^ gmul3(c) ^ d;

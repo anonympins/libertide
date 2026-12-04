@@ -422,6 +422,7 @@ pub const DICTATION_SYSTEM_INSTRUCTIONS: &str = r#"Tu es l'assistant de dictée 
  Format JSON obligatoire :
  {
    "narration": "Écrit : texte inséré",
+   "nextPass": false,
    "actions": [
      {"action": "dictate", "text": "texte à insérer", "target": null, "window": null, "press_enter": false}
    ],
@@ -670,7 +671,7 @@ pub async fn call_llm_prompt(
                 &hist_snapshot,
                 temperature,
                 max_tokens,
-                false
+                true
             ).await;
 
             match response {

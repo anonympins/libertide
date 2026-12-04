@@ -409,6 +409,7 @@ impl OverlayApp {
                 timestamp: current_time_str(),
                 quick_suggestions: vec![QuickSuggestionItem::Text(t!("commands.close_badges").to_string())],
                 screen_size_kb: None,
+                attached_file: None,
             });
             let _ = self.tts_sender.send(TtsCommand::Speak(sanitize_for_tts(&target_desc)));
 
@@ -448,6 +449,7 @@ impl OverlayApp {
                 timestamp: current_time_str(),
                 quick_suggestions: vec![QuickSuggestionItem::Text(t!("commands.close_badges").to_string())],
                 screen_size_kb: None,
+                attached_file: None,
             });
             let _ = self.tts_sender.send(TtsCommand::Speak(sanitize_for_tts(&msg)));
         }
@@ -886,6 +888,7 @@ impl OverlayApp {
                 timestamp: current_time_str(),
                 quick_suggestions: Vec::new(),
                 screen_size_kb: None,
+                attached_file: None
             });
             self.live_transcript.clear();
             self.stop_speaking();
@@ -1006,6 +1009,7 @@ impl OverlayApp {
             timestamp: current_time_str(),
             quick_suggestions: Vec::new(),
             screen_size_kb: None,
+            attached_file: None,
         });
         let _ = self.tts_sender.send(TtsCommand::Speak(sanitize_for_tts(&narration)));
     }

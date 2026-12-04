@@ -1588,6 +1588,7 @@ pub fn ensure_overlay_window() -> Option<*mut std::ffi::c_void> {
         fn GetSystemMetrics(nIndex: i32) -> i32;
     }
 
+    #[allow(non_snake_case)]
     #[repr(C)]
     struct WNDCLASSW_RAW {
         style: u32,
