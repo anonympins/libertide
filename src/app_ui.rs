@@ -1446,6 +1446,13 @@ impl OverlayApp {
         if let Ok(mut q) = SWITCH_KEY_QUEUE.lock() {
             hook_events.append(&mut *q);
         }
+        // Réception des événements prioritaires du bus autonome
+        let mut bus_events = crate::keyboard_hook::poll_hover_nav_events();
+        for ev in bus_events.drain(..) {
+            if !hook_events.contains(&ev) {
+                hook_events.push(ev);
+            }
+        }
 
         let mut hook_digits = Vec::new();
         if let Ok(mut nq) = NUMBER_KEY_QUEUE.lock() {
@@ -1615,70 +1622,10 @@ impl OverlayApp {
                         let focused_target_idx = self.numbered_targets.first().map(|t| t.index);
                         draw_screen_zones_and_targets(&zone_infos, &self.numbered_targets, self.zoom_factor, focused_target_idx);
                     } else {
-                        self.switch_step = SwitchAccessStep::Windows;
-                        self.numbered_targets.clear();
-                        clear_screen_numbered_badges();
-                        self.switch_zones.clear();
-                        self.switch_active_zone_index = None;
-                        self.switch_windows = collect_switch_candidate_windows();
-                        self.switch_focus_index = 0;
-                        self.hover_physical_mouse_moved = false;
-                        self.numbered_targets = self.switch_windows.iter().enumerate().map(|(i, w)| {
-                            NumberedElementTarget {
-                                index: i + 1,
-                                name: w.title.clone(),
-                                role: "fenêtre".to_string(),
-                                rect: w.rect,
-                                click_x: w.click_x,
-                                click_y: w.click_y,
-                                shortcut: String::new(),
-                                value: String::new(),
-                                window_id: Some(w.id),
-                                prediction_score: 0.0,
-                            }
-                        }).collect();
-                        let _ = self.tts_sender.send(TtsCommand::Stop);
-                        let base_msg = t!("speech.back_to_windows").to_string();
-                        let msg = if let Some(first_win) = self.switch_windows.first() {
-                            format!("{base_msg} : {}", first_win.title)
-                        } else {
-                            base_msg
-                        };
-                        let clean_speech = sanitize_for_tts(&msg);
-                        let _ = self.tts_sender.send(TtsCommand::Speak(clean_speech));
-                        play_earcon(Earcon::Success);
+                        self.start_switch_windows_navigation();
                     }
                 } else if self.switch_step == SwitchAccessStep::Zones {
-                    self.switch_step = SwitchAccessStep::Windows;
-                    self.numbered_targets.clear();
-                    clear_screen_numbered_badges();
-                    self.switch_zones.clear();
-                    self.switch_active_zone_index = None;
-                    self.switch_windows = collect_switch_candidate_windows();
-                    self.switch_focus_index = 0;
-                    self.hover_physical_mouse_moved = false;
-                    self.numbered_targets = self.switch_windows.iter().enumerate().map(|(i, w)| {
-                        NumberedElementTarget {
-                            index: i + 1,
-                            name: w.title.clone(),
-                            role: "fenêtre".to_string(),
-                            rect: w.rect,
-                            click_x: w.click_x,
-                            click_y: w.click_y,
-                            shortcut: String::new(),
-                            value: String::new(),
-                            window_id: Some(w.id),
-                            prediction_score: 0.0,
-                        }
-                    }).collect();
-                    let base_msg = t!("speech.back_to_windows").to_string();
-                    let msg = if let Some(first_win) = self.switch_windows.first() {
-                        format!("{base_msg} : {}", first_win.title)
-                    } else {
-                        base_msg
-                    };
-                    let _ = self.tts_sender.send(TtsCommand::Speak(msg));
-                    play_earcon(Earcon::Success);
+                    self.start_switch_windows_navigation();
                 } else {
                     self.toggle_switch_access_mode(Some(false));
                 }
@@ -1788,12 +1735,23 @@ impl OverlayApp {
                 let current_pid = std::process::id();
                 let mut fg_pid = 0u32;
                 unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(fg, Some(&mut fg_pid)) };
-                let is_overlay = fg_pid == current_pid;
+                let is_current_app = fg_pid == current_pid;
                 let is_tray = is_system_tray_or_desktop(fg);
                 let overlay_id = self.get_libertide_window_id();
+                let is_overlay = fg.0 as isize == overlay_id;
+                let is_floating_card_focused = if is_current_app && !is_overlay {
+                    self.find_floating_card_by_window_id(fg.0 as isize).is_some()
+                } else {
+                    false
+                };
 
                 let (target_hwnd, cur_hwnd_id) = if is_overlay {
                     (fg, Some(overlay_id))
+                } else if is_floating_card_focused {
+                    let pseudo = self.find_floating_card_by_window_id(fg.0 as isize)
+                        .map(|c| crate::app_switch::floating_card_pseudo_id(&c.id))
+                        .unwrap_or(fg.0 as isize);
+                    (fg, Some(pseudo))
                 } else if !fg.0.is_null() && !is_tray && !is_window_hung(fg) {
                     (fg, Some(fg.0 as isize))
                 } else if let Some(wid) = self.switch_active_window_id {
@@ -1824,6 +1782,13 @@ impl OverlayApp {
                     let user_navigating = self.last_switch_input.elapsed() < Duration::from_millis(600);
 
                     if win_changed {
+                        // Sanctuarisation absolue de l'étape de défilement des fenêtres (SwitchAccessStep::Windows) :
+                        // Aucune détection passive de focus ne peut détourner l'étape Windows vers Zones ni vider la liste des fenêtres.
+                        if self.switch_access_mode && self.switch_step == SwitchAccessStep::Windows {
+                            self.numbered_last_hwnd = cur_hwnd_id;
+                            return;
+                        }
+
                         self.numbered_last_hwnd = cur_hwnd_id;
                         self.switch_active_window_id = cur_hwnd_id;
                         self.numbered_last_win_rect = cur_rect;
@@ -1897,7 +1862,7 @@ impl OverlayApp {
                     } else if (!user_navigating || !self.switch_access_mode) && !self.is_scan_in_progress {
                         let scan_interval = if self.switch_access_mode { Duration::from_millis(5000) } else { Duration::from_millis(2500) };
                         let should_periodic_refresh = self.numbered_last_refresh.elapsed() >= scan_interval;
-                        if should_periodic_refresh {
+                        if should_periodic_refresh && (!self.switch_access_mode || self.switch_step != SwitchAccessStep::Windows) {
                             self.refresh_numbered_targets_for_window(target_hwnd.0 as isize);
                         }
                     }
@@ -1908,10 +1873,12 @@ impl OverlayApp {
                 let user_navigating = self.last_switch_input.elapsed() < Duration::from_millis(600);
                 let scan_interval = if self.switch_access_mode { Duration::from_millis(3500) } else { Duration::from_millis(2500) };
                 if (!user_navigating || !self.switch_access_mode) && !self.is_scan_in_progress && self.numbered_last_refresh.elapsed() >= scan_interval {
-                    if let Some(wid) = self.switch_active_window_id {
+                    if !self.switch_access_mode || self.switch_step != SwitchAccessStep::Windows {
+                        if let Some(wid) = self.switch_active_window_id {
                         self.refresh_numbered_targets_for_window(wid);
                     }
                 }
+            }
             }
         }
 
@@ -4299,6 +4266,35 @@ impl OverlayApp {
         let had_subtitles = self.floating_cards.iter().any(|c| matches!(c.content, FloatingContentType::Subtitles { .. }));
         let dwell_state = &mut self.dwell_state;
         let theme_colors = self.theme.colors();
+
+        // Relais garanti des entrées depuis les viewports flottants vers le bus autonome
+        if self.switch_access_mode {
+            for card in &self.floating_cards {
+                if card.open {
+                    let vp_id = egui::ViewportId::from_hash_of(&card.id);
+                    ctx.input_for(vp_id, |i| {
+                        for ev in &i.events {
+                            if let egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. } = ev {
+                                let is_shift = modifiers.shift;
+                                let switch_ev = match key {
+                                    egui::Key::Space | egui::Key::Enter if !is_shift => Some(SwitchKeyEvent::Select),
+                                    egui::Key::ArrowRight | egui::Key::ArrowDown => Some(SwitchKeyEvent::Next),
+                                    egui::Key::ArrowLeft | egui::Key::ArrowUp => Some(SwitchKeyEvent::Prev),
+                                    egui::Key::Tab => if is_shift { Some(SwitchKeyEvent::Prev) } else { Some(SwitchKeyEvent::Next) },
+                                    egui::Key::Escape => Some(SwitchKeyEvent::Escape),
+                                    egui::Key::Backspace => Some(SwitchKeyEvent::Back),
+                                    _ => None,
+                                };
+                                if let Some(sev) = switch_ev {
+                                    crate::keyboard_hook::broadcast_hover_nav_event(sev);
+                                }
+                            }
+                        }
+                    });
+                }
+            }
+        }
+
         self.floating_cards.retain_mut(|card| {
             if let Some(out) = card.show(ctx, dwell_state, &theme_colors) {
                 match out {

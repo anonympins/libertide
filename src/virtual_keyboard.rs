@@ -250,7 +250,7 @@ impl Default for AacBoardState {
     }
 }
 
-static AAC_BOARD_STATE: Mutex<Option<AacBoardState>> = Mutex::new(None);
+pub(crate) static AAC_BOARD_STATE: Mutex<Option<AacBoardState>> = Mutex::new(None);
 static AAC_EXPANSION_RX: Mutex<Option<StdReceiver<(String, bool)>>> = Mutex::new(None);
 
 pub fn set_aac_scanning_enabled(enabled: bool) {
@@ -436,11 +436,18 @@ pub fn render_aac_board_view(
         ui.ctx().request_repaint();
     }
 
+    // Ne capturer les raccourcis contacteurs au niveau du tableau que si le mode survol global n'est pas actif
+    let is_global_switch_active = crate::keyboard_hook::SWITCH_HOOK_ENABLED.load(Ordering::Relaxed);
+
     // Avancement manuel au 1er contacteur (Tab ou Espace en mode 2 contacteurs)
-    let step_hit = ui.input_mut(|i| {
-        i.consume_key(egui::Modifiers::NONE, egui::Key::Tab)
-            || (state.two_switch_mode && i.consume_key(egui::Modifiers::NONE, egui::Key::Space))
-    });
+    let step_hit = if !is_global_switch_active {
+        ui.input_mut(|i| {
+            i.consume_key(egui::Modifiers::NONE, egui::Key::Tab)
+                || (state.two_switch_mode && i.consume_key(egui::Modifiers::NONE, egui::Key::Space))
+        })
+    } else {
+        false
+    };
     if step_hit {
         state.last_scan_tick = now;
         if !state.scan_in_items {
@@ -454,9 +461,13 @@ pub fn render_aac_board_view(
     }
 
     // Validation au contacteur (Espace ou Entrée en 1 contacteur, Entrée en 2 contacteurs)
-    let switch_hit = ui.input(|i| {
-        i.key_pressed(egui::Key::Enter) || (!state.two_switch_mode && i.key_pressed(egui::Key::Space))
-    });
+    let switch_hit = if !is_global_switch_active {
+        ui.input(|i| {
+            i.key_pressed(egui::Key::Enter) || (!state.two_switch_mode && i.key_pressed(egui::Key::Space))
+        })
+    } else {
+        false
+    };
     if switch_hit {
         state.last_scan_tick = now;
         if !state.scan_in_items {
@@ -505,9 +516,11 @@ pub fn render_aac_board_view(
         }
     }
 
-    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-        state.scan_in_items = false;
-        play_earcon(Earcon::Navigation);
+    if !is_global_switch_active {
+        if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
+            state.scan_in_items = false;
+            play_earcon(Earcon::Navigation);
+        }
     }
 
     // 1. Bandeau supérieur : Phrase composée en pictogrammes
@@ -1193,7 +1206,7 @@ fn get_default_predictions(lang: &str) -> Vec<String> {
     list.iter().map(|s| s.to_string()).collect()
 }
 
-fn get_active_app_language() -> String {
+pub(crate) fn get_active_app_language() -> String {
     let current_locale = rust_i18n::locale();
     current_locale.split(['-', '_']).next().unwrap_or("fr").to_lowercase()
 }

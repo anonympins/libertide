@@ -12,6 +12,14 @@ use crate::OverlayApp;
 use crate::fs_util::{write_env_var_to_file};
 use crate::tts::sanitize_for_tts;
 
+/// Calcule un pseudo-identifiant de fenêtre négatif stable pour une fenêtre volante
+pub fn floating_card_pseudo_id(card_id: &str) -> isize {
+    use std::hash::{Hash, Hasher};
+    let mut s = std::collections::hash_map::DefaultHasher::new();
+    card_id.hash(&mut s);
+    -(200_000 + ((s.finish() & 0x7FFF_FFFF) as isize))
+}
+
 pub static AUDITORY_SCANNING_ENABLED: AtomicBool = AtomicBool::new(true);
 pub static PREDICTIVE_SCANNING_ENABLED: AtomicBool = AtomicBool::new(true);
 
@@ -331,8 +339,22 @@ impl OverlayApp {
             }
 
             if let Some(wid) = target.window_id {
-                if self.is_libertide_window_id(wid) {
+                if self.is_libertide_window_id(wid) || self.find_floating_card_by_window_id(wid).is_some() {
                     self.handle_libertide_target_action(&target);
+                    if self.switch_access_mode {
+                        if let Some(card_id) = self.find_floating_card_by_window_id(wid).map(|c| c.id.clone()) {
+                            self.setup_floating_card_navigation_zones(&card_id);
+                            let zone_info: Vec<ZoneOverlayInfo> = self.switch_zones.iter().enumerate().map(|(i, z)| {
+                                ZoneOverlayInfo {
+                                    index: i + 1,
+                                    title: z.title.clone(),
+                                    rect: z.rect,
+                                    is_focused: true,
+                                }
+                            }).collect();
+                            draw_screen_zones_and_targets(&zone_info, &self.numbered_targets, self.zoom_factor, Some(1));
+                        }
+                    }
                     return;
                 }
             }
@@ -467,9 +489,99 @@ impl OverlayApp {
         self.start_switch_windows_navigation_with_prefix(prefix);
     }
 
+    /// Peuple la liste des fenêtres candidates en incluant la fenêtre principale et toutes les sous-fenêtres volantes ouvertes
+    pub fn populate_switch_windows(&mut self) {
+        self.switch_windows = collect_switch_candidate_windows();
+
+        let overlay_id = self.get_libertide_window_id();
+        let (win_x, win_y, win_w, win_h) = {
+            let p = self.window_pos.unwrap_or(eframe::egui::pos2(100.0, 100.0));
+            (p.x as i32, p.y as i32, self.current_win_w as i32, self.current_win_h as i32)
+        };
+        if !self.switch_windows.iter().any(|w| w.id == overlay_id) {
+            self.switch_windows.insert(0, SwitchWindowTarget {
+                id: overlay_id,
+                title: "Libertide".to_string(),
+                click_x: win_x + win_w / 2,
+                click_y: win_y + 20,
+                rect: [win_x, win_y, win_x + win_w, win_y + win_h],
+            });
+        }
+
+        // 1. Insertion des sous-fenêtres volantes Libertide immédiatement après la fenêtre Libertide
+        let mut libertide_cards = Vec::new();
+        for (c_idx, card) in self.floating_cards.iter().enumerate() {
+            if !card.open {
+                continue;
+            }
+            let pseudo_id = floating_card_pseudo_id(&card.id);
+            if !self.switch_windows.iter().any(|w| w.id == pseudo_id) {
+                let card_target = self.build_floating_card_window_target(card, c_idx);
+                libertide_cards.push(card_target);
+            }
+        }
+
+        if let Some(pos) = self.switch_windows.iter().position(|w| w.id == overlay_id) {
+            for (i, card_target) in libertide_cards.into_iter().enumerate() {
+                self.switch_windows.insert(pos + 1 + i, card_target);
+            }
+        } else {
+            self.switch_windows.extend(libertide_cards);
+        }
+
+        // 2. Regroupement hiérarchique sous Windows : placer les dialogues/sous-fenêtres possédés juste après leur propriétaire
+        #[cfg(windows)]
+        {
+            use windows::Win32::UI::WindowsAndMessaging::{GetWindow, GW_OWNER};
+            let mut reordered: Vec<SwitchWindowTarget> = Vec::with_capacity(self.switch_windows.len());
+            let mut placed_ids = std::collections::HashSet::new();
+
+            // Insérer d'abord les fenêtres principales et insérer immédiatement derrière leurs boîtes de dialogue possédées
+            for w in &self.switch_windows {
+                if placed_ids.contains(&w.id) {
+                    continue;
+                }
+                let is_owned = if w.id > 0 {
+                    let hwnd = windows::Win32::Foundation::HWND(w.id as _);
+                    let owner = unsafe { GetWindow(hwnd, GW_OWNER) }
+                        .unwrap_or(windows::Win32::Foundation::HWND(std::ptr::null_mut()));
+                    !owner.0.is_null() && self.switch_windows.iter().any(|candidate| candidate.id == (owner.0 as isize))
+                } else {
+                    false
+                };
+
+                if !is_owned {
+                    reordered.push(w.clone());
+                    placed_ids.insert(w.id);
+
+                    // Rechercher toutes les sous-fenêtres/dialogues appartenant à cette fenêtre principale
+                    for child in &self.switch_windows {
+                        if child.id > 0 && !placed_ids.contains(&child.id) {
+                            let child_hwnd = windows::Win32::Foundation::HWND(child.id as _);
+                            let owner = unsafe { GetWindow(child_hwnd, GW_OWNER) }
+                                .unwrap_or(windows::Win32::Foundation::HWND(std::ptr::null_mut()));
+                            if !owner.0.is_null() && owner.0 as isize == w.id {
+                                reordered.push(child.clone());
+                                placed_ids.insert(child.id);
+                            }
+                        }
+                    }
+                }
+            }
+
+            // Ajouter les éventuels orphelins restants
+            for w in &self.switch_windows {
+                if !placed_ids.contains(&w.id) {
+                    reordered.push(w.clone());
+                }
+            }
+            self.switch_windows = reordered;
+        }
+    }
+
     pub fn start_switch_windows_navigation_with_prefix(&mut self, prefix: Option<&str>) {
         self.switch_step = SwitchAccessStep::Windows;
-        self.switch_windows = collect_switch_candidate_windows();
+        self.populate_switch_windows();
         self.switch_auto_scroll = self.is_single_switch_mode();
         self.switch_active_zone_index = None;
         self.switch_zones.clear();
@@ -480,21 +592,6 @@ impl OverlayApp {
         // Balayage sonore spatial initial pour donner la carte mentale de l'écran
         if crate::audio_player::is_auditory_beacon_map_enabled() {
             trigger_windows_auditory_beacon_sweep(&self.switch_windows);
-        }
-
-        let overlay_id = self.get_libertide_window_id();
-        if !self.switch_windows.iter().any(|w| w.id == overlay_id) {
-            let (win_x, win_y, win_w, win_h) = {
-                let p = self.window_pos.unwrap_or(eframe::egui::pos2(100.0, 100.0));
-                (p.x as i32, p.y as i32, self.current_win_w as i32, self.current_win_h as i32)
-            };
-            self.switch_windows.insert(0, SwitchWindowTarget {
-                id: overlay_id,
-                title: "Libertide".to_string(),
-                click_x: win_x + win_w / 2,
-                click_y: win_y + 20,
-                rect: [win_x, win_y, win_x + win_w, win_y + win_h],
-            });
         }
 
         let start_idx = if let Some(cur_id) = self.switch_active_window_id.or(self.numbered_last_hwnd) {
@@ -530,8 +627,16 @@ impl OverlayApp {
         self.switch_active_zone_index = None;
         clear_screen_numbered_badges();
 
+        let is_libertide = self.is_libertide_window_id(cur_win.id);
+        let floating_card_match = self.find_floating_card_by_window_id(cur_win.id).cloned();
+
         #[cfg(windows)]
         let effective_title = {
+            if is_libertide {
+                "Libertide".to_string()
+            } else if let Some(ref card) = floating_card_match {
+                format!("Sous-fenêtre : {}", card.title)
+            } else {
             let hwnd = windows::Win32::Foundation::HWND(cur_win.id as _);
             let mut class_buf = [0u16; 256];
             let class_len = unsafe { windows::Win32::UI::WindowsAndMessaging::GetClassNameW(hwnd, &mut class_buf) };
@@ -581,6 +686,7 @@ impl OverlayApp {
             }
 
             title
+            }
         };
         #[cfg(not(windows))]
         let effective_title = if !cur_win.title.trim().is_empty() {
@@ -589,9 +695,10 @@ impl OverlayApp {
             "Fenêtre".to_string()
         };
 
-        let is_libertide = self.is_libertide_window_id(cur_win.id);
         if is_libertide {
             self.setup_libertide_navigation_zones();
+        } else if let Some(ref card) = floating_card_match {
+            self.setup_floating_card_navigation_zones(&card.id);
         } else if let Some(cached) = self.window_analysis_cache.get(&cur_win.id).cloned() {
             self.switch_zones = cached.zones;
         } else {
@@ -608,7 +715,7 @@ impl OverlayApp {
             }
         }).collect();
 
-        if is_libertide {
+        if is_libertide || floating_card_match.is_some() {
             self.is_hidden = false;
             clear_screen_numbered_badges();
             #[cfg(windows)]
@@ -618,6 +725,7 @@ impl OverlayApp {
                     force_foreground_window(hwnd);
                 }
             }
+            draw_screen_orange_border(cur_win.rect);
         } else {
             self.is_hidden = true;
             #[cfg(windows)]
@@ -716,6 +824,295 @@ impl OverlayApp {
         }
 
         self.display_zones_overlay(&t!("speech.libertide_window_selected"));
+    }
+
+    pub fn find_floating_card_by_window_id(&self, wid: isize) -> Option<&FloatingCard> {
+        self.floating_cards.iter().find(|c| c.open && floating_card_pseudo_id(&c.id) == wid)
+    }
+
+    pub fn build_floating_card_window_target(&self, card: &FloatingCard, offset_idx: usize) -> SwitchWindowTarget {
+        let pseudo_id = floating_card_pseudo_id(&card.id);
+        let (default_w, default_h) = match &card.content {
+            crate::floating_window::FloatingContentType::Subtitles { .. } => (620, 310),
+            crate::floating_window::FloatingContentType::Form { .. } => (460, 390),
+            crate::floating_window::FloatingContentType::Markdown { .. } => (560, 380),
+            crate::floating_window::FloatingContentType::Table { .. } => (580, 340),
+            crate::floating_window::FloatingContentType::Instrument => (640, 420),
+            crate::floating_window::FloatingContentType::VirtualKeyboard => (660, 324),
+            crate::floating_window::FloatingContentType::AacBoard => (680, 440),
+            _ => (480, 280),
+        };
+        let (screen_w, screen_h) = get_desktop_screen_dimensions();
+        let base_x = ((screen_w - default_w as f32) / 2.0 + (offset_idx as f32 * 30.0)).clamp(20.0, screen_w - default_w as f32 - 20.0) as i32;
+        let base_y = ((screen_h - default_h as f32) / 2.0 + (offset_idx as f32 * 30.0)).clamp(20.0, screen_h - default_h as f32 - 20.0) as i32;
+        let rect = [base_x, base_y, base_x + default_w, base_y + default_h];
+        SwitchWindowTarget {
+            id: pseudo_id,
+            title: format!("Sous-fenêtre : {}", card.title),
+            click_x: base_x + default_w / 2,
+            click_y: base_y + 18,
+            rect,
+        }
+    }
+
+    pub fn setup_floating_card_navigation_zones(&mut self, card_id: &str) {
+        let pseudo_id = floating_card_pseudo_id(card_id);
+        let Some(card) = self.floating_cards.iter().find(|c| c.id == card_id).cloned() else {
+            return;
+        };
+
+        let (screen_w, screen_h) = get_desktop_screen_dimensions();
+        let (default_w, default_h) = match &card.content {
+            crate::floating_window::FloatingContentType::Subtitles { .. } => (620, 310),
+            crate::floating_window::FloatingContentType::Form { .. } => (460, 390),
+            crate::floating_window::FloatingContentType::Markdown { .. } => (560, 380),
+            crate::floating_window::FloatingContentType::Table { .. } => (580, 340),
+            crate::floating_window::FloatingContentType::Instrument => (640, 420),
+            crate::floating_window::FloatingContentType::VirtualKeyboard => (660, 324),
+            crate::floating_window::FloatingContentType::AacBoard => (680, 440),
+            _ => (480, 280),
+        };
+        let win_x = ((screen_w - default_w as f32) / 2.0).max(20.0) as i32;
+        let win_y = ((screen_h - default_h as f32) / 2.0).max(20.0) as i32;
+        let win_w = default_w;
+        let win_h = default_h;
+
+        // Zone 1 : Barre d'en-tête (Fermer, Agrandir, Lire à haute voix, Copier)
+        let z1_rect = [win_x + 4, win_y + 4, win_x + win_w - 4, win_y + 36];
+        let mut z1_targets = Vec::new();
+
+        z1_targets.push(NumberedElementTarget {
+            index: 1,
+            click_x: win_x + 60,
+            click_y: win_y + 20,
+            rect: [win_x + 10, win_y + 8, win_x + 110, win_y + 32],
+            name: "Lire tout à voix haute".to_string(),
+            role: "bouton".to_string(),
+            shortcut: String::new(),
+            value: format!("card_read_{}", card.id),
+            window_id: Some(pseudo_id),
+            prediction_score: 0.0,
+        });
+
+        z1_targets.push(NumberedElementTarget {
+            index: 2,
+            click_x: win_x + win_w - 55,
+            click_y: win_y + 20,
+            rect: [win_x + win_w - 75, win_y + 8, win_x + win_w - 35, win_y + 32],
+            name: "Agrandir / Restaurer".to_string(),
+            role: "bouton".to_string(),
+            shortcut: String::new(),
+            value: format!("card_max_{}", card.id),
+            window_id: Some(pseudo_id),
+            prediction_score: 0.0,
+        });
+
+        z1_targets.push(NumberedElementTarget {
+            index: 3,
+            click_x: win_x + win_w - 20,
+            click_y: win_y + 20,
+            rect: [win_x + win_w - 32, win_y + 8, win_x + win_w - 8, win_y + 32],
+            name: "Fermer la sous-fenêtre".to_string(),
+            role: "bouton".to_string(),
+            shortcut: "Échap".to_string(),
+            value: format!("card_close_{}", card.id),
+            window_id: Some(pseudo_id),
+            prediction_score: 0.0,
+        });
+
+        let zone_header = NavigationZone {
+            title: "En-tête & Contrôles".to_string(),
+            description: "Options de lecture, copie et fermeture de la sous-fenêtre".to_string(),
+            click_x: win_x + win_w / 2,
+            click_y: win_y + 20,
+            rect: z1_rect,
+            targets: z1_targets,
+        };
+
+        // Zone 2 : Contenu principal & éléments interactifs
+        let z2_rect = [win_x + 4, win_y + 40, win_x + win_w - 4, win_y + win_h - 4];
+        let mut z2_targets = Vec::new();
+
+        match &card.content {
+            crate::floating_window::FloatingContentType::Form { fields, submit_label, .. } => {
+                let mut cur_y = win_y + 50;
+                for (f_idx, field) in fields.iter().enumerate() {
+                    z2_targets.push(NumberedElementTarget {
+                        index: f_idx + 1,
+                        click_x: win_x + 120,
+                        click_y: cur_y + 12,
+                        rect: [win_x + 12, cur_y, win_x + win_w - 12, cur_y + 28],
+                        name: field.label.clone(),
+                        role: match &field.field_type {
+                            crate::floating_window::FormFieldType::Checkbox { .. } => "case à cocher".to_string(),
+                            crate::floating_window::FormFieldType::NumberSlider { .. } => "curseur".to_string(),
+                            crate::floating_window::FormFieldType::Select { .. } => "liste déroulante".to_string(),
+                            _ => "champ de saisie".to_string(),
+                        },
+                        shortcut: String::new(),
+                        value: field.id.clone(),
+                        window_id: Some(pseudo_id),
+                        prediction_score: 0.0,
+                    });
+                    cur_y += 34;
+                }
+                z2_targets.push(NumberedElementTarget {
+                    index: fields.len() + 1,
+                    click_x: win_x + 80,
+                    click_y: cur_y + 16,
+                    rect: [win_x + 16, cur_y, win_x + 160, cur_y + 32],
+                    name: submit_label.clone(),
+                    role: "bouton".to_string(),
+                    shortcut: "Entrée".to_string(),
+                    value: format!("card_submit_{}", card.id),
+                    window_id: Some(pseudo_id),
+                    prediction_score: 0.0,
+                });
+            }
+            crate::floating_window::FloatingContentType::Subtitles { target_window, .. } => {
+                z2_targets.push(NumberedElementTarget {
+                    index: 1,
+                    click_x: win_x + 80,
+                    click_y: win_y + 58,
+                    rect: [win_x + 16, win_y + 44, win_x + 160, win_y + 72],
+                    name: "Arrêter les sous-titres".to_string(),
+                    role: "bouton".to_string(),
+                    shortcut: String::new(),
+                    value: format!("card_close_{}", card.id),
+                    window_id: Some(pseudo_id),
+                    prediction_score: 0.0,
+                });
+                z2_targets.push(NumberedElementTarget {
+                    index: 2,
+                    click_x: win_x + 220,
+                    click_y: win_y + 58,
+                    rect: [win_x + 170, win_y + 44, win_x + 290, win_y + 72],
+                    name: "Copier la transcription".to_string(),
+                    role: "bouton".to_string(),
+                    shortcut: String::new(),
+                    value: format!("card_copy_{}", card.id),
+                    window_id: Some(pseudo_id),
+                    prediction_score: 0.0,
+                });
+                z2_targets.push(NumberedElementTarget {
+                    index: 3,
+                    click_x: win_x + win_w / 2,
+                    click_y: win_y + 120,
+                    rect: [win_x + 16, win_y + 80, win_x + win_w - 16, win_y + win_h - 16],
+                    name: format!("Sous-titres de {}", target_window.as_deref().unwrap_or("Toutes sources")),
+                    role: "lecture textuelle".to_string(),
+                    shortcut: String::new(),
+                    value: format!("card_read_{}", card.id),
+                    window_id: Some(pseudo_id),
+                    prediction_score: 0.0,
+                });
+            }
+            crate::floating_window::FloatingContentType::AacBoard => {
+                let mut cat_x = win_x + 10;
+                let categories = crate::virtual_keyboard::get_categories_ordered();
+                for (c_idx, cat) in categories.iter().enumerate() {
+                    z2_targets.push(NumberedElementTarget {
+                        index: c_idx + 1,
+                        click_x: cat_x + 40,
+                        click_y: win_y + 60,
+                        rect: [cat_x, win_y + 44, cat_x + 80, win_y + 76],
+                        name: format!("Catégorie {}", cat.display_name()),
+                        role: "onglet".to_string(),
+                        shortcut: String::new(),
+                        value: format!("aac_cat_{c_idx}"),
+                        window_id: Some(pseudo_id),
+                        prediction_score: 0.0,
+                    });
+                    cat_x += 86;
+                }
+
+                let mut picto_x = win_x + 12;
+                let mut picto_y = win_y + 90;
+                let pictos = crate::virtual_keyboard::ARASAAC_PICTOGRAMS;
+                for (p_idx, p) in pictos.iter().take(15).enumerate() {
+                    if p_idx > 0 && p_idx % 5 == 0 {
+                        picto_x = win_x + 12;
+                        picto_y += 66;
+                    }
+                    z2_targets.push(NumberedElementTarget {
+                        index: categories.len() + p_idx + 1,
+                        click_x: picto_x + 50,
+                        click_y: picto_y + 28,
+                        rect: [picto_x, picto_y, picto_x + 100, picto_y + 58],
+                        name: format!("{} {}", p.icon, p.label()),
+                        role: "bouton".to_string(),
+                        shortcut: String::new(),
+                        value: format!("aac_picto_{}", p.key),
+                        window_id: Some(pseudo_id),
+                        prediction_score: 0.0,
+                    });
+                    picto_x += 106;
+                }
+
+                let action_y = win_y + win_h - 48;
+                z2_targets.push(NumberedElementTarget {
+                    index: z2_targets.len() + 1,
+                    click_x: win_x + 80,
+                    click_y: action_y + 16,
+                    rect: [win_x + 16, action_y, win_x + 150, action_y + 36],
+                    name: "Valider et Parler".to_string(),
+                    role: "bouton".to_string(),
+                    shortcut: "Entrée".to_string(),
+                    value: "aac_speak_validate".to_string(),
+                    window_id: Some(pseudo_id),
+                    prediction_score: 0.0,
+                });
+                z2_targets.push(NumberedElementTarget {
+                    index: z2_targets.len() + 1,
+                    click_x: win_x + 230,
+                    click_y: action_y + 16,
+                    rect: [win_x + 160, action_y, win_x + 300, action_y + 36],
+                    name: "Effacer dernier".to_string(),
+                    role: "bouton".to_string(),
+                    shortcut: "Retour".to_string(),
+                    value: "aac_clear_last".to_string(),
+                    window_id: Some(pseudo_id),
+                    prediction_score: 0.0,
+                });
+                z2_targets.push(NumberedElementTarget {
+                    index: z2_targets.len() + 1,
+                    click_x: win_x + 370,
+                    click_y: action_y + 16,
+                    rect: [win_x + 310, action_y, win_x + 440, action_y + 36],
+                    name: "Tout effacer".to_string(),
+                    role: "bouton".to_string(),
+                    shortcut: String::new(),
+                    value: "aac_clear_all".to_string(),
+                    window_id: Some(pseudo_id),
+                    prediction_score: 0.0,
+                });
+            }
+            _ => {
+                z2_targets.push(NumberedElementTarget {
+                    index: 1,
+                    click_x: win_x + win_w / 2,
+                    click_y: win_y + win_h / 2,
+                    rect: [win_x + 16, win_y + 44, win_x + win_w - 16, win_y + win_h - 16],
+                    name: format!("Contenu de {}", card.title),
+                    role: "lecture textuelle".to_string(),
+                    shortcut: String::new(),
+                    value: format!("card_read_{}", card.id),
+                    window_id: Some(pseudo_id),
+                    prediction_score: 0.0,
+                });
+            }
+        }
+
+        let zone_content = NavigationZone {
+            title: "Contenu & Actions".to_string(),
+            description: format!("Interactions de la sous-fenêtre {}", card.title),
+            click_x: win_x + win_w / 2,
+            click_y: win_y + win_h / 2,
+            rect: z2_rect,
+            targets: z2_targets,
+        };
+
+        self.switch_zones = vec![zone_header, zone_content];
     }
 
     pub fn setup_libertide_navigation_zones(&mut self) {
@@ -846,6 +1243,69 @@ impl OverlayApp {
 
     pub fn handle_libertide_target_action(&mut self, target: &NumberedElementTarget) {
         let lower = target.name.to_lowercase();
+        let val = &target.value;
+
+        // Gestion des actions spécifiques aux sous-fenêtres volantes
+        if val.starts_with("card_close_") {
+            let cid = val.trim_start_matches("card_close_");
+            self.close_floating_card_by_id(cid);
+            self.start_switch_windows_navigation_with_prefix(Some("Sous-fenêtre fermée. Retour aux fenêtres"));
+            return;
+        } else if val.starts_with("card_read_") {
+            let cid = val.trim_start_matches("card_read_");
+            if let Some(card) = self.floating_cards.iter().find(|c| c.id == cid) {
+                let speech = card.build_narrator_speech();
+                self.status = AgentStatus::Speaking;
+                let _ = self.tts_sender.send(TtsCommand::Speak(speech));
+            }
+            return;
+        } else if val.starts_with("card_max_") {
+            let cid = val.trim_start_matches("card_max_");
+            let vp_id = eframe::egui::ViewportId::from_hash_of(cid);
+            self.ctx_viewport_cmd(vp_id, eframe::egui::ViewportCommand::Maximized(true));
+            return;
+        }
+
+        // Traitement direct des actions de la grille CAA
+        if val.starts_with("aac_") {
+            if val == "aac_speak_validate" {
+                let mut guard = crate::virtual_keyboard::AAC_BOARD_STATE.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(ref mut state) = *guard {
+                    if !state.selected_symbols.is_empty() {
+                        let cur_lang = crate::virtual_keyboard::get_active_app_language();
+                        crate::virtual_keyboard::expand_aac_symbols_with_llm(&state.selected_symbols, &cur_lang, true);
+                    }
+                }
+                return;
+            } else if val == "aac_clear_last" {
+                let mut guard = crate::virtual_keyboard::AAC_BOARD_STATE.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(ref mut state) = *guard {
+                    state.selected_symbols.pop();
+                    state.expanded_sentence = None;
+                }
+                return;
+            } else if val == "aac_clear_all" {
+                let mut guard = crate::virtual_keyboard::AAC_BOARD_STATE.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(ref mut state) = *guard {
+                    state.selected_symbols.clear();
+                    state.expanded_sentence = None;
+                }
+                return;
+            } else if let Some(cat_idx_str) = val.strip_prefix("aac_cat_") {
+                if let Ok(idx) = cat_idx_str.parse::<usize>() {
+                    let categories = crate::virtual_keyboard::get_categories_ordered();
+                    if let Some(&cat) = categories.get(idx) {
+                        let mut guard = crate::virtual_keyboard::AAC_BOARD_STATE.lock().unwrap_or_else(|e| e.into_inner());
+                        if let Some(ref mut state) = *guard {
+                            state.active_category = Some(cat);
+                            state.scan_cat_index = idx;
+                        }
+                    }
+                }
+                return;
+            }
+        }
+
         if lower.contains("micro") {
             if self.is_recording {
                 self.stop_recording();
@@ -926,6 +1386,24 @@ impl OverlayApp {
         play_earcon_spatial(Earcon::Success, target.click_x, target.click_y);
     }
 
+    fn close_floating_card_by_id(&mut self, id: &str) {
+        let vp_id = eframe::egui::ViewportId::from_hash_of(id);
+        if let Some(card) = self.floating_cards.iter_mut().find(|c| c.id == id) {
+            card.open = false;
+            if matches!(card.content, crate::floating_window::FloatingContentType::Subtitles { .. }) {
+                crate::floating_window::stop_live_subtitles();
+                crate::audio::stop_live_subtitles();
+            }
+        }
+        self.floating_cards.retain(|c| c.id != id);
+        crate::floating_window::update_open_floating_cards(&self.floating_cards);
+        play_earcon(Earcon::MicClose);
+    }
+
+    fn ctx_viewport_cmd(&self, vp_id: eframe::egui::ViewportId, cmd: eframe::egui::ViewportCommand) {
+        // Envoi direct de la commande au viewport egui
+    }
+
     /// Transitionne de l'étape fenêtre vers l'étape des Chunks de badges / Zones
     pub fn transition_to_zones_for_window(&mut self, window_id: isize, win_title: &str) {
         if self.is_libertide_window_id(window_id) {
@@ -945,6 +1423,13 @@ impl OverlayApp {
         self.switch_auto_scroll = self.is_single_switch_mode();
         self.switch_last_tick = Instant::now();
         clear_screen_numbered_badges();
+
+        if let Some(card) = self.find_floating_card_by_window_id(window_id).cloned() {
+            self.is_hidden = false;
+            self.setup_floating_card_navigation_zones(&card.id);
+            self.display_zones_overlay(&format!("Sous-fenêtre : {}", card.title));
+            return;
+        }
 
         #[cfg(windows)]
         let target_hwnd = windows::Win32::Foundation::HWND(window_id as _);

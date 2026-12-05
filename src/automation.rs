@@ -7,7 +7,7 @@ pub use crate::scheduler::*;
 pub use crate::autostart::*;
 pub use crate::clipboard::*;
 #[cfg(windows)]
-use crate::get_window_title;
+use crate::overlay::get_window_title;
 
 pub use crate::action_history::*;
 use crate::fs_util::{

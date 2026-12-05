@@ -2714,6 +2714,19 @@ pub fn launch_browser_new_window(url: &str) -> Option<HWND> {
     None
 }
 
+/// Indique si une fenêtre est une sous-fenêtre, un dialogue possédé (owned window) ou une fenêtre fille
+#[cfg(windows)]
+pub fn is_owned_or_popup_dialog(hwnd: HWND) -> bool {
+    if hwnd.0.is_null() {
+        return false;
+    }
+    unsafe {
+        use windows::Win32::UI::WindowsAndMessaging::{GetWindow, GW_OWNER};
+        let owner = GetWindow(hwnd, GW_OWNER).unwrap_or(HWND(std::ptr::null_mut()));
+        !owner.0.is_null()
+    }
+}
+
 /// Met la fenêtre cible au premier plan et la maximise, tout en minimisant les autres fenêtres pour un confort visuel optimal
 #[cfg(windows)]
 pub fn focus_and_isolate_window(target: HWND) {
@@ -2726,9 +2739,19 @@ pub fn focus_and_isolate_window(target: HWND) {
     };
     let current_pid = std::process::id();
 
+    let target_is_dialog = is_owned_or_popup_dialog(target);
+    let target_owner = if target_is_dialog {
+        unsafe {
+            windows::Win32::UI::WindowsAndMessaging::GetWindow(target, windows::Win32::UI::WindowsAndMessaging::GW_OWNER)
+                .unwrap_or(HWND(std::ptr::null_mut()))
+        }
+    } else {
+        HWND(std::ptr::null_mut())
+    };
+
     let user_wins = list_user_windows();
     for (h, title) in user_wins {
-        if h == target || h.0.is_null() || h == overlay_hwnd {
+        if h == target || h.0.is_null() || h == overlay_hwnd || (!target_owner.0.is_null() && h == target_owner) {
             continue;
         }
         let (pid, _) = get_window_process_info(h);
@@ -2748,10 +2771,16 @@ pub fn focus_and_isolate_window(target: HWND) {
     }
 
     unsafe {
-        if IsIconic(target).as_bool() {
-            let _ = ShowWindow(target, SW_RESTORE);
+        if target_is_dialog {
+            if IsIconic(target).as_bool() {
+                let _ = ShowWindow(target, SW_RESTORE);
+            }
+        } else {
+            if IsIconic(target).as_bool() {
+                let _ = ShowWindow(target, SW_RESTORE);
+            }
+            let _ = ShowWindow(target, SW_MAXIMIZE);
         }
-        let _ = ShowWindow(target, SW_MAXIMIZE);
     }
     crate::automation::force_foreground_window(target);
 }
