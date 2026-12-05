@@ -13,7 +13,6 @@ use llama_cpp_2::llama_backend::LlamaBackend;
 use llama_cpp_2::llama_batch::LlamaBatch;
 use llama_cpp_2::model::params::LlamaModelParams;
 use llama_cpp_2::model::LlamaModel;
-use windows::Win32::Media::timeBeginPeriod;
 use crate::types::{estimate_token_count, AgentEvent, ChatMessage, TtsCommand};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NarrationParseState {

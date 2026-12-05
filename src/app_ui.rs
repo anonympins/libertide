@@ -57,7 +57,7 @@ pub fn render_attached_image_preview(ui: &mut egui::Ui, path: &std::path::Path, 
             #[cfg(windows)]
             let loaded = crate::ocr::load_image_file_rgba(path);
             #[cfg(not(windows))]
-            let loaded = None;
+            let loaded: Option<(Vec<u8>, u32, u32)> = None;
 
             if let Some((mut pixels, w, h)) = loaded {
                 if w > 0 && h > 0 && pixels.len() >= (w * h * 4) as usize {
