@@ -133,6 +133,51 @@
             margin-bottom: 1.5rem;
         }
 
+        .download-platforms {
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            gap: 0.75rem;
+            flex-wrap: wrap;
+            margin-top: -0.5rem;
+            margin-bottom: 2rem;
+            font-size: 0.9rem;
+        }
+        .download-platforms-label {
+            color: var(--text-muted);
+            font-size: 0.85rem;
+            margin-right: 0.25rem;
+        }
+        .platform-link {
+            display: inline-flex;
+            align-items: center;
+            gap: 0.35rem;
+            color: var(--text);
+            text-decoration: none;
+            font-size: 0.85rem;
+            font-weight: 600;
+            padding: 0.35rem 0.75rem;
+            border-radius: 6px;
+            background: rgba(18, 24, 34, 0.9);
+            border: 1px solid var(--border);
+            transition: all 0.2s ease;
+        }
+        .platform-link:hover {
+            border-color: var(--accent);
+            color: var(--accent);
+            background: rgba(0, 229, 255, 0.12);
+            transform: translateY(-2px);
+        }
+        .platform-version-tag {
+            font-size: 0.8rem;
+            font-weight: 700;
+            color: var(--accent);
+            background: rgba(0, 229, 255, 0.1);
+            padding: 0.25rem 0.6rem;
+            border-radius: 999px;
+            border: 1px solid var(--border);
+        }
+
         .downloads-badge-wrapper {
             display: flex;
             justify-content: center;
@@ -568,12 +613,20 @@
         </p>
 
         <div class="cta-group">
-            <a href="https://github.com/anonympins/libertide/releases/latest" class="btn btn-primary" data-i18n="downloadBtn">
-                ⬇ Télécharger pour Windows / macOS / Linux
+            <a id="main-download-btn" href="https://github.com/anonympins/libertide/releases/download/libertide-0.9.4/libertide-windows-x64.zip" class="btn btn-primary">
+                ⬇ Télécharger pour Windows (x64)
             </a>
             <a href="https://github.com/anonympins/libertide" class="btn btn-secondary" data-i18n="githubBtn">
                 ⭐ Voir sur GitHub
             </a>
+        </div>
+
+        <div class="download-platforms" id="download-platforms">
+            <span class="download-platforms-label" id="other-platforms-label">Autres versions :</span>
+            <a id="dl-link-win" href="https://github.com/anonympins/libertide/releases/download/libertide-0.9.4/libertide-windows-x64.zip" class="platform-link">🪟 Windows (.zip)</a>
+            <a id="dl-link-mac" href="https://github.com/anonympins/libertide/releases/download/libertide-0.9.4/libertide-macos-arm64.tar.gz" class="platform-link">🍎 macOS (.tar.gz)</a>
+            <a id="dl-link-linux" href="https://github.com/anonympins/libertide/releases/download/libertide-0.9.4/libertide-linux-x64.tar.gz" class="platform-link">🐧 Linux (.tar.gz)</a>
+            <span class="platform-version-tag" id="platform-version-display">v0.9.4</span>
         </div>
 
         <div class="downloads-badge-wrapper">
@@ -1626,6 +1679,137 @@
         }
     };
 
+    let currentVersion = '0.9.4';
+
+    function getDownloadUrls(version) {
+        const base = `https://github.com/anonympins/libertide/releases/download/libertide-${version}`;
+        return {
+            windows: `${base}/libertide-windows-x64.zip`,
+            macos: `${base}/libertide-macos-arm64.tar.gz`,
+            linux: `${base}/libertide-linux-x64.tar.gz`
+        };
+    }
+
+    function detectOS() {
+        const ua = (navigator.userAgent || '').toLowerCase();
+        const platform = (navigator.platform || '').toLowerCase();
+        if (ua.includes('win') || platform.includes('win')) return 'windows';
+        if (ua.includes('mac') || platform.includes('mac')) return 'macos';
+        if (ua.includes('linux') || platform.includes('linux')) return 'linux';
+        return 'windows';
+    }
+
+    const downloadLabels = {
+        fr: {
+            windows: "Windows (x64)",
+            macos: "macOS (Apple Silicon)",
+            linux: "Linux (x64)",
+            prefix: "⬇ Télécharger pour",
+            other: "Autres versions :"
+        },
+        en: {
+            windows: "Windows (x64)",
+            macos: "macOS (Apple Silicon)",
+            linux: "Linux (x64)",
+            prefix: "⬇ Download for",
+            other: "Other versions:"
+        },
+        de: {
+            windows: "Windows (x64)",
+            macos: "macOS (Apple Silicon)",
+            linux: "Linux (x64)",
+            prefix: "⬇ Herunterladen für",
+            other: "Andere Versionen:"
+        },
+        es: {
+            windows: "Windows (x64)",
+            macos: "macOS (Apple Silicon)",
+            linux: "Linux (x64)",
+            prefix: "⬇ Descargar para",
+            other: "Otras versiones:"
+        },
+        it: {
+            windows: "Windows (x64)",
+            macos: "macOS (Apple Silicon)",
+            linux: "Linux (x64)",
+            prefix: "⬇ Scarica per",
+            other: "Altre versioni:"
+        },
+        ja: {
+            windows: "Windows (x64)",
+            macos: "macOS (Apple Silicon)",
+            linux: "Linux (x64)",
+            prefix: "⬇ ダウンロード:",
+            other: "他OS版:"
+        },
+        pt: {
+            windows: "Windows (x64)",
+            macos: "macOS (Apple Silicon)",
+            linux: "Linux (x64)",
+            prefix: "⬇ Baixar para",
+            other: "Outras versões:"
+        },
+        ru: {
+            windows: "Windows (x64)",
+            macos: "macOS (Apple Silicon)",
+            linux: "Linux (x64)",
+            prefix: "⬇ Скачать для",
+            other: "Другие версии:"
+        },
+        zh: {
+            windows: "Windows (x64)",
+            macos: "macOS (Apple Silicon)",
+            linux: "Linux (x64)",
+            prefix: "⬇ 下载",
+            other: "其他版本："
+        }
+    };
+
+    function updateDownloadLinks(lang) {
+        const targetLang = lang || document.documentElement.lang || 'fr';
+        const labels = downloadLabels[targetLang] || downloadLabels.fr;
+        const os = detectOS();
+        const urls = getDownloadUrls(currentVersion);
+
+        const mainBtn = document.getElementById('main-download-btn');
+        if (mainBtn) {
+            mainBtn.href = urls[os] || urls.windows;
+            const osName = labels[os] || labels.windows;
+            mainBtn.textContent = `${labels.prefix} ${osName}`;
+        }
+
+        const winLink = document.getElementById('dl-link-win');
+        if (winLink) winLink.href = urls.windows;
+        const macLink = document.getElementById('dl-link-mac');
+        if (macLink) macLink.href = urls.macos;
+        const linuxLink = document.getElementById('dl-link-linux');
+        if (linuxLink) linuxLink.href = urls.linux;
+
+        const otherLabel = document.getElementById('other-platforms-label');
+        if (otherLabel) otherLabel.textContent = labels.other;
+
+        const verDisplay = document.getElementById('platform-version-display');
+        if (verDisplay) verDisplay.textContent = `v${currentVersion}`;
+    }
+
+    async function fetchLatestGitHubVersion() {
+        try {
+            const res = await fetch('https://api.github.com/repos/anonympins/libertide/releases/latest');
+            if (res.ok) {
+                const data = await res.json();
+                if (data.tag_name) {
+                    const clean = data.tag_name.replace(/^(libertide-|v)/i, '').trim();
+                    if (clean) {
+                        currentVersion = clean;
+                        updateDownloadLinks();
+                    }
+                }
+            }
+        } catch (e) {
+            /* Fallback transparent sur 0.9.4 */
+        }
+    }
+
     function setLanguage(lang) {
         const supported = ['fr', 'en', 'de', 'es', 'it', 'ja', 'pt', 'ru', 'zh'];
         const targetLang = supported.includes(lang) ? lang : 'fr';
@@ -1651,6 +1835,7 @@
 
         updateFeedbackMailto();
         updateLightboxContent();
+        updateDownloadLinks(targetLang);
 
         try {
             localStorage.setItem('libertide_lang', targetLang);
@@ -1768,6 +1953,7 @@
         }
         setLanguage(savedLang);
         initLightbox();
+        fetchLatestGitHubVersion();
     })();
 </script>
 </body>
