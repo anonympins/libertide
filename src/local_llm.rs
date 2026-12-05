@@ -3624,8 +3624,42 @@ fn extract_next_passes_fallback(s: &str) -> i64 {
 
 /// Nettoie et fiabilise le JSON généré par le LLM local avant désérialisation
 pub fn sanitize_json_output(raw: &str) -> String {
-    let trimmed = raw.trim();
-return trimmed.as_str().to_string();
+    let mut trimmed = raw.trim();
+    if trimmed.starts_with("```json") {
+        trimmed = trimmed.strip_prefix("```json").unwrap_or(trimmed).trim();
+    } else if trimmed.starts_with("```") {
+        trimmed = trimmed.strip_prefix("```").unwrap_or(trimmed).trim();
+    }
+    if let Some(pos) = trimmed.rfind("```") {
+        trimmed = trimmed[..pos].trim();
+    }
+
+    let start = trimmed.find('{').unwrap_or(0);
+    let end = trimmed.rfind('}').map(|idx| idx + 1).unwrap_or(trimmed.len());
+    let slice = if start < end { &trimmed[start..end] } else { trimmed };
+
+    if serde_json::from_str::<serde_json::Value>(slice).is_ok() {
+        return slice.to_string();
+    }
+
+    let step1 = quote_unquoted_keys(slice);
+    let step2 = repair_narration_field(&step1);
+    let step3 = repair_actions_field(&step2);
+    let step4 = fix_missing_commas(&step3);
+
+    if serde_json::from_str::<serde_json::Value>(&step4).is_ok() {
+        return step4;
+    }
+
+    let actions = extract_actions_fallback(&step4);
+    let next_passes = extract_next_passes_fallback(&step4);
+    serde_json::json!({
+        "narration": slice.replace('"', "'").replace('\n', " "),
+        "nextPass": next_passes > 0,
+        "actions": actions,
+        "quick_suggestions": []
+    })
+    .to_string()
 }
 
 /// Tronque une chaîne UTF-8 sans couper au milieu d'un point de code multi-octets

@@ -1342,8 +1342,6 @@ impl NativeVoiceCloneBackend {
                 }
             }
         }
-
-        Err(format!("Moteur de synthèse vocale Piper VITS ({}) non disponible.", self.gender))
     }
 
     pub fn stop(&self) {
@@ -2286,13 +2284,6 @@ pub fn spawn_tts_worker(event_tx: StdSender<AgentEvent>, initial_voice: VoiceGen
 
         #[cfg(not(windows))]
         let system_backend = UnixTtsBackend::new(current_gender);
-
-        let is_clone_active = current_gender == VoiceGender::Clone
-            || matches!(current_gender, VoiceGender::Russian | VoiceGender::Chinese | VoiceGender::Japanese)
-            || std::env::var("TTS_BACKEND").map_or(false, |b| {
-                let s = b.to_lowercase();
-                s == "clone" || s == "sherpa" || s == "piper" || s == "native"
-            });
 
         let init_native_backend = true;
 

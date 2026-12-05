@@ -28,9 +28,96 @@ use crate::overlay::{
 };
 use crate::theme::{localized_theme_desc, localized_theme_name, AppTheme, SettingsTab, ThemeColors};
 use crate::types::{AgentEvent, AgentStatus, DisabilityPreset, LlmProvider, TtsCommand, VoiceProfile};
+use crate::tts::sanitize_for_tts;
 use crate::OverlayApp;
 
 impl OverlayApp {
+    /// Indique si la narration vocale / le balayage auditif est actuellement actif
+    pub fn is_narration_active(&self) -> bool {
+        !self.has_deaf_disability()
+            && (crate::app_switch::is_auditory_scanning_enabled()
+                || self.auto_read_agent_messages
+                || self.has_visual_disability())
+    }
+
+    /// Nappe sonore et annonce vocale immédiate lors de la prise de focus d'un contrôle Libertide
+    pub fn narrate_focused_widget(&self, id: egui::Id, label: &str, role_or_hint: Option<&str>) {
+        if !self.is_narration_active() {
+            return;
+        }
+        let clean_label = label.trim();
+        if clean_label.is_empty() {
+            return;
+        }
+
+        static LAST_FOCUSED_WIDGET: std::sync::Mutex<Option<(egui::Id, String)>> = std::sync::Mutex::new(None);
+
+        let mut lock = match LAST_FOCUSED_WIDGET.lock() {
+            Ok(g) => g,
+            Err(e) => e.into_inner(),
+        };
+
+        if let Some((last_id, ref last_text)) = *lock {
+            if last_id == id && last_text == clean_label {
+                return;
+            }
+        }
+
+        *lock = Some((id, clean_label.to_string()));
+
+        let speech = if let Some(hint) = role_or_hint {
+            let clean_hint = hint.trim();
+            if !clean_hint.is_empty() && !clean_label.contains(clean_hint) {
+                format!("{clean_label}, {clean_hint}")
+            } else {
+                clean_label.to_string()
+            }
+        } else {
+            clean_label.to_string()
+        };
+
+        let _ = self.tts_sender.send(TtsCommand::Stop);
+        let _ = self.tts_sender.send(TtsCommand::Speak(sanitize_for_tts(&speech)));
+    }
+
+    /// Rend un bouton ou contrôle interactif accessible, avec retour de focus vocal instantané
+    pub fn handle_accessible_widget(
+        &self,
+        ui: &mut egui::Ui,
+        response: &egui::Response,
+        label: &str,
+        role: Option<&str>,
+        theme_accent: egui::Color32,
+    ) -> bool {
+        let is_hit = make_widget_accessible_and_activated(ui, response, theme_accent);
+        if response.has_focus() {
+            self.narrate_focused_widget(response.id, label, role);
+        }
+        is_hit
+    }
+
+    /// Rend une case à cocher accessible, en énonçant son état (coché / décoché) à la prise de focus
+    pub fn handle_accessible_toggle(
+        &self,
+        ui: &mut egui::Ui,
+        response: &egui::Response,
+        label: &str,
+        is_checked: bool,
+        theme_accent: egui::Color32,
+    ) -> bool {
+        let is_hit = make_toggle_accessible(ui, response, theme_accent);
+        if response.has_focus() {
+            let state_str = if is_checked { t!("roles.checked").to_string() } else { t!("roles.unchecked").to_string() };
+            let state_hint = if state_str.is_empty() || state_str == "roles.checked" {
+                if is_checked { "coché" } else { "décoché" }
+            } else {
+                &state_str
+            };
+            self.narrate_focused_widget(response.id, label, Some(state_hint));
+        }
+        is_hit
+    }
+
     pub fn set_voice_clone_gender(&mut self, gender: &str) {
         if self.voice_guide_generating {
             return;
@@ -1428,6 +1515,11 @@ impl OverlayApp {
                                                 || apply_dwell_to_response(ui, &mut self.dwell_state, aac_id, &open_aac_btn)
                                             {
                                                 self.open_aac_card();
+                                                let mut guard = crate::virtual_keyboard::AAC_BOARD_STATE.lock().unwrap_or_else(|e| e.into_inner());
+                                                if let Some(ref mut state) = *guard {
+                                                    state.active_category = None;
+                                                    state.scan_cat_index = 0;
+                                                }
                                                 self.show_api_key_modal = false;
                                                 play_earcon(Earcon::Success);
                                             }
@@ -3590,7 +3682,7 @@ impl OverlayApp {
                                             ui.data_mut(|d| d.insert_temp(egui::Id::NULL.with("new_remap_from_vk"), source_vk));
 
                                             ui.label(egui::RichText::new(t!("keybindings.remap_dest")).size(11.0).color(Color32::WHITE));
-                                            let mut dest_vk = ui.data_mut(|d| d.get_temp::<u32>(egui::Id::NULL.with("new_remap_to_vk"))).unwrap_or(0x20); // Espace par défaut
+                                            let dest_vk = ui.data_mut(|d| d.get_temp::<u32>(egui::Id::NULL.with("new_remap_to_vk"))).unwrap_or(0x20); // Espace par défaut
                                             let mut dest_ctrl = ui.data_mut(|d| d.get_temp::<bool>(egui::Id::NULL.with("new_remap_to_ctrl"))).unwrap_or(false);
                                             let mut dest_alt = ui.data_mut(|d| d.get_temp::<bool>(egui::Id::NULL.with("new_remap_to_alt"))).unwrap_or(false);
                                             let mut dest_shift = ui.data_mut(|d| d.get_temp::<bool>(egui::Id::NULL.with("new_remap_to_shift"))).unwrap_or(false);

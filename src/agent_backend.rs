@@ -1276,7 +1276,6 @@ pub fn spawn_agent_backend(
     tts_tx: StdSender<TtsCommand>,
     llm_config: LlmConfig,
 ) {
-    let bg_llm_config = llm_config.clone();
     let bg_tts_tx = tts_tx.clone();
     let scheduler_cmd_tx = cmd_tx.clone();
     let scheduler_event_tx = event_tx.clone();

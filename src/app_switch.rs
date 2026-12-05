@@ -581,6 +581,8 @@ impl OverlayApp {
 
     pub fn start_switch_windows_navigation_with_prefix(&mut self, prefix: Option<&str>) {
         self.switch_step = SwitchAccessStep::Windows;
+        crate::keyboard_hook::set_hover_mode_active(true);
+        crate::keyboard_hook::set_subwindow_key_input_enabled(false);
         self.populate_switch_windows();
         self.switch_auto_scroll = self.is_single_switch_mode();
         self.switch_active_zone_index = None;
@@ -594,10 +596,16 @@ impl OverlayApp {
             trigger_windows_auditory_beacon_sweep(&self.switch_windows);
         }
 
-        let start_idx = if let Some(cur_id) = self.switch_active_window_id.or(self.numbered_last_hwnd) {
+        let is_coming_from_libertide = self.switch_active_window_id.map_or(false, |wid| {
+            self.is_libertide_or_floating_card(wid)
+        });
+
+        let start_idx = if is_coming_from_libertide {
+            self.find_first_external_window_index().unwrap_or(0)
+        } else if let Some(cur_id) = self.switch_active_window_id.or(self.numbered_last_hwnd) {
             self.switch_windows.iter().position(|w| w.id == cur_id).unwrap_or(0)
         } else {
-            0
+            self.find_first_external_window_index().unwrap_or(0)
         };
 
         self.focus_switch_window_step_with_prefix(start_idx, prefix);
@@ -803,6 +811,8 @@ impl OverlayApp {
         self.switch_step = SwitchAccessStep::Zones;
         self.switch_focus_index = 0;
         self.switch_last_tick = Instant::now() + Duration::from_millis(1500);
+        self.switch_auto_scroll = self.is_single_switch_mode();
+        crate::keyboard_hook::set_subwindow_key_input_enabled(true);
 
         let overlay_id = self.get_libertide_window_id();
         self.switch_active_window_id = Some(overlay_id);
@@ -823,11 +833,49 @@ impl OverlayApp {
             }
         }
 
-        self.display_zones_overlay(&t!("speech.libertide_window_selected"));
+        // En mode dédié Libertide, masquer les badges d'écran et annoncer l'accès direct
+        self.numbered_targets.clear();
+        clear_screen_numbered_badges();
+        let _ = self.tts_sender.send(TtsCommand::Speak(sanitize_for_tts(&t!("speech.libertide_window_selected"))));
     }
 
     pub fn find_floating_card_by_window_id(&self, wid: isize) -> Option<&FloatingCard> {
-        self.floating_cards.iter().find(|c| c.open && floating_card_pseudo_id(&c.id) == wid)
+        if let Some(card) = self.floating_cards.iter().find(|c| c.open && floating_card_pseudo_id(&c.id) == wid) {
+            return Some(card);
+        }
+        #[cfg(windows)]
+        {
+            if wid > 0 {
+                let hwnd = windows::Win32::Foundation::HWND(wid as _);
+                let (pid, _) = get_window_process_info(hwnd);
+                if pid == std::process::id() && wid != self.get_libertide_window_id() {
+                    let title = get_window_title(hwnd);
+                    if let Some(card) = self.floating_cards.iter().find(|c| c.open && (c.title == title || title.contains(&c.title))) {
+                        return Some(card);
+                    }
+                    return self.floating_cards.iter().find(|c| c.open);
+                }
+            }
+        }
+        None
+    }
+
+    pub fn is_libertide_or_floating_card(&self, wid: isize) -> bool {
+        self.is_libertide_window_id(wid) || self.find_floating_card_by_window_id(wid).is_some()
+    }
+
+    pub fn find_first_external_window_index(&self) -> Option<usize> {
+        #[cfg(windows)]
+        if let Ok(g) = crate::LAST_EXTERNAL_HWND.lock() {
+            if let Some(last_hwnd) = *g {
+                if let Some(pos) = self.switch_windows.iter().position(|w| w.id == last_hwnd) {
+                    return Some(pos);
+                }
+            }
+        }
+        self.switch_windows.iter().position(|w| {
+            !self.is_libertide_or_floating_card(w.id)
+        })
     }
 
     pub fn build_floating_card_window_target(&self, card: &FloatingCard, offset_idx: usize) -> SwitchWindowTarget {
@@ -1401,7 +1449,9 @@ impl OverlayApp {
     }
 
     fn ctx_viewport_cmd(&self, vp_id: eframe::egui::ViewportId, cmd: eframe::egui::ViewportCommand) {
-        // Envoi direct de la commande au viewport egui
+        if let Some(ctx) = crate::automation::get_egui_context() {
+            ctx.send_viewport_cmd_to(vp_id, cmd);
+        }
     }
 
     /// Transitionne de l'étape fenêtre vers l'étape des Chunks de badges / Zones
@@ -1427,7 +1477,37 @@ impl OverlayApp {
         if let Some(card) = self.find_floating_card_by_window_id(window_id).cloned() {
             self.is_hidden = false;
             self.setup_floating_card_navigation_zones(&card.id);
-            self.display_zones_overlay(&format!("Sous-fenêtre : {}", card.title));
+            self.numbered_targets.clear();
+            clear_screen_numbered_badges();
+            crate::keyboard_hook::set_subwindow_key_input_enabled(true);
+            self.last_switch_input = Instant::now() + Duration::from_millis(400);
+
+            let vp_id = eframe::egui::ViewportId::from_hash_of(&card.id);
+            self.ctx_viewport_cmd(vp_id, eframe::egui::ViewportCommand::Focus);
+
+            if matches!(card.content, crate::floating_window::FloatingContentType::AacBoard) {
+                let mut guard = crate::virtual_keyboard::AAC_BOARD_STATE.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(ref mut state) = *guard {
+                    state.active_category = None;
+                    state.expanded_sentence = None;
+                    state.scan_cat_index = 0;
+                    state.scan_in_items = false;
+                    state.scan_item_index = 0;
+                    state.last_scan_tick = Instant::now();
+                }
+                let categories = crate::virtual_keyboard::get_categories_ordered();
+                let first_cat_name = categories.first().map(|c| c.display_name()).unwrap_or("Catégories".to_string());
+                let msg = format!("Grille CAA. Catégorie 1 sur {}, {}.", categories.len(), first_cat_name);
+                self.status = AgentStatus::Speaking;
+                let _ = self.tts_sender.send(TtsCommand::Stop);
+                let _ = self.tts_sender.send(TtsCommand::Speak(sanitize_for_tts(&msg)));
+                self.switch_last_tick = Instant::now() + Duration::from_millis(1500);
+                self.switch_auto_scroll = self.is_single_switch_mode();
+                return;
+            }
+
+            let msg = format!("Sous-fenêtre : {}. Navigation clavier active.", card.title);
+            let _ = self.tts_sender.send(TtsCommand::Speak(sanitize_for_tts(&msg)));
             return;
         }
 

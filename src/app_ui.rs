@@ -1442,6 +1442,8 @@ impl OverlayApp {
 
     /// Traite l'ensemble des événements matériels et utilisateur (clavier, contacteur, numéros, défilement)
     pub fn process_input_events(&mut self, ctx: &egui::Context, is_typing: bool) {
+        crate::automation::set_egui_context(ctx.clone());
+        crate::automation::set_tts_sender(self.tts_sender.clone());
         let mut hook_events = Vec::new();
         if let Ok(mut q) = SWITCH_KEY_QUEUE.lock() {
             hook_events.append(&mut *q);
@@ -1575,9 +1577,25 @@ impl OverlayApp {
         let escape_triggered = (egui_escape_hit || hook_escape_hit)
             && self.last_switch_input.elapsed() >= Duration::from_millis(200);
 
+        // Détection du mode dédié : actif lorsqu'on navigue à l'intérieur de Libertide
+        // ou d'une sous-fenêtre volante, hors étape de sélection des fenêtres.
+        let is_libertide_focused = self.switch_active_window_id.map_or(false, |wid| {
+            self.is_libertide_or_floating_card(wid)
+        });
+        let is_libertide_dedicated = self.switch_step != SwitchAccessStep::Windows
+            && is_libertide_focused;
+
         if escape_triggered {
             self.last_switch_input = Instant::now();
             self.stop_speaking();
+            ctx.memory_mut(|m| {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id);
+                }
+            });
+            ctx.input_mut(|i| {
+                i.consume_key(egui::Modifiers::NONE, egui::Key::Escape);
+            });
             if self.dictation_mode {
                 self.exit_dictation_mode();
             } else if crate::eyetracking::is_eye_tracking_enabled() || self.eye_tracker.calibration.is_active {
@@ -1589,8 +1607,50 @@ impl OverlayApp {
                 }
                 play_earcon(Earcon::MicClose);
                 ctx.request_repaint();
-            } else if self.switch_access_mode {
-                if self.switch_step == SwitchAccessStep::Elements {
+            } else if self.switch_access_mode || is_libertide_focused {
+                if is_libertide_dedicated || is_libertide_focused {
+                    let is_aac_board = self.switch_active_window_id
+                        .and_then(|wid| self.find_floating_card_by_window_id(wid))
+                        .map_or(false, |c| matches!(c.content, FloatingContentType::AacBoard));
+
+                    let was_in_aac_cat = if is_aac_board {
+                        let mut guard = crate::virtual_keyboard::AAC_BOARD_STATE.lock().unwrap_or_else(|e| e.into_inner());
+                        if let Some(ref mut state) = *guard {
+                            if state.active_category.is_some() {
+                                state.active_category = None;
+                                true
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    };
+
+                    if was_in_aac_cat {
+                        play_earcon(Earcon::Navigation);
+                        let categories = crate::virtual_keyboard::get_categories_ordered();
+                        let cur_cat_name = {
+                            let guard = crate::virtual_keyboard::AAC_BOARD_STATE.lock().unwrap_or_else(|e| e.into_inner());
+                            guard.as_ref().and_then(|s| categories.get(s.scan_cat_index).map(|c| c.display_name())).unwrap_or("Catégories".to_string())
+                        };
+                        let msg = format!("Retour aux catégories. Catégorie : {}.", cur_cat_name);
+                        self.status = AgentStatus::Speaking;
+                        let _ = self.tts_sender.send(TtsCommand::Stop);
+                        let _ = self.tts_sender.send(TtsCommand::Speak(sanitize_for_tts(&msg)));
+                        if let Some(card) = self.switch_active_window_id.and_then(|wid| self.find_floating_card_by_window_id(wid)) {
+                            let vp_id = egui::ViewportId::from_hash_of(&card.id);
+                            ctx.request_repaint_of(vp_id);
+                        }
+                        ctx.request_repaint();
+                    } else {
+                        self.switch_access_mode = true;
+                        crate::keyboard_hook::set_subwindow_key_input_enabled(false);
+                        self.start_switch_windows_navigation();
+                    }
+                } else if self.switch_step == SwitchAccessStep::Elements {
                     if !self.switch_zones.is_empty() {
                         self.switch_step = SwitchAccessStep::Zones;
                         self.switch_active_zone_index = None;
@@ -1628,6 +1688,7 @@ impl OverlayApp {
                     self.start_switch_windows_navigation();
                 } else {
                     self.toggle_switch_access_mode(Some(false));
+                    crate::keyboard_hook::set_hover_mode_active(false);
                 }
             } else {
                 self.trigger_emergency_stop(ctx);
@@ -1745,8 +1806,14 @@ impl OverlayApp {
                     false
                 };
 
+                let is_navigating_libertide_or_card = self.switch_access_mode
+                    && self.switch_step != SwitchAccessStep::Windows
+                    && self.switch_active_window_id.map_or(false, |wid| self.is_libertide_or_floating_card(wid));
+
                 let (target_hwnd, cur_hwnd_id) = if is_overlay {
                     (fg, Some(overlay_id))
+                } else if is_navigating_libertide_or_card {
+                    (windows::Win32::Foundation::HWND(self.switch_active_window_id.unwrap_or(0) as _), self.switch_active_window_id)
                 } else if is_floating_card_focused {
                     let pseudo = self.find_floating_card_by_window_id(fg.0 as isize)
                         .map(|c| crate::app_switch::floating_card_pseudo_id(&c.id))
@@ -1799,6 +1866,16 @@ impl OverlayApp {
                             if self.is_libertide_window_id(wid) {
                                 if self.switch_access_mode && self.switch_step != SwitchAccessStep::Windows {
                                     self.switch_to_libertide_window();
+                                    ctx.request_repaint();
+                                }
+                                return;
+                            }
+                            if let Some(card) = self.find_floating_card_by_window_id(wid) {
+                                if self.switch_access_mode && self.switch_step != SwitchAccessStep::Windows {
+                                    let card_id = card.id.clone();
+                                    self.setup_floating_card_navigation_zones(&card_id);
+                                    self.numbered_targets.clear();
+                                    clear_screen_numbered_badges();
                                     ctx.request_repaint();
                                 }
                                 return;
@@ -1882,8 +1959,155 @@ impl OverlayApp {
             }
         }
 
-        // Défilement automatique et validation Switch Access
-        if self.switch_access_mode && !is_typing {
+        // Déplacement par contacteur et au clavier sur les fenêtres Libertide (mode dédié / réglages)
+        if (is_libertide_dedicated || self.show_api_key_modal) && !is_typing {
+            let debounce_ms = crate::keyboard_hook::SWITCH_DEBOUNCE_MS.load(Ordering::Relaxed).max(180);
+            let can_accept_switch = self.last_switch_input.elapsed() >= Duration::from_millis(debounce_ms);
+
+            let (egui_enter, egui_space, egui_nav_next, egui_nav_prev) = ctx.input(|i| {
+                let mut enter = false;
+                let mut space = false;
+                let mut next = false;
+                let mut prev = false;
+                for ev in &i.events {
+                    match ev {
+                        egui::Event::Key { key, pressed: true, repeat: false, .. } => match key {
+                            egui::Key::Enter => enter = true,
+                            egui::Key::Space => space = true,
+                            egui::Key::ArrowRight | egui::Key::ArrowDown => next = true,
+                            egui::Key::ArrowLeft | egui::Key::ArrowUp => prev = true,
+                            _ => {}
+                        },
+                        _ => {}
+                    }
+                }
+                (enter, space, next, prev)
+            });
+
+            let hook_nav_next = hook_events.contains(&SwitchKeyEvent::Next);
+            let hook_nav_prev = hook_events.contains(&SwitchKeyEvent::Prev);
+            let hook_select = hook_events.contains(&SwitchKeyEvent::Select);
+
+            let is_single_switch = self.is_single_switch_mode();
+            let auto_scan_interval = Duration::from_millis(1600);
+            let auto_scan_tick = self.switch_access_mode && is_single_switch
+                && self.status != AgentStatus::Speaking
+                && self.last_switch_input.elapsed() >= Duration::from_millis(600)
+                && self.switch_last_tick.elapsed() >= auto_scan_interval;
+
+            let do_next = (can_accept_switch && (hook_nav_next || egui_nav_next)) || auto_scan_tick;
+            let do_prev = can_accept_switch && (hook_nav_prev || egui_nav_prev);
+            let do_select = can_accept_switch && (hook_select || egui_enter || egui_space);
+
+            let active_card_vp = self.switch_active_window_id
+                .and_then(|wid| self.find_floating_card_by_window_id(wid))
+                .map(|c| egui::ViewportId::from_hash_of(&c.id));
+
+            if let Some(vp_id) = active_card_vp {
+                if do_next {
+                    self.last_switch_input = Instant::now();
+                    self.switch_last_tick = Instant::now();
+                    ctx.input_mut_for(vp_id, |i| {
+                        i.events.push(egui::Event::Key {
+                            key: egui::Key::Tab,
+                            physical_key: Some(egui::Key::Tab),
+                            pressed: true,
+                            repeat: false,
+                            modifiers: egui::Modifiers::NONE,
+                        });
+                    });
+                    play_earcon(Earcon::Navigation);
+                    ctx.request_repaint_of(vp_id);
+                } else if do_prev {
+                    self.last_switch_input = Instant::now();
+                    self.switch_last_tick = Instant::now();
+                    ctx.input_mut_for(vp_id, |i| {
+                        i.events.push(egui::Event::Key {
+                            key: egui::Key::Tab,
+                            physical_key: Some(egui::Key::Tab),
+                            pressed: true,
+                            repeat: false,
+                            modifiers: egui::Modifiers::SHIFT,
+                        });
+                    });
+                    play_earcon(Earcon::Navigation);
+                    ctx.request_repaint_of(vp_id);
+                } else if do_select {
+                    self.last_switch_input = Instant::now();
+                    self.switch_last_tick = Instant::now();
+                    ctx.input_mut_for(vp_id, |i| {
+                        i.events.push(egui::Event::Key {
+                            key: egui::Key::Enter,
+                            physical_key: Some(egui::Key::Enter),
+                            pressed: true,
+                            repeat: false,
+                            modifiers: egui::Modifiers::NONE,
+                        });
+                    });
+                    play_earcon(Earcon::Success);
+                    ctx.request_repaint_of(vp_id);
+                }
+            } else {
+            if do_next {
+                self.last_switch_input = Instant::now();
+                self.switch_last_tick = Instant::now();
+                ctx.input_mut(|i| {
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight);
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown);
+                    i.events.push(egui::Event::Key {
+                        key: egui::Key::Tab,
+                        physical_key: Some(egui::Key::Tab),
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                });
+                play_earcon(Earcon::Navigation);
+                ctx.request_repaint();
+            } else if do_prev {
+                self.last_switch_input = Instant::now();
+                self.switch_last_tick = Instant::now();
+                ctx.input_mut(|i| {
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft);
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp);
+                    i.events.push(egui::Event::Key {
+                        key: egui::Key::Tab,
+                        physical_key: Some(egui::Key::Tab),
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::SHIFT,
+                    });
+                });
+                play_earcon(Earcon::Navigation);
+                ctx.request_repaint();
+            } else if do_select {
+                self.last_switch_input = Instant::now();
+                self.switch_last_tick = Instant::now();
+                ctx.input_mut(|i| {
+                    i.events.push(egui::Event::Key {
+                        key: egui::Key::Space,
+                        physical_key: Some(egui::Key::Space),
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                });
+                ctx.request_repaint();
+            }
+            }
+
+            let active_card_vp = self.switch_active_window_id
+                .and_then(|wid| self.find_floating_card_by_window_id(wid))
+                .map(|c| egui::ViewportId::from_hash_of(&c.id));
+
+            if let Some(vp_id) = active_card_vp {
+                ctx.request_repaint_of(vp_id);
+            }
+        }
+
+        // Défilement automatique et validation Switch Access pour fenêtres externes
+        // En mode dédié Libertide, on laisse la navigation clavier native s'exécuter
+        if self.switch_access_mode && !is_typing && !is_libertide_dedicated {
             let is_shift = ctx.input(|i| i.modifiers.shift);
             let (egui_enter, egui_space, egui_tab, egui_nav_next, egui_nav_prev) = ctx.input(|i| {
                 let mut enter = false;
@@ -2062,6 +2286,11 @@ impl OverlayApp {
                             self.switch_active_window_id = Some(cur_win.id);
                             let win_title = cur_win.title.clone();
                             let win_id = cur_win.id;
+                            if self.is_libertide_or_floating_card(win_id) {
+                                crate::keyboard_hook::set_subwindow_key_input_enabled(true);
+                            } else {
+                                crate::keyboard_hook::set_subwindow_key_input_enabled(false);
+                            }
                             self.transition_to_zones_for_window(win_id, &win_title);
                             ctx.request_repaint();
                         }
@@ -2261,7 +2490,7 @@ impl OverlayApp {
             ui.horizontal(|ui| {
                 let is_assist_active = self.active_tab == ActiveTab::Assistance;
                 let tab_assist = ui.selectable_label(is_assist_active, t!("ui.assistance_tab"));
-                let is_assist_key_hit = make_widget_accessible_and_activated(ui, &tab_assist, theme.accent);
+                let is_assist_key_hit = self.handle_accessible_widget(ui, &tab_assist, &t!("ui.assistance_tab"), Some(&t!("roles.tab")), theme.accent);
                 let tab_assist_id = ui.make_persistent_id("dwell_tab_assistance");
                 let assist_activated = if !is_assist_active {
                     apply_dwell_to_response(ui, &mut self.dwell_state, tab_assist_id, &tab_assist)
@@ -2281,8 +2510,8 @@ impl OverlayApp {
                     t!("ui.twitch_chat_count", count = self.twitch_messages.len()).to_string()
                 };
                 let is_chat_active = self.active_tab == ActiveTab::Chat;
-                let tab_chat = ui.selectable_label(is_chat_active, chat_title);
-                let is_chat_key_hit = make_widget_accessible_and_activated(ui, &tab_chat, theme.accent);
+                let tab_chat = ui.selectable_label(is_chat_active, &chat_title);
+                let is_chat_key_hit = self.handle_accessible_widget(ui, &tab_chat, &chat_title, Some(&t!("roles.tab")), theme.accent);
                 let tab_chat_id = ui.make_persistent_id("dwell_tab_twitch_chat");
                 let chat_activated = if !is_chat_active {
                     apply_dwell_to_response(ui, &mut self.dwell_state, tab_chat_id, &tab_chat)
@@ -2315,7 +2544,7 @@ impl OverlayApp {
                     close_btn.widget_info(|| {
                         egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), t!("ui.btn_close").to_string())
                     });
-                    if make_widget_accessible_and_activated(ui, &close_btn, theme.accent) {
+                    if self.handle_accessible_widget(ui, &close_btn, &t!("ui.btn_close"), Some(&t!("roles.button")), theme.accent) {
                         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                     }
 
@@ -2333,7 +2562,7 @@ impl OverlayApp {
                     max_btn.widget_info(|| {
                         egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), max_label.clone())
                     });
-                    if make_widget_accessible_and_activated(ui, &max_btn, theme.accent) {
+                    if self.handle_accessible_widget(ui, &max_btn, &max_label, Some(&t!("roles.button")), theme.accent) {
                         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(!is_maximized));
                     }
 
@@ -2349,7 +2578,7 @@ impl OverlayApp {
                     min_btn.widget_info(|| {
                         egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), t!("ui.btn_minimize").to_string())
                     });
-                    if make_widget_accessible_and_activated(ui, &min_btn, theme.accent) {
+                    if self.handle_accessible_widget(ui, &min_btn, &t!("ui.btn_minimize"), Some(&t!("roles.button")), theme.accent) {
                         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                     }
                 });
@@ -2408,6 +2637,9 @@ impl OverlayApp {
                         egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), avatar_label.clone())
                     });
                     ui.memory_mut(|m| m.interested_in_focus(avatar_resp.id, layer_id));
+                    if avatar_resp.has_focus() {
+                        self.narrate_focused_widget(avatar_resp.id, &avatar_label, Some(&t!("roles.button")));
+                    }
                     if avatar_resp.has_focus() {
                         ui.painter().rect_stroke(
                             avatar_rect.expand(3.0),
@@ -2679,6 +2911,9 @@ impl OverlayApp {
                                     false,
                                     theme,
                                 );
+                                if response.has_focus() {
+                                    self.narrate_focused_widget(input_id, &hint, Some(&t!("roles.input")));
+                                }
 
                                 if response.changed() {
                                     self.stop_speaking();
@@ -2744,6 +2979,9 @@ impl OverlayApp {
                                     Some(egui::Color32::from_rgb(0, 165, 245)),
                                 );
                                 let (analyze_dwell, _) = self.dwell_state.update(analyze_id, analyze_resp.hovered());
+                                if analyze_resp.has_focus() {
+                                    self.narrate_focused_widget(analyze_resp.id, &t!("ui.btn_analyze"), Some(&t!("roles.button")));
+                                }
                                 let is_analyze_key = analyze_resp.has_focus() && ui.input(|i| {
                                     i.events.iter().any(|ev| match ev {
                                         egui::Event::Key { key, pressed: true, repeat: false, .. } => *key == egui::Key::Space || *key == egui::Key::Enter,
@@ -2789,6 +3027,9 @@ impl OverlayApp {
                                     mic_hover,
                                 );
                                 let (mic_dwell, _) = self.dwell_state.update(mic_id, mic_resp.hovered());
+                                if mic_resp.has_focus() {
+                                    self.narrate_focused_widget(mic_resp.id, &mic_sub, Some(&t!("roles.button")));
+                                }
                                 let is_mic_key = mic_resp.has_focus() && ui.input(|i| {
                                     i.events.iter().any(|ev| match ev {
                                         egui::Event::Key { key, pressed: true, repeat: false, .. } => *key == egui::Key::Space || *key == egui::Key::Enter,
@@ -2827,6 +3068,9 @@ impl OverlayApp {
                                         Some(egui::Color32::from_rgb(0, 230, 175)),
                                     );
                                     let (sub_dwell, _) = self.dwell_state.update(sub_id, sub_resp.hovered());
+                                    if sub_resp.has_focus() {
+                                        self.narrate_focused_widget(sub_resp.id, &sub_sub, Some(&t!("roles.button")));
+                                    }
                                     let is_sub_key = sub_resp.has_focus() && ui.input(|i| {
                                         i.events.iter().any(|ev| match ev {
                                             egui::Event::Key { key, pressed: true, repeat: false, .. } => *key == egui::Key::Space || *key == egui::Key::Enter,
@@ -2860,6 +3104,9 @@ impl OverlayApp {
                                     Some(egui::Color32::from_rgb(0, 210, 255)),
                                 );
                                 let (file_dwell, _) = self.dwell_state.update(file_btn_id, file_resp.hovered());
+                                if file_resp.has_focus() {
+                                    self.narrate_focused_widget(file_resp.id, &file_sub, Some(&t!("roles.button")));
+                                }
                                 let is_file_key = file_resp.has_focus() && ui.input(|i| {
                                     i.events.iter().any(|ev| match ev {
                                         egui::Event::Key { key, pressed: true, repeat: false, .. } => *key == egui::Key::Space || *key == egui::Key::Enter,
@@ -2898,6 +3145,9 @@ impl OverlayApp {
                                         Some(egui::Color32::from_rgb(0, 245, 255)),
                                     );
                                     let (eye_dwell, _) = self.dwell_state.update(eye_id, eye_resp.hovered());
+                                    if eye_resp.has_focus() {
+                                        self.narrate_focused_widget(eye_resp.id, &eye_sub, Some(&t!("roles.button")));
+                                    }
                                     let is_eye_key = eye_resp.has_focus() && ui.input(|i| {
                                         i.events.iter().any(|ev| match ev {
                                             egui::Event::Key { key, pressed: true, repeat: false, .. } => *key == egui::Key::Space || *key == egui::Key::Enter,
@@ -2937,6 +3187,9 @@ impl OverlayApp {
                                         Some(egui::Color32::from_rgb(0, 210, 255)),
                                     );
                                     let (kbd_dwell, _) = self.dwell_state.update(kbd_id, kbd_resp.hovered());
+                                    if kbd_resp.has_focus() {
+                                        self.narrate_focused_widget(kbd_resp.id, &kbd_sub, Some(&t!("roles.button")));
+                                    }
                                     let is_kbd_key = kbd_resp.has_focus() && ui.input(|i| {
                                         i.events.iter().any(|ev| match ev {
                                             egui::Event::Key { key, pressed: true, repeat: false, .. } => *key == egui::Key::Space || *key == egui::Key::Enter,
@@ -2991,6 +3244,9 @@ impl OverlayApp {
                                         Some(egui::Color32::from_rgb(255, 175, 40)),
                                     );
                                     let (aac_dwell, _) = self.dwell_state.update(aac_id, aac_resp.hovered());
+                                    if aac_resp.has_focus() {
+                                        self.narrate_focused_widget(aac_resp.id, &aac_sub, Some(&t!("roles.button")));
+                                    }
                                     let is_aac_key = aac_resp.has_focus() && ui.input(|i| {
                                         i.events.iter().any(|ev| match ev {
                                             egui::Event::Key { key, pressed: true, repeat: false, .. } => *key == egui::Key::Space || *key == egui::Key::Enter,
@@ -3010,6 +3266,11 @@ impl OverlayApp {
                                             play_earcon(Earcon::MicClose);
                                         } else {
                                             self.open_aac_card();
+                                            let mut guard = crate::virtual_keyboard::AAC_BOARD_STATE.lock().unwrap_or_else(|e| e.into_inner());
+                                            if let Some(ref mut state) = *guard {
+                                                state.active_category = None;
+                                                state.scan_cat_index = 0;
+                                            }
                                         }
                                     }
                                 }
@@ -3030,6 +3291,9 @@ impl OverlayApp {
                                         Some(egui::Color32::from_rgb(205, 95, 255)),
                                     );
                                     let (rhythm_dwell, _) = self.dwell_state.update(rhythm_id, rhythm_resp.hovered());
+                                    if rhythm_resp.has_focus() {
+                                        self.narrate_focused_widget(rhythm_resp.id, &t!("instrument.btn_rhythm"), Some(&t!("roles.button")));
+                                    }
                                     let is_rhythm_key = rhythm_resp.has_focus() && ui.input(|i| {
                                         i.events.iter().any(|ev| match ev {
                                             egui::Event::Key { key, pressed: true, repeat: false, .. } => *key == egui::Key::Space || *key == egui::Key::Enter,
@@ -3071,6 +3335,9 @@ impl OverlayApp {
                                         Some(egui::Color32::from_rgb(255, 140, 20)),
                                     );
                                     let (switch_dwell, _) = self.dwell_state.update(switch_id, switch_resp.hovered());
+                                    if switch_resp.has_focus() {
+                                        self.narrate_focused_widget(switch_resp.id, &switch_sub, Some(&t!("roles.button")));
+                                    }
                                     let is_switch_key = switch_resp.has_focus() && ui.input(|i| {
                                         i.events.iter().any(|ev| match ev {
                                             egui::Event::Key { key, pressed: true, repeat: false, .. } => *key == egui::Key::Space || *key == egui::Key::Enter,
@@ -3102,6 +3369,9 @@ impl OverlayApp {
                                     Some(settings_hover),
                                 );
                                 let (settings_dwell, _) = self.dwell_state.update(settings_id, settings_resp.hovered());
+                                if settings_resp.has_focus() {
+                                    self.narrate_focused_widget(settings_resp.id, &t!("ui.btn_settings"), Some(&t!("roles.button")));
+                                }
                                 let is_settings_key = settings_resp.has_focus() && ui.input(|i| {
                                     i.events.iter().any(|ev| match ev {
                                         egui::Event::Key { key, pressed: true, repeat: false, .. } => *key == egui::Key::Space || *key == egui::Key::Enter,
@@ -3136,6 +3406,9 @@ impl OverlayApp {
                                     Some(egui::Color32::from_rgb(225, 70, 70)),
                                 );
                                 let (clear_dwell, _) = self.dwell_state.update(clear_id, clear_resp.hovered());
+                                if clear_resp.has_focus() {
+                                    self.narrate_focused_widget(clear_resp.id, &t!("ui.btn_clear"), Some(&t!("roles.button")));
+                                }
                                 let is_clear_key = clear_resp.has_focus() && ui.input(|i| {
                                     i.events.iter().any(|ev| match ev {
                                         egui::Event::Key { key, pressed: true, repeat: false, .. } => *key == egui::Key::Space || *key == egui::Key::Enter,
@@ -4269,8 +4542,18 @@ impl OverlayApp {
 
         // Relais garanti des entrées depuis les viewports flottants vers le bus autonome
         if self.switch_access_mode {
+            let is_dedicated = self.switch_step != SwitchAccessStep::Windows;
             for card in &self.floating_cards {
                 if card.open {
+                    // Les cartes interactives dédiées (clavier, CAA, instrument) gèrent leur propre navigation
+                    let is_self_navigating = matches!(
+                        card.content,
+                        FloatingContentType::VirtualKeyboard
+                            | FloatingContentType::AacBoard
+                    );
+                    if is_dedicated && is_self_navigating {
+                        continue;
+                    }
                     let vp_id = egui::ViewportId::from_hash_of(&card.id);
                     ctx.input_for(vp_id, |i| {
                         for ev in &i.events {

@@ -59,6 +59,45 @@ pub static NUMBER_KEY_QUEUE: Mutex<Vec<char>> = Mutex::new(Vec::new());
 pub static SWITCH_LONG_PRESS_MS: AtomicU64 = AtomicU64::new(1100);
 pub static SWITCH_DEBOUNCE_MS: AtomicU64 = AtomicU64::new(180);
 
+pub static HOVER_MODE_ACTIVE: AtomicBool = AtomicBool::new(false);
+pub static SUBWINDOW_KEY_INPUT_ENABLED: AtomicBool = AtomicBool::new(false);
+static SUBWINDOW_INPUT_ENABLED_SINCE: Mutex<Option<Instant>> = Mutex::new(None);
+
+pub fn is_hover_mode_active() -> bool {
+    HOVER_MODE_ACTIVE.load(Ordering::Relaxed) || SWITCH_HOOK_ENABLED.load(Ordering::Relaxed)
+}
+
+pub fn set_hover_mode_active(active: bool) {
+    HOVER_MODE_ACTIVE.store(active, Ordering::SeqCst);
+    if !active {
+        set_subwindow_key_input_enabled(false);
+    }
+}
+
+pub fn is_subwindow_key_input_enabled() -> bool {
+    if !SUBWINDOW_KEY_INPUT_ENABLED.load(Ordering::Relaxed) {
+        return false;
+    }
+    if let Ok(guard) = SUBWINDOW_INPUT_ENABLED_SINCE.lock() {
+        if let Some(since) = *guard {
+            if since.elapsed() < Duration::from_millis(250) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+pub fn set_subwindow_key_input_enabled(enabled: bool) {
+    SUBWINDOW_KEY_INPUT_ENABLED.store(enabled, Ordering::SeqCst);
+    if let Ok(mut guard) = SUBWINDOW_INPUT_ENABLED_SINCE.lock() {
+        if enabled {
+            *guard = Some(Instant::now());
+        } else {
+            *guard = None;
+        }
+    }
+}
 
 // ============================================================================
 // Bus de navigation Hover / Switch Access autonome et découplé
@@ -3360,3 +3399,4 @@ mod tests {
         assert!(rms_50 < rms_150 * 0.25, "Le bruit secteur 50 Hz n'a pas été suffisamment atténué : rms_50={}, rms_150={}", rms_50, rms_150);
     }
 }
+
