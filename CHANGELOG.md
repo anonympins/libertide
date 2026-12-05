@@ -3,6 +3,37 @@
 All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
+## [0.9.4] - 2026-12-05
+
+### 💬♿ Advanced AAC Board Accessibility & Ergonomics (`virtual_keyboard.rs`, `floating_window.rs`, `app_ui.rs`)
+- **Optimized Hierarchical Navigation & Auditory Announcements (`AacBoardState`, `render_aac_board_view`)**:
+  - Integrated speech synthesis narration for Fitzgerald category transitions and real-time announcement of scanned pictograms in both Auto-Scan and Two-Switch step modes.
+  - **Ergonomic Direct Jump to Validation**: Selecting any pictogram now instantly advances scanning focus directly to the *"Validate and Speak"* action button, drastically cutting down repetitive switch activations.
+  - **Universal Keyboard Navigation**: Full native handling of navigation keys (`Tab` / `Shift+Tab`, directional arrows, `Enter`, `Space`, `Backspace`, `Escape`) without conflicting with global low-level keyboard hooks.
+  - Generative sentence expansion via local or remote LLMs (`expand_aac_symbols_with_llm`) synchronized with acoustic earcons (`Earcon::Success`).
+
+### 🪟🎯 Hover Navigation for Floating Sub-Windows (`app_switch.rs`, `automation.rs`, `floating_window.rs`)
+- **Floating HUD Integration into Hover Cycle (`populate_switch_windows`, `floating_card_pseudo_id`)**:
+  - Assigned stable negative pseudo-IDs (`floating_card_pseudo_id`) to all active floating windows (`FloatingCard`: forms, live subtitles, Markdown notes, AAC communication board).
+  - Automatically injected open floating sub-windows as high-priority target candidates directly following Libertide's main overlay window.
+  - **Win32 Hierarchical Grouping (`GW_OWNER`)**: Automatically reorders child dialogs and tool windows immediately after their parent owner window.
+  - **Semantic Sub-Window Partitioning (`setup_floating_card_navigation_zones`)**: Decomposed card layouts into two structured macro-zones (*Header & Controls* for reading, expanding, or closing; and *Content & Actions* for interactive fields and buttons).
+  
+### 🐧🍎 Linux & macOS Cross-Platform Build & Accessibility Parity 
+
+### 🧠⚡ GPU Optimization & LLM VRAM Decoupling (`virtual_keyboard.rs`, `agent_backend.rs`, `local_llm.rs`)
+- **VRAM Budget Regulation & CPU Offloading (`KEYBOARD_LLM_GPU_LAYERS`)**:
+  - Configured the lightweight predictive virtual keyboard model (Qwen 2.5 0.5B GGUF) to run on CPU by default (`KEYBOARD_LLM_GPU_LAYERS = 0`), preserving all GPU VRAM for the primary reasoning model and vision-language grounding (VLM).
+  - Hardened inference context instantiation under Vulkan/Metal, eliminating out-of-memory faults during concurrent multi-model initialization.
+
+### 🗣️🧬 Cloned Male / Female ONNX Voices & Multilingual TTS (`tts.rs`)
+- **Gender-Specific Cloned Voice Models (`ensure_voice_clone_model_for_gender`, `NativeVoiceCloneBackend`)**:
+  - Added automated downloading and on-demand provisioning for Piper VITS neural synthesis models per gender:
+    - **Female**: French `vits-piper-fr_FR-siwis-medium`.
+    - **Male**: French `vits-piper-fr_FR-tom-medium`.
+  - **Local Multilingual Synthesis**: Automated asset provisioning for Russian (`ru_RU-irina-medium`), Chinese (`zh_CN-huayan-medium`), and Japanese models.
+  - **Dual-Engine Cross-Fallback**: Automatically switches to the alternate opposite-gender model (`alt_tts_engine`) upon synthesis errors before dropping back to OS system speech dispatchers.
+
 ## [0.9.3] - 2026-12-01
 
 ### 👁️🖥️ Multi-Screen Gaze Tracking & Posture Drift Compensation (`eyetracking.rs`)
