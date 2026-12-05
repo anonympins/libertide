@@ -250,7 +250,7 @@ impl Default for AacBoardState {
     }
 }
 
-static AAC_BOARD_STATE: Mutex<Option<AacBoardState>> = Mutex::new(None);
+pub(crate) static AAC_BOARD_STATE: Mutex<Option<AacBoardState>> = Mutex::new(None);
 static AAC_EXPANSION_RX: Mutex<Option<StdReceiver<(String, bool)>>> = Mutex::new(None);
 
 pub fn set_aac_scanning_enabled(enabled: bool) {
@@ -391,6 +391,9 @@ pub fn render_aac_board_view(
     dwell_state: &mut DwellState,
     theme: &ThemeColors,
 ) -> Option<FloatingCardOutput> {
+    let keyboard_nav_allowed = !crate::keyboard_hook::is_hover_mode_active()
+        || crate::keyboard_hook::is_subwindow_key_input_enabled();
+
     let mut state = {
         let mut guard = AAC_BOARD_STATE.lock().unwrap_or_else(|e| e.into_inner());
         if guard.is_none() {
@@ -402,8 +405,22 @@ pub fn render_aac_board_view(
     let mut output_event = None;
     let now = Instant::now();
     let categories = get_categories_ordered();
-    let active_cat = state.active_category.unwrap_or(categories[state.scan_cat_index % categories.len()]);
-    let items_in_cat = get_pictograms_by_category(active_cat);
+    let mut active_cat = state.active_category.unwrap_or(categories[state.scan_cat_index % categories.len()]);
+    let mut items_in_cat = get_pictograms_by_category(active_cat);
+    let mut voice_announcement: Option<String> = None;
+
+    let get_item_announcement = |item_idx: usize, items: &[AacPictogram]| -> String {
+        let items_count = items.len();
+        if item_idx < items_count {
+            items[item_idx].label()
+        } else if item_idx == items_count {
+            t!("aac.btn_validate_speak").to_string()
+        } else if item_idx == items_count + 1 {
+            t!("aac.btn_clear_last").to_string()
+        } else {
+            t!("aac.btn_back_categories").to_string()
+        }
+    };
 
     // Réception asynchrone de l'expansion générative
     if let Ok(mut rx_guard) = AAC_EXPANSION_RX.lock() {
@@ -424,44 +441,130 @@ pub fn render_aac_board_view(
     }
 
     // Balayage automatique (Auto-Scan) pour contacteur unique
-    if state.scanning_enabled && !state.two_switch_mode && now.duration_since(state.last_scan_tick) >= state.scan_interval {
+    if keyboard_nav_allowed && state.scanning_enabled && !state.two_switch_mode && now.duration_since(state.last_scan_tick) >= state.scan_interval {
         state.last_scan_tick = now;
         if !state.scan_in_items {
             state.scan_cat_index = (state.scan_cat_index + 1) % categories.len();
+            let cat = &categories[state.scan_cat_index];
+            state.active_category = Some(*cat);
+            active_cat = *cat;
+            items_in_cat = get_pictograms_by_category(active_cat);
+            voice_announcement = Some(format!("Catégorie {} sur {}, {}", state.scan_cat_index + 1, categories.len(), cat.display_name()));
         } else {
             // Le nombre d'éléments à balayer est : pictogrammes + "effacer" + "valider" + "retour"
             let count = items_in_cat.len() + 3;
             state.scan_item_index = (state.scan_item_index + 1) % count;
+            voice_announcement = Some(get_item_announcement(state.scan_item_index, &items_in_cat));
         }
         ui.ctx().request_repaint();
+    } else if !keyboard_nav_allowed {
+        state.last_scan_tick = now;
     }
 
+    // Navigation clavier dédiée pour le tableau CAA :
+    // Accessible nativement que le mode survol soit activé ou non
+    if keyboard_nav_allowed {
+    let key_tab = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab));
+    let key_shift_tab = ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab));
+    let key_right = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight));
+    let key_left = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft));
+    let key_down = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown));
+    let key_up = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp));
+
     // Avancement manuel au 1er contacteur (Tab ou Espace en mode 2 contacteurs)
-    let step_hit = ui.input_mut(|i| {
-        i.consume_key(egui::Modifiers::NONE, egui::Key::Tab)
-            || (state.two_switch_mode && i.consume_key(egui::Modifiers::NONE, egui::Key::Space))
-    });
+    let step_hit = key_tab
+        || key_right
+        || (state.two_switch_mode && ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Space)));
     if step_hit {
         state.last_scan_tick = now;
         if !state.scan_in_items {
             state.scan_cat_index = (state.scan_cat_index + 1) % categories.len();
+            let cat = &categories[state.scan_cat_index];
+            state.active_category = Some(*cat);
+            active_cat = *cat;
+            items_in_cat = get_pictograms_by_category(active_cat);
+            voice_announcement = Some(format!("Catégorie {} sur {}, {}", state.scan_cat_index + 1, categories.len(), cat.display_name()));
         } else {
             let count = items_in_cat.len() + 3;
             state.scan_item_index = (state.scan_item_index + 1) % count;
+            voice_announcement = Some(get_item_announcement(state.scan_item_index, &items_in_cat));
         }
         play_earcon(Earcon::Navigation);
         ui.ctx().request_repaint();
     }
 
+    // Recul au clavier (Shift+Tab ou Flèche gauche)
+    if key_shift_tab || key_left {
+        state.last_scan_tick = now;
+        if !state.scan_in_items {
+            state.scan_cat_index = if state.scan_cat_index == 0 { categories.len() - 1 } else { state.scan_cat_index - 1 };
+            let cat = &categories[state.scan_cat_index];
+            state.active_category = Some(*cat);
+            active_cat = *cat;
+            items_in_cat = get_pictograms_by_category(active_cat);
+            voice_announcement = Some(format!("Catégorie {} sur {}, {}", state.scan_cat_index + 1, categories.len(), cat.display_name()));
+        } else {
+            let count = items_in_cat.len() + 3;
+            state.scan_item_index = if state.scan_item_index == 0 { count - 1 } else { state.scan_item_index - 1 };
+            voice_announcement = Some(get_item_announcement(state.scan_item_index, &items_in_cat));
+        }
+        play_earcon(Earcon::Navigation);
+        ui.ctx().request_repaint();
+    }
+
+    // Bascule rapide Catégories (Haut) <-> Pictogrammes/Actions (Bas)
+    if key_down {
+        state.last_scan_tick = now;
+        if !state.scan_in_items {
+            state.scan_in_items = true;
+            state.scan_item_index = 0;
+            let cat = categories[state.scan_cat_index % categories.len()];
+            state.active_category = Some(cat);
+            active_cat = cat;
+            items_in_cat = get_pictograms_by_category(active_cat);
+            voice_announcement = Some(get_item_announcement(0, &items_in_cat));
+        } else {
+            let count = items_in_cat.len() + 3;
+            state.scan_item_index = (state.scan_item_index + 5).min(count - 1);
+            voice_announcement = Some(get_item_announcement(state.scan_item_index, &items_in_cat));
+        }
+        play_earcon(Earcon::Navigation);
+        ui.ctx().request_repaint();
+    }
+    if key_up && state.scan_in_items {
+        state.last_scan_tick = now;
+        if state.scan_item_index >= 5 {
+            state.scan_item_index -= 5;
+            voice_announcement = Some(get_item_announcement(state.scan_item_index, &items_in_cat));
+        } else {
+            state.scan_in_items = false;
+            let cat = &categories[state.scan_cat_index];
+            voice_announcement = Some(format!("Retour aux catégories. Catégorie : {}", cat.display_name()));
+        }
+        ui.ctx().request_repaint();
+    }
+
     // Validation au contacteur (Espace ou Entrée en 1 contacteur, Entrée en 2 contacteurs)
-    let switch_hit = ui.input(|i| {
-        i.key_pressed(egui::Key::Enter) || (!state.two_switch_mode && i.key_pressed(egui::Key::Space))
+    let switch_hit = ui.input_mut(|i| {
+        i.consume_key(egui::Modifiers::NONE, egui::Key::Enter)
+            || (!state.two_switch_mode && i.consume_key(egui::Modifiers::NONE, egui::Key::Space))
     });
+    let backspace_hit = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Backspace));
+    if backspace_hit && state.selected_symbols.pop().is_some() {
+        state.expanded_sentence = None;
+        voice_announcement = Some("Dernier symbole effacé".to_string());
+        play_earcon(Earcon::Navigation);
+    }
     if switch_hit {
         state.last_scan_tick = now;
         if !state.scan_in_items {
             state.scan_in_items = true;
             state.scan_item_index = 0;
+            let cat = categories[state.scan_cat_index % categories.len()];
+            state.active_category = Some(cat);
+            active_cat = cat;
+            items_in_cat = get_pictograms_by_category(active_cat);
+            voice_announcement = Some(get_item_announcement(0, &items_in_cat));
             play_earcon(Earcon::Navigation);
         } else {
             let idx = state.scan_item_index;
@@ -474,6 +577,7 @@ pub fn render_aac_board_view(
                     play_earcon(Earcon::Success);
                     // Amélioration accessibilité : sauter directement sur "Valider"
                     state.scan_item_index = items_count;
+                    voice_announcement = Some(format!("{} ajouté. {}", item.label(), t!("aac.btn_validate_speak")));
                 }
             } else if idx == items_count {
                 // "Valider et Parler" a été sélectionné
@@ -494,20 +598,40 @@ pub fn render_aac_board_view(
                 // "Effacer dernier" a été sélectionné
                 if state.selected_symbols.pop().is_some() {
                     state.expanded_sentence = None;
+                    voice_announcement = Some("Dernier symbole effacé".to_string());
                     play_earcon(Earcon::Navigation);
                 }
             } else { // idx == items_count + 2
                 // "Retour" a été sélectionné
                 state.scan_in_items = false;
                 state.scan_item_index = 0;
+                let cat = &categories[state.scan_cat_index];
+                voice_announcement = Some(format!("Retour aux catégories. Catégorie : {}", cat.display_name()));
                 play_earcon(Earcon::Navigation);
             }
         }
     }
 
-    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-        state.scan_in_items = false;
-        play_earcon(Earcon::Navigation);
+    let key_escape = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    if key_escape {
+        if state.scan_in_items {
+            state.scan_in_items = false;
+            let cat = &categories[state.scan_cat_index];
+            voice_announcement = Some(format!("Retour aux catégories. Catégorie : {}", cat.display_name()));
+            play_earcon(Earcon::Navigation);
+            ui.ctx().request_repaint();
+        } else {
+            // Déjà au niveau des catégories : retour au hover mode (défilement des fenêtres)
+            crate::keyboard_hook::broadcast_hover_nav_event(crate::types::SwitchKeyEvent::Escape);
+            ui.ctx().request_repaint();
+            ui.ctx().request_repaint();
+        }
+    }
+    }
+
+    if let Some(speech) = voice_announcement {
+        let clean = crate::tts::sanitize_for_tts(&speech);
+        crate::automation::enqueue_tts_speech(clean);
     }
 
     // 1. Bandeau supérieur : Phrase composée en pictogrammes
@@ -600,7 +724,7 @@ pub fn render_aac_board_view(
         ui.spacing_mut().item_spacing.x = 6.0;
         for (cat_idx, &cat) in categories.iter().enumerate() {
             let is_selected = state.active_category == Some(cat) || (state.active_category.is_none() && state.scan_cat_index == cat_idx);
-            let is_scanned_cat = state.scanning_enabled && !state.scan_in_items && state.scan_cat_index == cat_idx;
+            let is_scanned_cat = !state.scan_in_items && state.scan_cat_index == cat_idx;
 
             let btn = egui::Button::new(
                 egui::RichText::new(cat.display_name())
@@ -609,10 +733,18 @@ pub fn render_aac_board_view(
                     .strong(),
             )
             .fill(if is_selected { cat.bg_color() } else { theme.control_bg })
-            .stroke(egui::Stroke::new(if is_scanned_cat { 3.0 } else { 1.0 }, if is_scanned_cat { egui::Color32::WHITE } else { theme.border }))
+            .stroke(egui::Stroke::new(if is_scanned_cat { 3.5 } else { 1.0 }, if is_scanned_cat { egui::Color32::WHITE } else { theme.border }))
             .corner_radius(egui::CornerRadius::same(8));
 
             let resp = ui.add(btn);
+            if is_scanned_cat {
+                ui.painter().rect_stroke(
+                    resp.rect.expand(2.0),
+                    egui::CornerRadius::same(10),
+                    egui::Stroke::new(2.0, egui::Color32::BLACK),
+                    egui::StrokeKind::Outside,
+                );
+            }
             let cat_dwell_id = ui.make_persistent_id(format!("dwell_aac_cat_{cat_idx}"));
             if resp.clicked() || apply_dwell_to_response(ui, dwell_state, cat_dwell_id, &resp) {
                 state.active_category = Some(cat);
@@ -637,7 +769,7 @@ pub fn render_aac_board_view(
                         ui.end_row();
                     }
 
-                    let is_scanned_item = state.scanning_enabled && state.scan_in_items && state.scan_item_index == item_idx;
+                    let is_scanned_item = state.scan_in_items && state.scan_item_index == item_idx;
                     let item_id = ui.make_persistent_id(format!("dwell_aac_item_{item_idx}"));
 
                     let picto_btn = egui::Button::new(
@@ -653,6 +785,15 @@ pub fn render_aac_board_view(
                     .corner_radius(egui::CornerRadius::same(10));
 
                     let resp = ui.add(picto_btn);
+                    if is_scanned_item {
+                        resp.scroll_to_me(Some(egui::Align::Center));
+                        ui.painter().rect_stroke(
+                            resp.rect.expand(2.0),
+                            egui::CornerRadius::same(12),
+                            egui::Stroke::new(2.0, egui::Color32::BLACK),
+                            egui::StrokeKind::Outside,
+                        );
+                    }
                     if resp.clicked() || apply_dwell_to_response(ui, dwell_state, item_id, &resp) {
                         state.selected_symbols.push(item.clone());
                         play_earcon(Earcon::Success);
@@ -666,14 +807,23 @@ pub fn render_aac_board_view(
                 // 1. Bouton "Valider et Parler"
                 let speak_idx = items_in_cat.len();
                 if speak_idx > 0 && speak_idx % 5 == 0 { ui.end_row(); }
-                let is_scanned_speak = state.scanning_enabled && state.scan_in_items && state.scan_item_index == speak_idx;
+                let is_scanned_speak = state.scan_in_items && state.scan_item_index == speak_idx;
                 let speak_id = ui.make_persistent_id("dwell_aac_item_speak_validate");
                 let speak_btn = egui::Button::new(egui::RichText::new(t!("aac.btn_validate_speak")).size(13.0).strong())
                     .min_size(egui::vec2(110.0, 70.0)).wrap().fill(theme.control_bg)
-                    .stroke(egui::Stroke::new(if is_scanned_speak { 3.5 } else { 1.5 }, if is_scanned_speak { egui::Color32::from_rgb(0, 230, 118) } else { theme.border }))
+                    .stroke(egui::Stroke::new(if is_scanned_speak { 3.5 } else { 1.5 }, if is_scanned_speak { egui::Color32::WHITE } else { theme.border }))
                     .corner_radius(egui::CornerRadius::same(10));
 
                 let speak_resp = ui.add_enabled(!state.selected_symbols.is_empty(), speak_btn);
+                if is_scanned_speak {
+                    speak_resp.scroll_to_me(Some(egui::Align::Center));
+                    ui.painter().rect_stroke(
+                        speak_resp.rect.expand(2.0),
+                        egui::CornerRadius::same(12),
+                        egui::Stroke::new(2.0, egui::Color32::BLACK),
+                        egui::StrokeKind::Outside,
+                    );
+                }
                 if (speak_resp.clicked() || apply_dwell_to_response(ui, dwell_state, speak_id, &speak_resp)) && !state.selected_symbols.is_empty() {
                     if let Some(ref expanded) = state.expanded_sentence {
                         output_event = Some(FloatingCardOutput::Speak(expanded.clone()));
@@ -691,13 +841,23 @@ pub fn render_aac_board_view(
                 // 2. Bouton "Effacer dernier" (Backspace)
                 let clear_last_idx = items_in_cat.len() + 1;
                 if clear_last_idx > 0 && clear_last_idx % 5 == 0 { ui.end_row(); }
-                let is_scanned_clear = state.scanning_enabled && state.scan_in_items && state.scan_item_index == clear_last_idx;
-                let clear_id = ui.make_persistent_id("dwell_aac_item_clear_last");let clear_btn = egui::Button::new(egui::RichText::new(t!("aac.btn_clear_last")).size(13.0).strong())
+                let is_scanned_clear = state.scan_in_items && state.scan_item_index == clear_last_idx;
+                let clear_id = ui.make_persistent_id("dwell_aac_item_clear_last");
+                let clear_btn = egui::Button::new(egui::RichText::new(t!("aac.btn_clear_last")).size(13.0).strong())
                     .min_size(egui::vec2(110.0, 70.0)).wrap().fill(theme.control_bg)
                     .stroke(egui::Stroke::new(if is_scanned_clear { 3.5 } else { 1.5 }, if is_scanned_clear { egui::Color32::WHITE } else { theme.border }))
                     .corner_radius(egui::CornerRadius::same(10));
 
                 let clear_resp = ui.add_enabled(!state.selected_symbols.is_empty(), clear_btn);
+                if is_scanned_clear {
+                    clear_resp.scroll_to_me(Some(egui::Align::Center));
+                    ui.painter().rect_stroke(
+                        clear_resp.rect.expand(2.0),
+                        egui::CornerRadius::same(12),
+                        egui::Stroke::new(2.0, egui::Color32::BLACK),
+                        egui::StrokeKind::Outside,
+                    );
+                }
                 if (clear_resp.clicked() || apply_dwell_to_response(ui, dwell_state, clear_id, &clear_resp)) && !state.selected_symbols.is_empty() {
                     if state.selected_symbols.pop().is_some() {
                         state.expanded_sentence = None;
@@ -708,7 +868,7 @@ pub fn render_aac_board_view(
                 // 3. Bouton "Retour"
                 let back_idx = items_in_cat.len() + 2;
                 if back_idx > 0 && back_idx % 5 == 0 { ui.end_row(); }
-                let is_scanned_back = state.scanning_enabled && state.scan_in_items && state.scan_item_index == back_idx;
+                let is_scanned_back = state.scan_in_items && state.scan_item_index == back_idx;
                 let back_id = ui.make_persistent_id("dwell_aac_item_back");
                 let back_btn = egui::Button::new(egui::RichText::new(t!("aac.btn_back_categories")).size(13.0).strong())
                     .min_size(egui::vec2(110.0, 70.0)).wrap().fill(theme.control_bg)
@@ -716,6 +876,15 @@ pub fn render_aac_board_view(
                     .corner_radius(egui::CornerRadius::same(10));
 
                 let back_resp = ui.add(back_btn);
+                if is_scanned_back {
+                    back_resp.scroll_to_me(Some(egui::Align::Center));
+                    ui.painter().rect_stroke(
+                        back_resp.rect.expand(2.0),
+                        egui::CornerRadius::same(12),
+                        egui::Stroke::new(2.0, egui::Color32::BLACK),
+                        egui::StrokeKind::Outside,
+                    );
+                }
                 if back_resp.clicked() || apply_dwell_to_response(ui, dwell_state, back_id, &back_resp) {
                     state.scan_in_items = false;
                     state.scan_item_index = 0;
@@ -1193,7 +1362,7 @@ fn get_default_predictions(lang: &str) -> Vec<String> {
     list.iter().map(|s| s.to_string()).collect()
 }
 
-fn get_active_app_language() -> String {
+pub(crate) fn get_active_app_language() -> String {
     let current_locale = rust_i18n::locale();
     current_locale.split(['-', '_']).next().unwrap_or("fr").to_lowercase()
 }
@@ -1413,6 +1582,9 @@ pub fn render_keyboard_view(
     dwell_state: &mut DwellState,
     theme: &ThemeColors,
 ) -> Option<FloatingCardOutput> {
+    let keyboard_nav_allowed = !crate::keyboard_hook::is_hover_mode_active()
+        || crate::keyboard_hook::is_subwindow_key_input_enabled();
+
     let mut state = {
         let mut guard = KEYBOARD_STATE.lock().unwrap_or_else(|e| e.into_inner());
         if guard.is_none() {
@@ -1438,7 +1610,7 @@ pub fn render_keyboard_view(
     let total_rows = 1 + letter_rows.len() + 1; // 1 (predictions) + 4 (lettres) + 1 (actions)
 
     // Avancement automatique du balayage (Auto-Scanning)
-    if state.scanning_enabled && !state.two_switch_mode && now.duration_since(state.last_scan_tick) >= state.scan_interval {
+    if keyboard_nav_allowed && state.scanning_enabled && !state.two_switch_mode && now.duration_since(state.last_scan_tick) >= state.scan_interval {
         state.last_scan_tick = now;
         match state.scan_stage {
             ScanningStage::Row => {
@@ -1457,9 +1629,13 @@ pub fn render_keyboard_view(
             }
         }
         ui.ctx().request_repaint();
+    } else if !keyboard_nav_allowed {
+        state.last_scan_tick = now;
     }
 
     // Navigation manuelle au clavier ordinaire (Tab, Shift+Tab, Flèches directionnelles)
+    let mut trigger_selected_key = false;
+    if keyboard_nav_allowed {
     let key_tab = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Tab));
     let key_shift_tab = ui.input_mut(|i| i.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab));
     let key_right = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight));
@@ -1543,7 +1719,6 @@ pub fn render_keyboard_view(
         i.key_pressed(egui::Key::Enter) || (!state.two_switch_mode && i.key_pressed(egui::Key::Space))
     });
 
-    let mut trigger_selected_key = false;
     if switch_pressed {
         state.last_scan_tick = now;
         match state.scan_stage {
@@ -1558,11 +1733,19 @@ pub fn render_keyboard_view(
         }
     }
 
-    // Échap pour remonter du niveau touche au niveau ligne
-    if ui.input(|i| i.key_pressed(egui::Key::Escape)) {
-        state.scan_stage = ScanningStage::Row;
-        state.current_col = 0;
-        play_earcon(Earcon::Navigation);
+    // Échap pour remonter du niveau touche au niveau ligne, puis au hover mode
+    let key_escape_kbd = ui.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+    if key_escape_kbd {
+        if state.scan_stage == ScanningStage::Key {
+            state.scan_stage = ScanningStage::Row;
+            state.current_col = 0;
+            play_earcon(Earcon::Navigation);
+            ui.ctx().request_repaint();
+        } else {
+            // Déjà au niveau des lignes : retour au hover mode
+            crate::keyboard_hook::broadcast_hover_nav_event(crate::types::SwitchKeyEvent::Escape);
+        }
+    }
     }
 
     // 1. Zone d'affichage du texte composé

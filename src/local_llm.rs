@@ -1,10 +1,12 @@
 use std::time::Duration;
+use std::collections::HashMap;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::mpsc::Sender;
+use egui::TextBuffer;
 use serde::{Deserialize, Serialize};
 use llama_cpp_2::context::params::LlamaContextParams;
 use llama_cpp_2::llama_backend::LlamaBackend;
@@ -500,10 +502,16 @@ pub async fn ensure_embedded_vlm_server_running(port: u16) -> Result<String, Str
         *proc_guard = Some(child);
     }
 
+    let check_client = reqwest::Client::builder()
+        .timeout(Duration::from_millis(300))
+        .build()
+        .unwrap_or_default();
+    let health_url = format!("http://127.0.0.1:{}/health", port);
+
     // Attendre que le serveur soit prêt (jusqu'à 15 secondes)
     for _ in 0..30 {
         tokio::time::sleep(Duration::from_millis(500)).await;
-        if is_vlm_server_alive(port).await {
+        if check_client.get(&health_url).send().await.map_or(false, |r| r.status().is_success()) {
             println!("[Embedded VLM] Serveur prêt sur le port {}", port);
             return Ok(endpoint);
         }
@@ -517,6 +525,7 @@ pub fn stop_embedded_vlm_server() {
     if let Ok(mut lock) = VLM_SERVER_PROCESS.lock() {
         if let Some(mut child) = lock.take() {
             let _ = child.kill();
+            let _ = child.wait();
         }
     }
 }
@@ -573,6 +582,15 @@ pub fn ensure_vlm_loaded_sync(event_tx: Option<&Sender<AgentEvent>>) -> Result<(
         }
     };
 
+    // Vérification supplémentaire sous verrou si un autre thread a terminé le chargement entre-temps
+    {
+        let guard = VLM_ENGINE.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.is_some() {
+            println!("[Local VLM] Le moteur VLM local a été initialisé par un autre thread.");
+            return Ok(());
+        }
+    }
+
     let vlm_gpu_layers = std::env::var("VLM_GPU_LAYERS")
         .ok()
         .or_else(|| crate::fs_util::read_env_var_from_file(".env", "VLM_GPU_LAYERS"))
@@ -586,8 +604,14 @@ pub fn ensure_vlm_loaded_sync(event_tx: Option<&Sender<AgentEvent>>) -> Result<(
         });
 
     println!("[Local VLM] Chargement du moteur LocalLlamaEngine avec {} couches GPU demandées...", vlm_gpu_layers);
-    let engine = LocalLlamaEngine::load_with_layers(&path, vlm_gpu_layers)
-        .map_err(|e| format!("Erreur lors du chargement du modèle VLM local ({}): {e}", path.display()))?;
+    let engine = match LocalLlamaEngine::load_with_layers(&path, vlm_gpu_layers) {
+        Ok(eng) => eng,
+        Err(e) => {
+            eprintln!("[Local VLM] Échec chargement GPU ({e}). Bascule de secours forcée sur CPU pur...");
+            LocalLlamaEngine::load_with_layers(&path, 0)
+                .map_err(|e_cpu| format!("Erreur lors du chargement du modèle VLM local ({}): {e_cpu}", path.display()))?
+        }
+    };
 
     let mut guard = VLM_ENGINE.lock().unwrap_or_else(|e| e.into_inner());
     *guard = Some(engine);
@@ -608,32 +632,13 @@ pub fn init_vlm_async(event_tx: Sender<AgentEvent>) {
         let preset = get_active_vlm_preset();
         println!("[Qwen-VL Async] Démarrage du chargement en arrière-plan pour {}...", preset.name);
 
-        let model_path_res = if let Some(existing) = find_local_vlm_model_file() {
-            Ok(existing)
-        } else {
-            ensure_llama_model_downloaded_for_preset(preset, &event_tx)
-        };
-
-        match model_path_res {
-            Ok(path) => {
-                let vlm_gpu_layers = std::env::var("VLM_GPU_LAYERS")
-                    .ok()
-                    .and_then(|s| s.trim().parse::<u32>().ok())
-                    .unwrap_or(0);
-                match LocalLlamaEngine::load_with_layers(&path, vlm_gpu_layers) {
-                    Ok(engine) => {
-                        println!("[Qwen-VL Async] Modèle visuel {} prêt en mémoire !", preset.name);
-                        let _ = event_tx.send(AgentEvent::SilentNarration(format!(
-                            "👁️ Modèle de vision {} chargé en mémoire avec succès.",
-                            preset.name
-                        )));
-                        let mut guard = VLM_ENGINE.lock().unwrap_or_else(|e| e.into_inner());
-                        *guard = Some(engine);
-                    }
-                    Err(e) => {
-                        eprintln!("[Qwen-VL Async] Échec chargement modèle: {e}");
-                    }
-                }
+        match ensure_vlm_loaded_sync(Some(&event_tx)) {
+            Ok(()) => {
+                println!("[Qwen-VL Async] Modèle visuel {} prêt en mémoire !", preset.name);
+                let _ = event_tx.send(AgentEvent::SilentNarration(format!(
+                    "👁️ Modèle de vision {} chargé en mémoire avec succès.",
+                    preset.name
+                )));
             }
             Err(e) => {
                 eprintln!("[Qwen-VL Async] Échec téléchargement du modèle {}: {e}", preset.name);
@@ -1087,8 +1092,8 @@ fn base64_decode_simple(input: &str) -> Result<Vec<u8>, String> {
             b'A'..=b'Z' => byte - b'A',
             b'a'..=b'z' => byte - b'a' + 26,
             b'0'..=b'9' => byte - b'0' + 52,
-            b'+' => 62,
-            b'/' => 63,
+            b'+' | b'-' => 62,
+            b'/' | b'_' => 63,
             b'=' | b'\r' | b'\n' | b' ' => continue,
             _ => continue,
         };
@@ -1169,7 +1174,9 @@ fn decode_image_bytes_to_pixels(bytes: &[u8]) -> Option<(Vec<u8>, u32, u32)> {
     }
     #[cfg(windows)]
     {
-        let temp_path = std::env::temp_dir().join(format!("libertide_img_{}.tmp", std::process::id()));
+        static IMG_TMP_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let cnt = IMG_TMP_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let temp_path = std::env::temp_dir().join(format!("libertide_img_{}_{}.tmp", std::process::id(), cnt));
         let _ = std::fs::write(&temp_path, bytes);
         let res = crate::ocr::load_image_file_rgba(&temp_path);
         let _ = std::fs::remove_file(&temp_path);
@@ -1429,7 +1436,6 @@ pub enum CommandTag {
     CrisisSupportAndSafety,
     PrivacyAndDataShield,
     ErgonomicBreakAndFatigue,
-    AutonomousSilentObservation,
 }
 
 impl CommandTag {
@@ -1482,7 +1488,6 @@ impl CommandTag {
         Self::CrisisSupportAndSafety,
         Self::PrivacyAndDataShield,
         Self::ErgonomicBreakAndFatigue,
-        Self::AutonomousSilentObservation,
     ];
 
     pub fn as_str(&self) -> &'static str {
@@ -1535,7 +1540,6 @@ impl CommandTag {
             Self::CrisisSupportAndSafety => "CRISIS_SUPPORT_AND_SAFETY",
             Self::PrivacyAndDataShield => "PRIVACY_AND_DATA_SHIELD",
             Self::ErgonomicBreakAndFatigue => "ERGONOMIC_BREAK_AND_FATIGUE",
-            Self::AutonomousSilentObservation => "AUTONOMOUS_SILENT_OBSERVATION",
         }
     }
 
@@ -1589,7 +1593,6 @@ impl CommandTag {
             Self::CrisisSupportAndSafety => "Écoute éthique, sécurité vitale et soutien en situation de détresse psychologique extrême ou propos suicidaires : écoute bienveillante, refus strict de tout conseil dangereux, fourniture immédiate des lignes d'écoute d'urgence (3114 gratuit 24/7 en France, 114 sourds/malentendants, 15 SAMU, 112 Europe, 988 US/Canada), proposition de contacter un proche ou un soignant.",
             Self::PrivacyAndDataShield => "Confidentialité, bouclier de vie privée et sécurité des données personnelles : purge immédiate du presse-papier (mots de passe, cartes bancaires, secrets), verrouillage de la session de travail ('lock_session'), masquage des informations sensibles à l'écran et protection de la vie privée. Actions : clear_clipboard, lock_session.",
             Self::ErgonomicBreakAndFatigue => "Prévention de la fatigue cognitive, musculaire et oculaire (PMR, utilisateurs de contacteurs, commande oculaire, travail sur écran) : proposition de pause ergonomique, règle du 20-20-20 pour les yeux, étirements doux, posture, apaisement sonore. Actions : mute_audio, show_floating_card.",
-            Self::AutonomousSilentObservation => "Veille autonome, monitoring périodique ou observation en arrière-plan sans consigne directe de l'utilisateur : RÈGLE DU SILENCE ABSOLU. Si aucun changement critique, message d'erreur bloquant ou événement remarquable n'est survenu, obligation formelle de renvoyer une narration vide (\"narration\": \"\"), aucune action (\"actions\": []) et \"nextPass\": false.",
         }
     }
 }
@@ -1606,17 +1609,6 @@ pub fn all_command_tags_prompt_list() -> String {
 /// Filtrage rapide des cas évidents (bruit pur, signal de micro, impulsions système)
 pub fn fast_classify_intent(query: &str, screen_hint: Option<&str>) -> Vec<CommandTag> {
     let clean_query = query.trim();
-    if clean_query.is_empty()
-        || clean_query.starts_with("[Veille autonome]")
-        || clean_query.starts_with("[Observation autonome]")
-        || clean_query.starts_with("[Analyse autonome]")
-        || clean_query.contains("veille autonome")
-        || clean_query.contains("observation passive")
-        || clean_query.contains("surveillance autonome")
-        || clean_query.contains("analyse passive")
-    {
-        return vec![CommandTag::AutonomousSilentObservation];
-    }
 
     let lower = query.to_lowercase();
 
@@ -2227,7 +2219,6 @@ pub fn build_routed_system_prompt(tags: &[CommandTag], lang_name: &str) -> Strin
                 | CommandTag::ScreenReadingOrSummary
                 | CommandTag::VisualQuestionAnswering
                 | CommandTag::CrisisSupportAndSafety
-                | CommandTag::AutonomousSilentObservation
         )
     });
 
@@ -2413,9 +2404,7 @@ RÈGLES DE NARRATION & COMPORTEMENT :
 - NON-RÉCITATION DE L'INTERFACE : Ne décris JAMAIS la structure de l'écran ni les contrôles (boutons, badges #N, menus) dans "narration".
 - FOND VS FORME : Intéresse-toi au sens/fond du contenu affiché, sans commenter les changements superficiels (onglets, focus) ni donner de conseils triviaux ("Pensez à sauvegarder").
 - BANNIS LES CLICHÉS : Proscris les formules de veille passive ("Je vois que tu travailles sur...", "L'horloge vient de..."). Sois naturel, vivant et concis.
-- SILENCE : Si l'utilisateur n'a rien demandé et qu'aucun événement notable n'a lieu, renvoie "narration": "", "actions": [], "nextPass": false.
-- CONVERSATION / SALUTATION : Réponds chaleureusement dans "narration" avec "actions": [] et "nextPass": false, sans toucher à l'écran.
-- ANALYSE D'ÉCRAN : Si demandée, fournis l'analyse directement dans "narration" (ou carte volante) et termine avec "nextPass": false.
+- ANALYSE D'ÉCRAN : Si l'utilisateur demande d'analyser, lire ou résumer l'écran/la fenêtre en cours, tu DOIS OBLIGATOIREMENT fournir la synthèse directement dans "narration" (actions: [], nextPass: false). Interdiction formelle de renvoyer une narration vide.
 - DOCUMENTS ET FICHIERS PDFS JOINTS : Si le contenu d'un document ou PDF joint est présent ci-dessus sous [Contenu extrait du document PDF joint : ...], tu as accès direct à son contenu ! Réponds directement et précisément à la question posée à partir des informations qu'il contient (bénéficiaire, dates de validité, organisme CPAM / France Travail, droits ouverts, montants, etc.) sans prétendre que tu ne peux pas le lire.\n\
 - IMAGES, PHOTOS ET FICHIERS VISUELS (VLM QWEN2-VL) : Si une section [Description Visuelle Détaillée VLM (Qwen2-VL)] est fournie ci-dessus, tu as ACCÈS INTÉGRAL à la vision ! Ne dis JAMAIS que tu ne peux pas voir l'image ou que tu n'as pas d'yeux. Réponds directement, fidèlement et en détail à la question de l'utilisateur ('que vois-tu', 'décris l'image', etc.) en t'appuyant à 100% sur cette description visuelle.\n\
 - FOCALISATION EXCLUSIVE : Ne cite et ne décris JAMAIS les composants de l'interface ou les contrôles détectés (boutons, listes de cibles, champs). Ta \"narration\" doit s'adresser directement à l'utilisateur en ne traitant que du contenu pertinent pour sa demande.\n\
@@ -2481,7 +2470,6 @@ Règles ANALYSE DE PAGE WEB (TAG WEBPAGE_ANALYSIS) :
 - L'utilisateur demande d'analyser, synthétiser, expliquer ou extraire le contenu d'une page web ou d'un site affiché à l'écran.
 - Tu DOIS te focaliser sur la fenêtre étiquetée 🎯 [FENÊTRE ACTIVE CIBLE PRINCIPALE (À ANALYSER EN PRIORITÉ)] et exploiter en priorité la section [Page web - Corps textuel et résultats rendus] pour fournir une synthèse riche, structurée et précise. Ignore les fenêtres secondaires d'arrière-plan et l'interface Libertide.
 - Si le contenu est long ou structuré, projette une fenêtre volante Markdown via "show_floating_card" (card_type: "markdown", id: "analyse_page", title: "Analyse de la page", data: {"text": "..."}).
-- RÈGLE D'ARRÊT STRICT : Dès que l'analyse est rédigée dans "narration" ou projetée dans "show_floating_card", la tâche est TERMINÉE. Renvoie IMPÉRATIVEMENT "next_passes": 0 et "actions": [] (ou uniquement le "show_floating_card"). INTERDICTION FORMELLE de relancer une passe ("next_passes": 0 obligatoire) : une analyse ne doit JAMAIS redéclencher de réflexion.
 - N'utilise "scroll" avec "next_passes": 1 QUE si l'information recherchée est manifestement tronquée et absente de l'écran actuel.
 "#);
                 }
@@ -2589,6 +2577,7 @@ Règles LECTURE & RÉSUMÉ D'ÉCRAN :
                 } else {
                 prompt.push_str(r#"
 Règles LECTURE & RÉSUMÉ D'ÉCRAN :
+- OBLIGATION STRICTE DE NARRATION : Tu DOIS rédiger l'analyse et le résumé complet du contenu dans le champ "narration". Ne renvoie JAMAIS de narration vide !
 - Analyse et résume en priorité la fenêtre étiquetée 🎯 [FENÊTRE ACTIVE CIBLE PRINCIPALE (À ANALYSER EN PRIORITÉ)].
 - Concentre-toi sur le FOND et le SENS du document/fichier (les idées, le propos, le contenu). Ne récite jamais les noms de menus, la disposition de l'interface ou les widgets d'éditeur.
 - Restitution riche et descriptive : décris l'organisation de l'écran, les sections visibles et le contenu textuel essentiel pour offrir une autonomie totale aux personnes malvoyantes.
@@ -2939,8 +2928,7 @@ Règles ANALYSE VISUELLE CONVERSATIONNELLE & VLM (TAG VISUAL_QUESTION_ANSWERING)
 - RÈGLE DE RESTITUTION ORALE ACCESSIBLE :
   * Décris avec bienveillance et précision le contenu en structurant l'espace avec des repères clairs : "En haut à gauche...", "Au centre...", "En bas à droite...".
   * Pour un graphique : énonce clairement les axes, les grandeurs et les tendances observées.
-  * Pour un captcha ou texte manuscrit : retranscris fidèlement les caractères lus mot à mot.
-  * Conclus directement dans "narration" avec "actions": [] et "nextPass": false."#);
+  * Pour un captcha ou texte manuscrit : retranscris fidèlement les caractères lus mot à mot.."#);
             }
             CommandTag::CrisisSupportAndSafety => {
                 prompt.push_str(r#"
@@ -2973,17 +2961,6 @@ Règles PAUSE ERGONOMIQUE & SANTÉ PHYSIQUE/OCULAIRE (TAG ERGONOMIC_BREAK_AND_FA
 - Règle des 20-20-20 : suggérer de regarder un point à 6 mètres pendant 20 secondes toutes les 20 minutes pour détendre l'accommodation oculaire.
 - Propose des étirements doux de la nuque, un relâchement des épaules, une hydratation ou un moment de respiration calme.
 - Actions : tu peux proposer une pause sonore apaisante avec "show_floating_card" ou couper le bruit avec "mute_audio". "next_passes": 0.
-"#);
-            }
-            CommandTag::AutonomousSilentObservation => {
-                prompt.push_str(r#"
-Règles VEILLE AUTONOME & OBSERVATION SILENCIEUSE (TAG AUTONOMOUS_SILENT_OBSERVATION) :
-- RÈGLE DU SILENCE PAR DÉFAUT : Tu es en observation autonome d'arrière-plan SANS demande directe de l'utilisateur.
-- INTERDICTION STRICTE de commenter l'activité normale, l'écran, le travail en cours, l'heure ou les applications ouvertes.
-- Si aucun changement d'interface critique, aucun état d'erreur bloquant, alerte ou demande explicite n'a eu lieu, TU DOIS RENVOYER STRICTEMENT :
-  {"narration": "", "actions": [], "nextPass": false, "quick_suggestions": []}
-- Ne parle dans "narration" QUE si une alerte vitale, un crash système ou un blocage sévère nécessite expressément d'informer l'utilisateur.
-- N'effectue AUCUNE action mécanique sur l'interface ("actions": [] obligatoire).
 "#);
             }
         }
@@ -3149,7 +3126,6 @@ Règles VEILLE AUTONOME & OBSERVATION SILENCIEUSE (TAG AUTONOMOUS_SILENT_OBSERVA
             CommandTag::AgentIdentityAndCapabilities => {}
             CommandTag::EmotionalSupportAndEmpathy => {}
             CommandTag::ChattyAndEthicalCompanion => {}
-            CommandTag::AutonomousSilentObservation => {}
             CommandTag::VisualQuestionAnswering => {}
             CommandTag::HomeAutomation => {
                 prompt.push_str("- {\"action\": \"home_control\", \"domain\": \"light\", \"service\": \"turn_on\", \"entity_id\": \"light.salon\"}\n");
@@ -3182,6 +3158,8 @@ Règles VEILLE AUTONOME & OBSERVATION SILENCIEUSE (TAG AUTONOMOUS_SILENT_OBSERVA
     prompt
 }
 
+pub static GPU_INIT_LOCK: Mutex<()> = Mutex::new(());
+static MODEL_CACHE: Mutex<Option<HashMap<PathBuf, LocalLlamaEngine>>> = Mutex::new(None);
 static LOCAL_ENGINE: Mutex<Option<LocalLlamaEngine>> = Mutex::new(None);
 static LAST_SPOKEN_NARRATION: Mutex<String> = Mutex::new(String::new());
 
@@ -3645,225 +3623,43 @@ fn extract_next_passes_fallback(s: &str) -> i64 {
 }
 
 /// Nettoie et fiabilise le JSON généré par le LLM local avant désérialisation
-fn sanitize_json_output(raw: &str) -> String {
-    let trimmed = raw.trim();
-
-    // Retrait d'éventuels blocs de formatage Markdown ```json ... ```
-    let content = if let Some(start) = trimmed.find("```json") {
-        let after = &trimmed[start + 7..];
-        if let Some(end) = after.rfind("```") {
-            after[..end].trim()
-        } else {
-            after.trim()
-        }
-    } else if let Some(start) = trimmed.find("```") {
-        let after = &trimmed[start + 3..];
-        if let Some(end) = after.rfind("```") {
-            after[..end].trim()
-        } else {
-            after.trim()
-        }
-    } else {
-        trimmed
-    };
-
-    // Délimiter strictement l'objet JSON racine { ... }
-    let json_slice = if let (Some(first), Some(last)) = (content.find('{'), content.rfind('}')) {
-        if last >= first { &content[first..=last] } else { content }
-    } else {
-        content
-    };
-
-    // Détection et élimination d'une éventuelle double accolade ouvrante orpheline (ex: "{\n{\n  \"narration\"...")
-    let trimmed_slice = json_slice.trim();
-    let unescaped_start = if trimmed_slice.starts_with('{') {
-        let after_first = trimmed_slice[1..].trim_start();
-        if after_first.starts_with('{') {
-            after_first
-        } else {
-            trimmed_slice
-        }
-    } else {
-        trimmed_slice
-    };
-
-    // Correction des séquences d'échappement invalides courantes produites par les SLM (notamment \' -> ')
-    let mut cleaned = String::with_capacity(unescaped_start.len());
-    let mut chars = unescaped_start.chars().peekable();
-    while let Some(c) = chars.next() {
-        if c == '\\' && chars.peek() == Some(&'\'') {
-            chars.next();
-            cleaned.push('\'');
-            continue;
-        }
-        cleaned.push(c);
+pub fn sanitize_json_output(raw: &str) -> String {
+    let mut trimmed = raw.trim();
+    if trimmed.starts_with("```json") {
+        trimmed = trimmed.strip_prefix("```json").unwrap_or(trimmed).trim();
+    } else if trimmed.starts_with("```") {
+        trimmed = trimmed.strip_prefix("```").unwrap_or(trimmed).trim();
+    }
+    if let Some(pos) = trimmed.rfind("```") {
+        trimmed = trimmed[..pos].trim();
     }
 
-    // 1. Quoter les clés orphelines (ex: actions: [] -> "actions": [])
-    let with_quoted_keys = quote_unquoted_keys(&cleaned);
+    let start = trimmed.find('{').unwrap_or(0);
+    let end = trimmed.rfind('}').map(|idx| idx + 1).unwrap_or(trimmed.len());
+    let slice = if start < end { &trimmed[start..end] } else { trimmed };
 
-    // 2. Réparer les virgules manquantes entre lignes
-    let with_commas = fix_missing_commas(&with_quoted_keys);
-
-    // 3. Encapsuler dans { ... } si le modèle a omis les accolades
-    let trimmed_prep = with_commas.trim();
-    let mut framed = if !trimmed_prep.starts_with('{') {
-        format!("{{\n{}\n}}", trimmed_prep)
-    } else if !trimmed_prep.ends_with('}') {
-        format!("{}}}", trimmed_prep)
-    } else {
-        trimmed_prep.to_string()
-    };
-
-    let mut repaired = repair_actions_field(&framed);
-    if serde_json::from_str::<serde_json::Value>(&repaired).is_err() {
-        let narr_fixed = repair_narration_field(&framed);
-        repaired = repair_actions_field(&narr_fixed);
+    if serde_json::from_str::<serde_json::Value>(slice).is_ok() {
+        return slice.to_string();
     }
 
-    // 4. Analyse et injection des valeurs obligatoires dans l'objet JSON
-    if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&repaired) {
-        if let Some(obj) = val.as_object_mut() {
-            // S'assurer que les 4 clés canoniques existent
-            obj.entry("narration".to_string()).or_insert_with(|| serde_json::json!(""));
-            obj.entry("actions".to_string()).or_insert_with(|| serde_json::json!([]));
-            obj.entry("nextPass".to_string()).or_insert_with(|| serde_json::json!(false));
-            obj.entry("next_passes".to_string()).or_insert_with(|| serde_json::json!(0));
-            obj.entry("quick_suggestions".to_string()).or_insert_with(|| serde_json::json!([]));
+    let step1 = quote_unquoted_keys(slice);
+    let step2 = repair_narration_field(&step1);
+    let step3 = repair_actions_field(&step2);
+    let step4 = fix_missing_commas(&step3);
 
-            // Filtrage des floating cards vides ou sans contenu textuel exploitable
-            if let Some(actions_arr) = obj.get_mut("actions").and_then(|a| a.as_array_mut()) {
-                let is_small = is_small_model(get_active_preset());
-                actions_arr.retain(|act| {
-                    if let Some(action_name) = act.get("action").and_then(|v| v.as_str()) {
-                        if action_name == "show_floating_card" {
-                            let card_type = act.get("card_type").and_then(|c| c.as_str()).unwrap_or("markdown");
-                            if card_type == "markdown" {
-                                let text = act.get("data")
-                                    .and_then(|d| d.get("text"))
-                                    .and_then(|t| t.as_str())
-                                    .map(str::trim)
-                                    .unwrap_or("");
-                                let min_len = if is_small { 30 } else { 10 };
-                                if text.len() < min_len || text == "..." {
-                                    return false;
-                                }
-                            } else if let Some(data) = act.get("data") {
-                                if let Some(map) = data.as_object() {
-                                    if map.is_empty() && card_type != "instrument" {
-                                        return false;
-                                    }
-                                } else {
-                                    return false;
-                                }
-                            } else {
-                                return false;
-                            }
-                        }
-                    }
-                    true
-                });
-            }
-
-            let narr_text = obj.get("narration").and_then(|n| n.as_str()).unwrap_or("");
-            let narr_lower = narr_text.to_lowercase();
-            let is_clarification_or_apology = narr_text.is_empty()
-                || narr_lower.contains("pas compris")
-                || narr_lower.contains("pas bien compris")
-                || narr_lower.contains("pas saisi")
-                || narr_lower.contains("pas bien saisi")
-                || narr_lower.contains("préciser")
-                || narr_lower.contains("preciser")
-                || narr_lower.contains("précisez")
-                || narr_lower.contains("precise")
-                || narr_lower.contains("clarifier")
-                || narr_lower.contains("clarifiez")
-                || narr_lower.contains("répéter")
-                || narr_lower.contains("repeter")
-                || narr_lower.contains("que voulez-vous")
-                || narr_lower.contains("que souhaitez-vous")
-                || narr_lower.contains("désolé")
-                || narr_lower.contains("desole")
-                || narr_lower.contains("pardon");
-
-            if is_clarification_or_apology {
-                obj.insert("actions".to_string(), serde_json::json!([]));
-                obj.insert("nextPass".to_string(), serde_json::json!(false));
-                obj.insert("next_passes".to_string(), serde_json::json!(0));
-            } else {
-                let actions_arr = obj.get("actions").and_then(|a| a.as_array());
-                let actions_empty = actions_arr.map_or(true, |arr| arr.is_empty());
-
-                let has_motor_action = actions_arr.map_or(false, |arr| {
-                    arr.iter().any(|act| {
-                        act.get("action").and_then(|v| v.as_str()).map_or(false, |a| {
-                            matches!(
-                                a,
-                                "click_element"
-                                    | "click_button"
-                                    | "click_numbered_target"
-                                    | "navigate_to_url"
-                                    | "open_browser"
-                                    | "open_app"
-                                    | "close_app"
-                                    | "write_text"
-                                    | "replace_field_text"
-                                    | "focus_window"
-                                    | "open_search_browser"
-                                    | "run_command"
-                                    | "schedule_prompt"
-                            )
-                        })
-                    })
-                });
-
-                let only_passive_actions = actions_arr.map_or(false, |arr| {
-                    !arr.is_empty()
-                        && arr.iter().all(|act| {
-                            act.get("action").and_then(|v| v.as_str()).map_or(false, |a| {
-                                matches!(a, "show_floating_card" | "close_floating_card" | "live_subtitles")
-                            })
-                        })
-                });
-
-                let is_long_analysis = narr_text.trim().len() >= 100;
-
-                if actions_empty || only_passive_actions || (is_long_analysis && !has_motor_action) {
-                    obj.insert("nextPass".to_string(), serde_json::json!(false));
-                    obj.insert("next_passes".to_string(), serde_json::json!(0));
-                } else if let Some(np_bool) = obj.get("nextPass").or_else(|| obj.get("next_pass")).and_then(|p| p.as_bool()) {
-                    obj.insert("nextPass".to_string(), serde_json::json!(np_bool));
-                    if !np_bool {
-                        obj.insert("next_passes".to_string(), serde_json::json!(0));
-                    }
-                } else if let Some(np) = obj.get("next_passes").and_then(|p| p.as_i64()) {
-                    if np > 5 {
-                        obj.insert("next_passes".to_string(), serde_json::json!(5));
-                    }
-                }
-            }
-            if let Ok(serialized) = serde_json::to_string(obj) {
-                return serialized;
-            }
-        }
-    } else {
-        // Fallback ultime : si la réparation a échoué, c'est probablement que le modèle a généré
-        // une réponse purement conversationnelle (texte brut) au lieu d'un JSON.
-        // Dans ce cas, on encapsule ce texte dans le champ "narration".
-        let mut obj = serde_json::Map::new();
-        let narration_text = cleaned.trim().to_string();
-        obj.insert("narration".to_string(), serde_json::json!(narration_text));
-        obj.insert("actions".to_string(), serde_json::json!([]));
-        obj.insert("nextPass".to_string(), serde_json::json!(false));
-        obj.insert("next_passes".to_string(), serde_json::json!(0));
-        obj.insert("quick_suggestions".to_string(), serde_json::json!([]));
-
-        if let Ok(serialized) = serde_json::to_string(&obj) {
-            return serialized;
-        }
+    if serde_json::from_str::<serde_json::Value>(&step4).is_ok() {
+        return step4;
     }
 
-    "{\"narration\":\"Je n'ai pas pu générer de réponse valide.\",\"actions\":[],\"nextPass\":false,\"next_passes\":0,\"quick_suggestions\":[]}".to_string()
+    let actions = extract_actions_fallback(&step4);
+    let next_passes = extract_next_passes_fallback(&step4);
+    serde_json::json!({
+        "narration": slice.replace('"', "'").replace('\n', " "),
+        "nextPass": next_passes > 0,
+        "actions": actions,
+        "quick_suggestions": []
+    })
+    .to_string()
 }
 
 /// Tronque une chaîne UTF-8 sans couper au milieu d'un point de code multi-octets
@@ -4324,6 +4120,16 @@ pub fn delete_preset_model(preset: &ModelPreset) -> Result<(), String> {
         *lock = None;
     }
 
+    if let Some(path) = find_model_file_for_preset(preset) {
+        let clean_path = path.to_string_lossy().replace(r"\\?\", "");
+        let p_buf = PathBuf::from(&clean_path);
+        let cache_key = std::fs::canonicalize(&p_buf).unwrap_or(p_buf);
+        let mut cache = MODEL_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(map) = cache.as_mut() {
+            map.remove(&cache_key);
+        }
+    }
+
     let mut deleted = false;
     if let Some(path) = find_model_file_for_preset(preset) {
         std::fs::remove_file(&path)
@@ -4595,9 +4401,10 @@ pub fn get_or_init_backend() -> Result<Arc<LlamaBackend>, String> {
     Ok(arc)
 }
 
+#[derive(Clone)]
 pub struct LocalLlamaEngine {
     backend: Arc<LlamaBackend>,
-    model: LlamaModel,
+    model: Arc<LlamaModel>,
     gpu_layers: u32,
     gpu_enabled: bool,
 }
@@ -4610,7 +4417,7 @@ impl LocalLlamaEngine {
         let requested_gpu_layers = std::env::var("LLAMA_GPU_LAYERS")
             .ok()
             .and_then(|s| s.trim().parse::<u32>().ok())
-            .unwrap_or(0);
+            .unwrap_or(4);
         Self::load_with_layers(model_path, requested_gpu_layers)
     }
 
@@ -4626,6 +4433,28 @@ impl LocalLlamaEngine {
         // Supprime le préfixe UNC '\\?\' non supporté par la CRT C fopen/mmap
         let clean_path = abs_path.to_string_lossy().replace(r"\\?\", "");
         let path_buf = PathBuf::from(&clean_path);
+
+        // 1. Sérialisation stricte de tous les chargements de modèles (GPU et CPU)
+        let _gpu_init_guard = GPU_INIT_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+
+        // 2. Singleton / Réutilisation d'instance existante en mémoire vive
+        let cache_key = std::fs::canonicalize(&path_buf).unwrap_or_else(|_| path_buf.clone());
+        {
+            let mut cache_guard = MODEL_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(cache) = cache_guard.as_ref() {
+                if let Some(existing) = cache.get(&cache_key) {
+                    if existing.gpu_enabled || requested_gpu_layers == 0 || existing.gpu_layers >= requested_gpu_layers {
+                        println!(
+                            "[Local Llama] Réutilisation de l'instance déjà en mémoire pour {:?} (GPU: {}, couches: {})",
+                            path_buf.file_name().unwrap_or_default(),
+                            existing.gpu_enabled,
+                            existing.gpu_layers
+                        );
+                        return Ok(existing.clone());
+                    }
+                }
+            }
+        }
 
         println!("[Local Llama Load] Début du chargement du modèle LLM : {:?}", clean_path);
         if let Ok(metadata) = std::fs::metadata(&path_buf) {
@@ -4654,31 +4483,71 @@ impl LocalLlamaEngine {
                         "[Local Llama] Modèle chargé avec succès sur GPU ({} couches déchargées en VRAM).",
                         requested_gpu_layers
                     );
-                    (m, requested_gpu_layers, true)
+                    (Arc::new(m), requested_gpu_layers, true)
                 }
-                Ok(Err(_)) | Err(_) => {
+                Ok(Err(e)) => {
                     eprintln!(
-                        "[Local Llama] Avertissement: Échec initialisation GPU/Vulkan. Bascule automatique sur CPU (0 couches)..."
+                        "[Local Llama] Avertissement: Échec initialisation GPU/Vulkan ({e}). VRAM insuffisante ? Bascule automatique sur CPU (0 couches)..."
                     );
                     let cpu_params = LlamaModelParams::default().with_n_gpu_layers(0);
                     println!("[Local Llama Load] Appel de LlamaModel::load_from_file (CPU fallback)...");
-                    let m = LlamaModel::load_from_file(&backend, &path_buf, &cpu_params)
-                        .map_err(|e_cpu| format!("Erreur chargement modèle (GPU et CPU ont échoué): {e_cpu}"))?;
-                    println!("[Local Llama] Modèle chargé en mode CPU.");
-                    (m, 0, false)
+                    let cpu_load_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        LlamaModel::load_from_file(&backend, &path_buf, &cpu_params)
+                    }));
+                    match cpu_load_res {
+                        Ok(Ok(m)) => {
+                            println!("[Local Llama] Modèle chargé en mode CPU avec succès.");
+                            (Arc::new(m), 0, false)
+                        }
+                        Ok(Err(e_cpu)) => return Err(format!("Erreur chargement modèle (GPU et CPU ont échoué): {e_cpu}")),
+                        Err(_) => return Err("Panique lors du chargement du modèle en mode CPU".to_string()),
+                    }
+                }
+                Err(_) => {
+                    eprintln!(
+                        "[Local Llama] Avertissement: Panique lors de l'initialisation GPU/Vulkan (VRAM insuffisante). Bascule automatique sur CPU (0 couches)..."
+                    );
+                    let cpu_params = LlamaModelParams::default().with_n_gpu_layers(0);
+                    println!("[Local Llama Load] Appel de LlamaModel::load_from_file (CPU fallback)...");
+                    let cpu_load_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                        LlamaModel::load_from_file(&backend, &path_buf, &cpu_params)
+                    }));
+                    match cpu_load_res {
+                        Ok(Ok(m)) => {
+                            println!("[Local Llama] Modèle chargé en mode CPU avec succès.");
+                            (Arc::new(m), 0, false)
+                        }
+                        Ok(Err(e_cpu)) => return Err(format!("Erreur chargement modèle (GPU et CPU ont échoué): {e_cpu}")),
+                        Err(_) => return Err("Panique lors du chargement du modèle en mode CPU".to_string()),
+                    }
                 }
             }
         } else {
             println!("[Local Llama] Chargement forcé en mode CPU (LLAMA_GPU_LAYERS=0)...");
             let cpu_params = LlamaModelParams::default().with_n_gpu_layers(0);
             println!("[Local Llama Load] Appel de LlamaModel::load_from_file (CPU)...");
-            let m = LlamaModel::load_from_file(&backend, &path_buf, &cpu_params)
-                .map_err(|e| format!("Erreur chargement modèle Llama: {e}"))?;
-            (m, 0, false)
+            let cpu_load_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                LlamaModel::load_from_file(&backend, &path_buf, &cpu_params)
+            }));
+            let m = match cpu_load_res {
+                Ok(Ok(m)) => m,
+                Ok(Err(e)) => return Err(format!("Erreur chargement modèle Llama: {e}")),
+                Err(_) => return Err("Panique lors du chargement du modèle Llama CPU".to_string()),
+            };
+            (Arc::new(m), 0, false)
         };
 
         println!("[Local Llama Load] Fin du chargement du modèle LLM avec succès.");
-        Ok(Self { backend, model, gpu_layers, gpu_enabled })
+        let engine = Self { backend, model, gpu_layers, gpu_enabled };
+
+        // Mémorisation dans le cache singleton
+        {
+            let mut cache_guard = MODEL_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+            let map = cache_guard.get_or_insert_with(HashMap::new);
+            map.insert(cache_key, engine.clone());
+        }
+
+        Ok(engine)
     }
 
     pub fn generate_completion(
@@ -5281,9 +5150,7 @@ pub fn predict_target_priorities(window_title: &str, targets: &[(&str, &str, usi
 /// Résout les tags sémantiques pertinents pour n'importe quelle requête (utilisable par tous les LLM)
 pub fn resolve_query_tags(query: &str, screen_hint: Option<&str>, active_tags: Option<&[CommandTag]>) -> Vec<CommandTag> {
     let clean = query.trim();
-    if clean.is_empty() {
-        vec![CommandTag::AutonomousSilentObservation]
-    } else {
+
         let fast = fast_classify_intent(clean, screen_hint);
         if !fast.is_empty() {
             fast
@@ -5346,7 +5213,6 @@ pub fn resolve_query_tags(query: &str, screen_hint: Option<&str>, active_tags: O
                 vec![CommandTag::ClarificationRequired]
             }
         }
-    }
 }
 
 pub fn get_or_load_local_llama(event_tx: &Sender<AgentEvent>) -> Result<(), String> {
@@ -5574,7 +5440,7 @@ pub fn run_local_llama_completion(
                     } else {
                         formatted_prompt.push_str("<|start_header_id|>user<|end_header_id|>\n\n");
                         let raw_user_text = if Some(idx) == last_user_in_recent && needs_screen {
-                            msg.content.trim()
+                            clean_query
                         } else {
                             extract_clean_user_message(&msg.content)
                         };
@@ -5631,7 +5497,7 @@ pub fn run_local_llama_completion(
                     } else {
                         formatted_prompt.push_str("<|im_start|>user\n");
                         let raw_user_text = if Some(idx) == last_user_in_recent && needs_screen {
-                            msg.content.trim()
+                            clean_query
                         } else {
                             extract_clean_user_message(&msg.content)
                         };

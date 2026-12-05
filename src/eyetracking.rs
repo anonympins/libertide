@@ -439,9 +439,7 @@ pub fn perform_system_gaze_click() {
     eprintln!("[Eye-Tracking] Clic système physique déclenché à ({}, {})", cur_x, cur_y);
 
     #[cfg(windows)]
-    unsafe {
-        crate::ui::click_element(cur_x, cur_y, None, None);
-    }
+    crate::ui::click_element(cur_x, cur_y, None, None);
     #[cfg(not(windows))]
     {
         crate::ui::click_element(cur_x, cur_y, None, None);

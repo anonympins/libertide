@@ -59,6 +59,92 @@ pub static NUMBER_KEY_QUEUE: Mutex<Vec<char>> = Mutex::new(Vec::new());
 pub static SWITCH_LONG_PRESS_MS: AtomicU64 = AtomicU64::new(1100);
 pub static SWITCH_DEBOUNCE_MS: AtomicU64 = AtomicU64::new(180);
 
+pub static HOVER_MODE_ACTIVE: AtomicBool = AtomicBool::new(false);
+pub static SUBWINDOW_KEY_INPUT_ENABLED: AtomicBool = AtomicBool::new(false);
+static SUBWINDOW_INPUT_ENABLED_SINCE: Mutex<Option<Instant>> = Mutex::new(None);
+
+pub fn is_hover_mode_active() -> bool {
+    HOVER_MODE_ACTIVE.load(Ordering::Relaxed) || SWITCH_HOOK_ENABLED.load(Ordering::Relaxed)
+}
+
+pub fn set_hover_mode_active(active: bool) {
+    HOVER_MODE_ACTIVE.store(active, Ordering::SeqCst);
+    if !active {
+        set_subwindow_key_input_enabled(false);
+    }
+}
+
+pub fn is_subwindow_key_input_enabled() -> bool {
+    if !SUBWINDOW_KEY_INPUT_ENABLED.load(Ordering::Relaxed) {
+        return false;
+    }
+    if let Ok(guard) = SUBWINDOW_INPUT_ENABLED_SINCE.lock() {
+        if let Some(since) = *guard {
+            if since.elapsed() < Duration::from_millis(250) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+pub fn set_subwindow_key_input_enabled(enabled: bool) {
+    SUBWINDOW_KEY_INPUT_ENABLED.store(enabled, Ordering::SeqCst);
+    if let Ok(mut guard) = SUBWINDOW_INPUT_ENABLED_SINCE.lock() {
+        if enabled {
+            *guard = Some(Instant::now());
+        } else {
+            *guard = None;
+        }
+    }
+}
+
+// ============================================================================
+// Bus de navigation Hover / Switch Access autonome et découplé
+// ============================================================================
+
+static HOVER_NAV_TX: Mutex<Option<std::sync::mpsc::Sender<SwitchKeyEvent>>> = Mutex::new(None);
+static HOVER_NAV_RX: Mutex<Option<std::sync::mpsc::Receiver<SwitchKeyEvent>>> = Mutex::new(None);
+
+/// Initialise le bus autonome de navigation hover s'il n'est pas déjà actif
+pub fn ensure_hover_nav_bus() {
+    let mut tx_guard = match HOVER_NAV_TX.lock() {
+        Ok(g) => g,
+        Err(e) => e.into_inner(),
+    };
+    if tx_guard.is_none() {
+        let (tx, rx) = std::sync::mpsc::channel::<SwitchKeyEvent>();
+        *tx_guard = Some(tx);
+        if let Ok(mut rx_guard) = HOVER_NAV_RX.lock() {
+            *rx_guard = Some(rx);
+        }
+    }
+}
+
+/// Envoie un événement de navigation sur le bus autonome garanti
+pub fn broadcast_hover_nav_event(ev: SwitchKeyEvent) {
+    ensure_hover_nav_bus();
+    if let Ok(guard) = HOVER_NAV_TX.lock() {
+        if let Some(ref tx) = *guard {
+            let _ = tx.send(ev);
+        }
+    }
+}
+
+/// Dépouille tous les événements en attente sur le bus autonome
+pub fn poll_hover_nav_events() -> Vec<SwitchKeyEvent> {
+    ensure_hover_nav_bus();
+    let mut events = Vec::new();
+    if let Ok(guard) = HOVER_NAV_RX.lock() {
+        if let Some(ref rx) = *guard {
+            while let Ok(ev) = rx.try_recv() {
+                events.push(ev);
+            }
+        }
+    }
+    events
+}
+
 // ============================================================================
 // Filtres Spasticité, Parkinson, Tremblements & Dystonie
 // ============================================================================
@@ -344,6 +430,7 @@ pub fn inject_switch_event(event: SwitchKeyEvent) {
     if let Ok(mut q) = SWITCH_KEY_QUEUE.lock() {
         q.push(event);
     }
+    broadcast_hover_nav_event(event);
     if let Ok(mut last) = LAST_COMPANION_EVENT.lock() {
         let label = format!("{:?}", event);
         *last = Some((label, Instant::now()));
@@ -2328,7 +2415,9 @@ unsafe extern "system" fn switch_keyboard_hook_proc(
                     if let Ok(mut q) = SWITCH_KEY_QUEUE.lock() {
                         q.push(event);
                     }
+                    broadcast_hover_nav_event(event);
                     trigger_repaint();
+
                 }
             } else if is_up {
                 if let Ok(mut keys) = HOOK_KEYS_DOWN.lock() {
@@ -2528,6 +2617,7 @@ unsafe extern "system" fn switch_keyboard_hook_proc(
                         if let Ok(mut q) = SWITCH_KEY_QUEUE.lock() {
                             q.push(event);
                         }
+                        broadcast_hover_nav_event(event);
                         trigger_repaint();
                     }
                 }
@@ -2546,8 +2636,10 @@ unsafe extern "system" fn switch_keyboard_hook_proc(
                     if let Ok(mut q) = SWITCH_KEY_QUEUE.lock() {
                         if is_long_press {
                             q.push(SwitchKeyEvent::Back);
+                            broadcast_hover_nav_event(SwitchKeyEvent::Back);
                         } else {
                             q.push(SwitchKeyEvent::Select);
+                            broadcast_hover_nav_event(SwitchKeyEvent::Select);
                         }
                     }
                     trigger_repaint();
@@ -2572,8 +2664,10 @@ unsafe extern "system" fn switch_keyboard_hook_proc(
                     if let Ok(mut q) = SWITCH_KEY_QUEUE.lock() {
                         if is_long_press {
                             q.push(SwitchKeyEvent::Back);
+                            broadcast_hover_nav_event(SwitchKeyEvent::Back);
                         } else {
                             q.push(SwitchKeyEvent::Select);
+                            broadcast_hover_nav_event(SwitchKeyEvent::Select);
                         }
                     }
                     trigger_repaint();
@@ -3305,3 +3399,4 @@ mod tests {
         assert!(rms_50 < rms_150 * 0.25, "Le bruit secteur 50 Hz n'a pas été suffisamment atténué : rms_50={}, rms_150={}", rms_50, rms_150);
     }
 }
+

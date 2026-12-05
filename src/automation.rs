@@ -7,7 +7,7 @@ pub use crate::scheduler::*;
 pub use crate::autostart::*;
 pub use crate::clipboard::*;
 #[cfg(windows)]
-use crate::get_window_title;
+use crate::overlay::get_window_title;
 
 pub use crate::action_history::*;
 use crate::fs_util::{
@@ -1695,6 +1695,35 @@ pub fn trigger_repaint() {
     if let Ok(lock) = REPAINT_CALLBACK.lock() {
         if let Some(ref cb) = *lock {
             cb();
+        }
+    }
+}
+
+static GLOBAL_EGUI_CTX: Mutex<Option<eframe::egui::Context>> = Mutex::new(None);
+
+pub fn set_egui_context(ctx: eframe::egui::Context) {
+    if let Ok(mut lock) = GLOBAL_EGUI_CTX.lock() {
+        *lock = Some(ctx);
+    }
+}
+
+pub fn get_egui_context() -> Option<eframe::egui::Context> {
+    GLOBAL_EGUI_CTX.lock().ok().and_then(|g| g.clone())
+}
+
+static GLOBAL_TTS_SENDER: Mutex<Option<Sender<crate::tts::TtsCommand>>> = Mutex::new(None);
+
+pub fn set_tts_sender(sender: Sender<crate::tts::TtsCommand>) {
+    if let Ok(mut lock) = GLOBAL_TTS_SENDER.lock() {
+        *lock = Some(sender);
+    }
+}
+
+pub fn enqueue_tts_speech(text: impl Into<String>) {
+    if let Ok(lock) = GLOBAL_TTS_SENDER.lock() {
+        if let Some(ref sender) = *lock {
+            let _ = sender.send(crate::tts::TtsCommand::Stop);
+            let _ = sender.send(crate::tts::TtsCommand::Speak(text.into()));
         }
     }
 }

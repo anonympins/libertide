@@ -17,6 +17,154 @@ use crate::types::*;
 use crate::window_util::*;
 use crate::OverlayApp;
 
+static CHAT_IMAGE_CACHE: std::sync::Mutex<Option<std::collections::HashMap<std::path::PathBuf, (egui::TextureHandle, f32, f32)>>> = std::sync::Mutex::new(None);
+
+pub fn is_image_path(path: &std::path::Path) -> bool {
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    matches!(
+        ext.as_str(),
+        "png" | "jpg" | "jpeg" | "webp" | "bmp" | "gif" | "svg" | "ico" | "jfif" | "avif"
+    )
+}
+
+pub fn extract_image_path_from_text(text: &str) -> Option<(std::path::PathBuf, String)> {
+    for part in text.split(['"', '\'', '«', '»']) {
+        let p = std::path::Path::new(part.trim());
+        if p.is_file() && is_image_path(p) {
+            let cleaned_text = text.replace(&format!("\"{part}\""), "")
+                .replace(part, "")
+                .trim()
+                .to_string();
+            let display = if cleaned_text.is_empty() { "Analyse d'image".to_string() } else { cleaned_text };
+            return Some((p.to_path_buf(), display));
+        }
+    }
+    None
+}
+
+pub fn render_attached_image_preview(ui: &mut egui::Ui, path: &std::path::Path, theme: &ThemeColors) {
+    if !path.is_file() {
+        return;
+    }
+
+    let texture_info = {
+        let mut cache_guard = CHAT_IMAGE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+        let cache = cache_guard.get_or_insert_with(std::collections::HashMap::new);
+
+        if let Some((handle, w, h)) = cache.get(path) {
+            Some((handle.clone(), *w, *h))
+        } else {
+            #[cfg(windows)]
+            let loaded = crate::ocr::load_image_file_rgba(path);
+            #[cfg(not(windows))]
+            let loaded: Option<(Vec<u8>, u32, u32)> = None;
+
+            if let Some((mut pixels, w, h)) = loaded {
+                if w > 0 && h > 0 && pixels.len() >= (w * h * 4) as usize {
+                    // Windows GDI (GetDIBits) extrait les pixels au format BGRA.
+                    // On permute le Bleu (0) et le Rouge (2) pour obtenir le format RGBA attendu par egui,
+                    // et on force l'alpha à 255 si GDI l'a laissé à 0.
+                    for chunk in pixels[..(w * h * 4) as usize].chunks_exact_mut(4) {
+                        chunk.swap(0, 2);
+                        if chunk[3] == 0 {
+                            chunk[3] = 255;
+                        }
+                    }
+                    let color_image = egui::ColorImage::from_rgba_unmultiplied(
+                        [w as usize, h as usize],
+                        &pixels[..(w * h * 4) as usize],
+                    );
+                    let tex_name = format!("chat_img_{}", path.display());
+                    let handle = ui.ctx().load_texture(
+                        tex_name,
+                        color_image,
+                        egui::TextureOptions::LINEAR,
+                    );
+                    cache.insert(path.to_path_buf(), (handle.clone(), w as f32, h as f32));
+                    Some((handle, w as f32, h as f32))
+                } else {
+                    None
+                }
+            } else {
+                None
+            }
+        }
+    };
+
+    let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("image");
+
+    if let Some((handle, orig_w, orig_h)) = texture_info {
+        let max_w = (ui.available_width() * 0.72).clamp(160.0, 300.0);
+        let max_h = 220.0f32;
+        let scale = (max_w / orig_w.max(1.0)).min(max_h / orig_h.max(1.0)).min(1.0);
+        let display_w = (orig_w * scale).max(80.0);
+        let display_h = (orig_h * scale).max(60.0);
+
+        egui::Frame::new()
+            .fill(theme.control_bg)
+            .stroke(egui::Stroke::new(1.0, theme.border))
+            .corner_radius(egui::CornerRadius::same(8))
+            .inner_margin(egui::Margin::same(4))
+            .show(ui, |ui| {
+                ui.vertical(|ui| {
+                    let (rect, resp) = ui.allocate_exact_size(egui::vec2(display_w, display_h), egui::Sense::click());
+                    let painter = ui.painter();
+                    painter.rect_filled(rect, egui::CornerRadius::same(6), egui::Color32::from_rgb(16, 18, 24));
+                    painter.image(
+                        handle.id(),
+                        rect,
+                        egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)),
+                        egui::Color32::WHITE,
+                    );
+
+                    let stroke_col = if resp.hovered() { theme.accent } else { theme.border_subtle };
+                    painter.rect_stroke(rect, egui::CornerRadius::same(6), egui::Stroke::new(1.0, stroke_col), egui::StrokeKind::Outside);
+
+                    if resp.on_hover_text(format!("🖼️ {} ({}×{} px)\nCliquer pour ouvrir", fname, orig_w as u32, orig_h as u32)).clicked() {
+                        let _ = crate::fs_util::open_path_with_default_app(&path.to_string_lossy());
+                    }
+
+                    ui.add_space(2.0);
+                    ui.horizontal(|ui| {
+                        ui.label(
+                            egui::RichText::new(format!("🖼️ {fname}"))
+                                .size(10.5)
+                                .color(theme.text_secondary),
+                        );
+                    });
+                });
+            });
+    } else {
+        render_attached_file_chip(ui, path, theme);
+    }
+}
+
+pub fn render_attached_file_chip(ui: &mut egui::Ui, path: &std::path::Path, theme: &ThemeColors) {
+    let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("fichier");
+    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    let icon = match ext.as_str() {
+        "pdf" => "📕",
+        "rs" | "py" | "js" | "ts" | "c" | "cpp" | "json" | "toml" => "💻",
+        "mp3" | "wav" | "ogg" | "flac" => "🎵",
+        "mp4" | "mkv" | "avi" => "🎬",
+        _ => "📄",
+    };
+    let btn = egui::Button::new(
+        egui::RichText::new(format!("{icon} {fname}"))
+            .size(11.5)
+            .color(theme.accent)
+            .strong(),
+    )
+    .fill(theme.tab_active_bg)
+    .stroke(egui::Stroke::new(1.0, theme.border))
+    .corner_radius(egui::CornerRadius::same(6))
+    .small();
+
+    if ui.add(btn).on_hover_text(format!("Fichier joint : {}\nCliquer pour ouvrir", path.display())).clicked() {
+        let _ = crate::fs_util::open_path_with_default_app(&path.to_string_lossy());
+    }
+}
+
 impl OverlayApp {
     /// Traite l'échantillonnage et le positionnement du regard via l'Eye-Tracker
     pub fn process_gaze_tick(
@@ -140,6 +288,7 @@ impl OverlayApp {
                                 timestamp: current_time_str(),
                                 quick_suggestions: Vec::new(),
                                 screen_size_kb: None,
+                                attached_file: None,
                             });
                             play_earcon(Earcon::Success);
                         }
@@ -211,6 +360,7 @@ impl OverlayApp {
                         timestamp: current_time_str(),
                         quick_suggestions: Vec::new(),
                         screen_size_kb: None,
+                        attached_file: None,
                     });
                 }
                 AgentEvent::NarrationChunk(chunk) => {
@@ -231,6 +381,7 @@ impl OverlayApp {
                                 timestamp: current_time_str(),
                                 quick_suggestions: Vec::new(),
                                 screen_size_kb: None,
+                                attached_file: None,
                             });
                         }
                     } else {
@@ -240,6 +391,7 @@ impl OverlayApp {
                             timestamp: current_time_str(),
                             quick_suggestions: Vec::new(),
                             screen_size_kb: None,
+                            attached_file: None,
                         });
                     }
                 }
@@ -278,6 +430,7 @@ impl OverlayApp {
                                 timestamp: current_time_str(),
                                 quick_suggestions: quick_suggestions.clone(),
                                 screen_size_kb: None,
+                                attached_file: None,
                             });
                         }
                         if self.auto_read_suggestions && self.auto_read_agent_messages && self.active_tab == ActiveTab::Assistance {
@@ -319,6 +472,7 @@ impl OverlayApp {
                             timestamp: current_time_str(),
                             quick_suggestions,
                             screen_size_kb: None,
+                            attached_file: None,
                         });
                     }
                 }
@@ -335,6 +489,7 @@ impl OverlayApp {
                             QuickSuggestionItem::Text("Rappelle-moi dans 5 minutes".to_string()),
                         ],
                         screen_size_kb: None,
+                        attached_file: None,
                     });
                     ctx.request_repaint();
                 }
@@ -345,6 +500,7 @@ impl OverlayApp {
                         timestamp: current_time_str(),
                         quick_suggestions: Vec::new(),
                         screen_size_kb: None,
+                        attached_file: None,
                     });
                 }
                 AgentEvent::TranscriptionPartial(text) => {
@@ -483,6 +639,7 @@ impl OverlayApp {
                             timestamp: current_time_str(),
                             quick_suggestions: vec![QuickSuggestionItem::Text(read_suggestion)],
                             screen_size_kb: None,
+                            attached_file: None,
                         });
                     }
                     if self.status != AgentStatus::Speaking && !card_speech.trim().is_empty() {
@@ -628,9 +785,18 @@ impl OverlayApp {
         }
         self.stop_speaking();
 
+        let attached_opt = self.attached_file_path.take();
+        let mut display_prompt = prompt.trim().to_string();
         let mut prompt = prompt;
-        if let Some(attached) = self.attached_file_path.take() {
+        if let Some(ref attached) = attached_opt {
             let path_str = attached.to_string_lossy();
+            if display_prompt.is_empty() {
+                display_prompt = if is_image_path(attached) {
+                    "Analyse et décris cette image".to_string()
+                } else {
+                    format!("Analyse et décris ce fichier joint ({})", attached.file_name().and_then(|n| n.to_str()).unwrap_or("document"))
+                };
+            }
             if !prompt.contains(&*path_str) {
                 prompt = format!("{} \"{}\"", prompt.trim(), path_str);
             }
@@ -678,6 +844,7 @@ impl OverlayApp {
                 timestamp: current_time_str(),
                 quick_suggestions: vec![QuickSuggestionItem::Text("Activer le micro".to_string())],
                 screen_size_kb: None,
+                attached_file: None,
             });
             let _ = self.tts_sender.send(TtsCommand::Speak(reply));
             return;
@@ -698,6 +865,7 @@ impl OverlayApp {
                 timestamp: current_time_str(),
                 quick_suggestions: vec![QuickSuggestionItem::Text("Couper le micro".to_string())],
                 screen_size_kb: None,
+                attached_file: None,
             });
             let _ = self.tts_sender.send(TtsCommand::Speak(reply));
             return;
@@ -869,6 +1037,7 @@ impl OverlayApp {
                 timestamp: current_time_str(),
                 quick_suggestions: vec![QuickSuggestionItem::Text(t!("instrument.close_suggestion").to_string())],
                 screen_size_kb: None,
+                attached_file: None,
             });
             let _ = self.tts_sender.send(TtsCommand::Speak(msg));
             return;
@@ -881,7 +1050,7 @@ impl OverlayApp {
         {
             self.open_keyboard_card();
             let msg = t!("keyboard.opened_speech").to_string();
-            self.chat_history.push(ChatEntry { role: ChatRole::Agent, text: msg.clone(), timestamp: current_time_str(), quick_suggestions: Vec::new(), screen_size_kb: None });
+            self.chat_history.push(ChatEntry { role: ChatRole::Agent, text: msg.clone(), timestamp: current_time_str(), quick_suggestions: Vec::new(), screen_size_kb: None, attached_file: None });
             let _ = self.tts_sender.send(TtsCommand::Speak(msg));
             return;
         }
@@ -895,7 +1064,7 @@ impl OverlayApp {
         {
             self.open_aac_card();
             let msg = t!("aac.opened_speech").to_string();
-            self.chat_history.push(ChatEntry { role: ChatRole::Agent, text: msg.clone(), timestamp: current_time_str(), quick_suggestions: Vec::new(), screen_size_kb: None });
+            self.chat_history.push(ChatEntry { role: ChatRole::Agent, text: msg.clone(), timestamp: current_time_str(), quick_suggestions: Vec::new(), screen_size_kb: None, attached_file: None });
             let _ = self.tts_sender.send(TtsCommand::Speak(msg));
             return;
         }
@@ -905,10 +1074,11 @@ impl OverlayApp {
             play_earcon(Earcon::Success);
             self.chat_history.push(ChatEntry {
                 role: ChatRole::User,
-                text: prompt,
+                text: display_prompt,
                 timestamp: current_time_str(),
                 quick_suggestions: vec![QuickSuggestionItem::Text("Mode repas / travail".to_string())],
                 screen_size_kb: None,
+                attached_file: attached_opt,
             });
             self.chat_history.push(ChatEntry {
                 role: ChatRole::Agent,
@@ -916,6 +1086,7 @@ impl OverlayApp {
                 timestamp: current_time_str(),
                 quick_suggestions: vec![QuickSuggestionItem::Text("Mode repas / travail".to_string())],
                 screen_size_kb: None,
+                attached_file: None,
             });
             let _ = self.tts_sender.send(TtsCommand::Speak(res));
             return;
@@ -925,10 +1096,11 @@ impl OverlayApp {
             play_earcon(Earcon::Success);
             self.chat_history.push(ChatEntry {
                 role: ChatRole::User,
-                text: prompt,
+                text: display_prompt,
                 timestamp: current_time_str(),
                 quick_suggestions: vec![QuickSuggestionItem::Text("Mode sommeil".to_string())],
                 screen_size_kb: None,
+                attached_file: attached_opt,
             });
             self.chat_history.push(ChatEntry {
                 role: ChatRole::Agent,
@@ -936,6 +1108,7 @@ impl OverlayApp {
                 timestamp: current_time_str(),
                 quick_suggestions: vec![QuickSuggestionItem::Text("Mode sommeil".to_string())],
                 screen_size_kb: None,
+                attached_file: None,
             });
             let _ = self.tts_sender.send(TtsCommand::Speak(res));
             return;
@@ -974,10 +1147,11 @@ impl OverlayApp {
             if let Some(idx) = parsed_idx {
                 self.chat_history.push(ChatEntry {
                     role: ChatRole::User,
-                    text: prompt,
+                    text: display_prompt,
                     timestamp: current_time_str(),
                     quick_suggestions: Vec::new(),
                     screen_size_kb: None,
+                    attached_file: attached_opt,
                 });
                 self.click_numbered_target_by_index(idx);
                 if self.continuous_mode && self.status != AgentStatus::EmergencyStopped {
@@ -994,10 +1168,11 @@ impl OverlayApp {
             self.status = AgentStatus::Speaking;
             self.chat_history.push(ChatEntry {
                 role: ChatRole::User,
-                text: prompt,
+                text: display_prompt,
                 timestamp: current_time_str(),
                 quick_suggestions: Vec::new(),
                 screen_size_kb: None,
+                attached_file: attached_opt,
             });
             self.chat_history.push(ChatEntry {
                 role: ChatRole::Agent,
@@ -1005,6 +1180,7 @@ impl OverlayApp {
                 timestamp: current_time_str(),
                 quick_suggestions: Vec::new(),
                 screen_size_kb: None,
+                attached_file: None,
             });
             let _ = self.tts_sender.send(TtsCommand::Speak(speech));
             if self.continuous_mode && self.status != AgentStatus::EmergencyStopped {
@@ -1042,10 +1218,11 @@ impl OverlayApp {
             let reply = t!("speech.dismiss_hover").to_string();
             self.chat_history.push(ChatEntry {
                 role: ChatRole::User,
-                text: prompt,
+                text: display_prompt,
                 timestamp: current_time_str(),
                 quick_suggestions: Vec::new(),
                 screen_size_kb: None,
+                attached_file: attached_opt,
             });
             self.chat_history.push(ChatEntry {
                 role: ChatRole::Agent,
@@ -1053,6 +1230,7 @@ impl OverlayApp {
                 timestamp: current_time_str(),
                 quick_suggestions: Vec::new(),
                 screen_size_kb: None,
+                attached_file: None,
             });
             let _ = self.tts_sender.send(TtsCommand::Speak(reply));
             if self.continuous_mode && self.status != AgentStatus::EmergencyStopped {
@@ -1076,10 +1254,11 @@ impl OverlayApp {
             };
             self.chat_history.push(ChatEntry {
                 role: ChatRole::User,
-                text: prompt,
+                text: display_prompt,
                 timestamp: current_time_str(),
                 quick_suggestions: Vec::new(),
                 screen_size_kb: None,
+                attached_file: attached_opt,
             });
             self.chat_history.push(ChatEntry {
                 role: ChatRole::Agent,
@@ -1087,6 +1266,7 @@ impl OverlayApp {
                 timestamp: current_time_str(),
                 quick_suggestions: Vec::new(),
                 screen_size_kb: None,
+                attached_file: None,
             });
             let _ = self.tts_sender.send(TtsCommand::Speak(reply));
             if self.continuous_mode && self.status != AgentStatus::EmergencyStopped {
@@ -1109,10 +1289,11 @@ impl OverlayApp {
             play_earcon(Earcon::Success);
             self.chat_history.push(ChatEntry {
                 role: ChatRole::User,
-                text: prompt,
+                text: display_prompt,
                 timestamp: current_time_str(),
                 quick_suggestions: Vec::new(),
                 screen_size_kb: None,
+                attached_file: attached_opt,
             });
             self.chat_history.push(ChatEntry {
                 role: ChatRole::Agent,
@@ -1120,6 +1301,7 @@ impl OverlayApp {
                 timestamp: current_time_str(),
                 quick_suggestions: Vec::new(),
                 screen_size_kb: None,
+                attached_file: None,
             });
             let _ = self.tts_sender.send(TtsCommand::Speak(undo_feedback));
             self.status = AgentStatus::Idle;
@@ -1139,10 +1321,11 @@ impl OverlayApp {
             play_earcon(Earcon::Success);
             self.chat_history.push(ChatEntry {
                 role: ChatRole::User,
-                text: prompt,
+                text: display_prompt,
                 timestamp: current_time_str(),
                 quick_suggestions: Vec::new(),
                 screen_size_kb: None,
+                attached_file: attached_opt,
             });
             self.chat_history.push(ChatEntry {
                 role: ChatRole::Agent,
@@ -1150,6 +1333,7 @@ impl OverlayApp {
                 timestamp: current_time_str(),
                 quick_suggestions: Vec::new(),
                 screen_size_kb: None,
+                attached_file: None,
             });
             let _ = self.tts_sender.send(TtsCommand::Speak(feedback.to_string()));
             if self.continuous_mode && self.status != AgentStatus::EmergencyStopped {
@@ -1169,6 +1353,7 @@ impl OverlayApp {
                 timestamp: current_time_str(),
                 quick_suggestions: Vec::new(),
                 screen_size_kb: None,
+                attached_file: None,
             });
             let _ = self.tts_sender.send(TtsCommand::Speak(reply));
             self.continuous_mode = false;
@@ -1181,10 +1366,11 @@ impl OverlayApp {
                 self.status = AgentStatus::Idle;
                 self.chat_history.push(ChatEntry {
                     role: ChatRole::User,
-                    text: prompt,
+                    text: display_prompt,
                     timestamp: current_time_str(),
                     quick_suggestions: Vec::new(),
                     screen_size_kb: None,
+                    attached_file: attached_opt,
                 });
                 let reply = t!("speech.overlay_restored").to_string();
                 self.chat_history.push(ChatEntry {
@@ -1193,6 +1379,7 @@ impl OverlayApp {
                     timestamp: current_time_str(),
                     quick_suggestions: Vec::new(),
                     screen_size_kb: None,
+                    attached_file: None,
                 });
                 let _ = self.tts_sender.send(TtsCommand::Speak(reply));
                 self.continuous_mode = true;
@@ -1205,10 +1392,11 @@ impl OverlayApp {
                 self.status = AgentStatus::Idle;
                 self.chat_history.push(ChatEntry {
                     role: ChatRole::User,
-                    text: prompt,
+                    text: display_prompt,
                     timestamp: current_time_str(),
                     quick_suggestions: Vec::new(),
                     screen_size_kb: None,
+                    attached_file: attached_opt,
                 });
                 let reply = t!("speech.overlay_hidden").to_string();
                 self.chat_history.push(ChatEntry {
@@ -1217,6 +1405,7 @@ impl OverlayApp {
                     timestamp: current_time_str(),
                     quick_suggestions: Vec::new(),
                     screen_size_kb: None,
+                    attached_file: None,
                 });
                 let _ = self.tts_sender.send(TtsCommand::Speak(reply));
                 self.continuous_mode = true;
@@ -1228,6 +1417,7 @@ impl OverlayApp {
                     timestamp: current_time_str(),
                     quick_suggestions: Vec::new(),
                     screen_size_kb: None,
+                    attached_file: None,
                 });
                 let _ = self.tts_sender.send(TtsCommand::Speak(reply));
                 self.continuous_mode = true;
@@ -1237,10 +1427,11 @@ impl OverlayApp {
                 self.input_text.clear();
                 self.chat_history.push(ChatEntry {
                     role: ChatRole::User,
-                    text: prompt.clone(),
+                    text: display_prompt,
                     timestamp: current_time_str(),
                     quick_suggestions: Vec::new(),
                     screen_size_kb: None,
+                    attached_file: attached_opt,
                 });
                 let _ = self.command_sender.send(AgentCommand::Prompt(prompt));
             } else if self.continuous_mode && self.status != AgentStatus::EmergencyStopped {
@@ -1251,9 +1442,18 @@ impl OverlayApp {
 
     /// Traite l'ensemble des événements matériels et utilisateur (clavier, contacteur, numéros, défilement)
     pub fn process_input_events(&mut self, ctx: &egui::Context, is_typing: bool) {
+        crate::automation::set_egui_context(ctx.clone());
+        crate::automation::set_tts_sender(self.tts_sender.clone());
         let mut hook_events = Vec::new();
         if let Ok(mut q) = SWITCH_KEY_QUEUE.lock() {
             hook_events.append(&mut *q);
+        }
+        // Réception des événements prioritaires du bus autonome
+        let mut bus_events = crate::keyboard_hook::poll_hover_nav_events();
+        for ev in bus_events.drain(..) {
+            if !hook_events.contains(&ev) {
+                hook_events.push(ev);
+            }
         }
 
         let mut hook_digits = Vec::new();
@@ -1350,6 +1550,7 @@ impl OverlayApp {
                 timestamp: current_time_str(),
                 quick_suggestions: Vec::new(),
                 screen_size_kb: None,
+                attached_file: None,
             });
             self.live_transcript.clear();
             self.stop_speaking();
@@ -1376,9 +1577,25 @@ impl OverlayApp {
         let escape_triggered = (egui_escape_hit || hook_escape_hit)
             && self.last_switch_input.elapsed() >= Duration::from_millis(200);
 
+        // Détection du mode dédié : actif lorsqu'on navigue à l'intérieur de Libertide
+        // ou d'une sous-fenêtre volante, hors étape de sélection des fenêtres.
+        let is_libertide_focused = self.switch_active_window_id.map_or(false, |wid| {
+            self.is_libertide_or_floating_card(wid)
+        });
+        let is_libertide_dedicated = self.switch_step != SwitchAccessStep::Windows
+            && is_libertide_focused;
+
         if escape_triggered {
             self.last_switch_input = Instant::now();
             self.stop_speaking();
+            ctx.memory_mut(|m| {
+                if let Some(id) = m.focused() {
+                    m.surrender_focus(id);
+                }
+            });
+            ctx.input_mut(|i| {
+                i.consume_key(egui::Modifiers::NONE, egui::Key::Escape);
+            });
             if self.dictation_mode {
                 self.exit_dictation_mode();
             } else if crate::eyetracking::is_eye_tracking_enabled() || self.eye_tracker.calibration.is_active {
@@ -1390,8 +1607,50 @@ impl OverlayApp {
                 }
                 play_earcon(Earcon::MicClose);
                 ctx.request_repaint();
-            } else if self.switch_access_mode {
-                if self.switch_step == SwitchAccessStep::Elements {
+            } else if self.switch_access_mode || is_libertide_focused {
+                if is_libertide_dedicated || is_libertide_focused {
+                    let is_aac_board = self.switch_active_window_id
+                        .and_then(|wid| self.find_floating_card_by_window_id(wid))
+                        .map_or(false, |c| matches!(c.content, FloatingContentType::AacBoard));
+
+                    let was_in_aac_cat = if is_aac_board {
+                        let mut guard = crate::virtual_keyboard::AAC_BOARD_STATE.lock().unwrap_or_else(|e| e.into_inner());
+                        if let Some(ref mut state) = *guard {
+                            if state.active_category.is_some() {
+                                state.active_category = None;
+                                true
+                            } else {
+                                false
+                            }
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    };
+
+                    if was_in_aac_cat {
+                        play_earcon(Earcon::Navigation);
+                        let categories = crate::virtual_keyboard::get_categories_ordered();
+                        let cur_cat_name = {
+                            let guard = crate::virtual_keyboard::AAC_BOARD_STATE.lock().unwrap_or_else(|e| e.into_inner());
+                            guard.as_ref().and_then(|s| categories.get(s.scan_cat_index).map(|c| c.display_name())).unwrap_or("Catégories".to_string())
+                        };
+                        let msg = format!("Retour aux catégories. Catégorie : {}.", cur_cat_name);
+                        self.status = AgentStatus::Speaking;
+                        let _ = self.tts_sender.send(TtsCommand::Stop);
+                        let _ = self.tts_sender.send(TtsCommand::Speak(sanitize_for_tts(&msg)));
+                        if let Some(card) = self.switch_active_window_id.and_then(|wid| self.find_floating_card_by_window_id(wid)) {
+                            let vp_id = egui::ViewportId::from_hash_of(&card.id);
+                            ctx.request_repaint_of(vp_id);
+                        }
+                        ctx.request_repaint();
+                    } else {
+                        self.switch_access_mode = true;
+                        crate::keyboard_hook::set_subwindow_key_input_enabled(false);
+                        self.start_switch_windows_navigation();
+                    }
+                } else if self.switch_step == SwitchAccessStep::Elements {
                     if !self.switch_zones.is_empty() {
                         self.switch_step = SwitchAccessStep::Zones;
                         self.switch_active_zone_index = None;
@@ -1423,72 +1682,13 @@ impl OverlayApp {
                         let focused_target_idx = self.numbered_targets.first().map(|t| t.index);
                         draw_screen_zones_and_targets(&zone_infos, &self.numbered_targets, self.zoom_factor, focused_target_idx);
                     } else {
-                        self.switch_step = SwitchAccessStep::Windows;
-                        self.numbered_targets.clear();
-                        clear_screen_numbered_badges();
-                        self.switch_zones.clear();
-                        self.switch_active_zone_index = None;
-                        self.switch_windows = collect_switch_candidate_windows();
-                        self.switch_focus_index = 0;
-                        self.hover_physical_mouse_moved = false;
-                        self.numbered_targets = self.switch_windows.iter().enumerate().map(|(i, w)| {
-                            NumberedElementTarget {
-                                index: i + 1,
-                                name: w.title.clone(),
-                                role: "fenêtre".to_string(),
-                                rect: w.rect,
-                                click_x: w.click_x,
-                                click_y: w.click_y,
-                                shortcut: String::new(),
-                                value: String::new(),
-                                window_id: Some(w.id),
-                                prediction_score: 0.0,
-                            }
-                        }).collect();
-                        let _ = self.tts_sender.send(TtsCommand::Stop);
-                        let base_msg = t!("speech.back_to_windows").to_string();
-                        let msg = if let Some(first_win) = self.switch_windows.first() {
-                            format!("{base_msg} : {}", first_win.title)
-                        } else {
-                            base_msg
-                        };
-                        let clean_speech = sanitize_for_tts(&msg);
-                        let _ = self.tts_sender.send(TtsCommand::Speak(clean_speech));
-                        play_earcon(Earcon::Success);
+                        self.start_switch_windows_navigation();
                     }
                 } else if self.switch_step == SwitchAccessStep::Zones {
-                    self.switch_step = SwitchAccessStep::Windows;
-                    self.numbered_targets.clear();
-                    clear_screen_numbered_badges();
-                    self.switch_zones.clear();
-                    self.switch_active_zone_index = None;
-                    self.switch_windows = collect_switch_candidate_windows();
-                    self.switch_focus_index = 0;
-                    self.hover_physical_mouse_moved = false;
-                    self.numbered_targets = self.switch_windows.iter().enumerate().map(|(i, w)| {
-                        NumberedElementTarget {
-                            index: i + 1,
-                            name: w.title.clone(),
-                            role: "fenêtre".to_string(),
-                            rect: w.rect,
-                            click_x: w.click_x,
-                            click_y: w.click_y,
-                            shortcut: String::new(),
-                            value: String::new(),
-                            window_id: Some(w.id),
-                            prediction_score: 0.0,
-                        }
-                    }).collect();
-                    let base_msg = t!("speech.back_to_windows").to_string();
-                    let msg = if let Some(first_win) = self.switch_windows.first() {
-                        format!("{base_msg} : {}", first_win.title)
-                    } else {
-                        base_msg
-                    };
-                    let _ = self.tts_sender.send(TtsCommand::Speak(msg));
-                    play_earcon(Earcon::Success);
+                    self.start_switch_windows_navigation();
                 } else {
                     self.toggle_switch_access_mode(Some(false));
+                    crate::keyboard_hook::set_hover_mode_active(false);
                 }
             } else {
                 self.trigger_emergency_stop(ctx);
@@ -1596,12 +1796,29 @@ impl OverlayApp {
                 let current_pid = std::process::id();
                 let mut fg_pid = 0u32;
                 unsafe { windows::Win32::UI::WindowsAndMessaging::GetWindowThreadProcessId(fg, Some(&mut fg_pid)) };
-                let is_overlay = fg_pid == current_pid;
+                let is_current_app = fg_pid == current_pid;
                 let is_tray = is_system_tray_or_desktop(fg);
                 let overlay_id = self.get_libertide_window_id();
+                let is_overlay = fg.0 as isize == overlay_id;
+                let is_floating_card_focused = if is_current_app && !is_overlay {
+                    self.find_floating_card_by_window_id(fg.0 as isize).is_some()
+                } else {
+                    false
+                };
+
+                let is_navigating_libertide_or_card = self.switch_access_mode
+                    && self.switch_step != SwitchAccessStep::Windows
+                    && self.switch_active_window_id.map_or(false, |wid| self.is_libertide_or_floating_card(wid));
 
                 let (target_hwnd, cur_hwnd_id) = if is_overlay {
                     (fg, Some(overlay_id))
+                } else if is_navigating_libertide_or_card {
+                    (windows::Win32::Foundation::HWND(self.switch_active_window_id.unwrap_or(0) as _), self.switch_active_window_id)
+                } else if is_floating_card_focused {
+                    let pseudo = self.find_floating_card_by_window_id(fg.0 as isize)
+                        .map(|c| crate::app_switch::floating_card_pseudo_id(&c.id))
+                        .unwrap_or(fg.0 as isize);
+                    (fg, Some(pseudo))
                 } else if !fg.0.is_null() && !is_tray && !is_window_hung(fg) {
                     (fg, Some(fg.0 as isize))
                 } else if let Some(wid) = self.switch_active_window_id {
@@ -1632,6 +1849,13 @@ impl OverlayApp {
                     let user_navigating = self.last_switch_input.elapsed() < Duration::from_millis(600);
 
                     if win_changed {
+                        // Sanctuarisation absolue de l'étape de défilement des fenêtres (SwitchAccessStep::Windows) :
+                        // Aucune détection passive de focus ne peut détourner l'étape Windows vers Zones ni vider la liste des fenêtres.
+                        if self.switch_access_mode && self.switch_step == SwitchAccessStep::Windows {
+                            self.numbered_last_hwnd = cur_hwnd_id;
+                            return;
+                        }
+
                         self.numbered_last_hwnd = cur_hwnd_id;
                         self.switch_active_window_id = cur_hwnd_id;
                         self.numbered_last_win_rect = cur_rect;
@@ -1642,6 +1866,16 @@ impl OverlayApp {
                             if self.is_libertide_window_id(wid) {
                                 if self.switch_access_mode && self.switch_step != SwitchAccessStep::Windows {
                                     self.switch_to_libertide_window();
+                                    ctx.request_repaint();
+                                }
+                                return;
+                            }
+                            if let Some(card) = self.find_floating_card_by_window_id(wid) {
+                                if self.switch_access_mode && self.switch_step != SwitchAccessStep::Windows {
+                                    let card_id = card.id.clone();
+                                    self.setup_floating_card_navigation_zones(&card_id);
+                                    self.numbered_targets.clear();
+                                    clear_screen_numbered_badges();
                                     ctx.request_repaint();
                                 }
                                 return;
@@ -1705,7 +1939,7 @@ impl OverlayApp {
                     } else if (!user_navigating || !self.switch_access_mode) && !self.is_scan_in_progress {
                         let scan_interval = if self.switch_access_mode { Duration::from_millis(5000) } else { Duration::from_millis(2500) };
                         let should_periodic_refresh = self.numbered_last_refresh.elapsed() >= scan_interval;
-                        if should_periodic_refresh {
+                        if should_periodic_refresh && (!self.switch_access_mode || self.switch_step != SwitchAccessStep::Windows) {
                             self.refresh_numbered_targets_for_window(target_hwnd.0 as isize);
                         }
                     }
@@ -1716,15 +1950,164 @@ impl OverlayApp {
                 let user_navigating = self.last_switch_input.elapsed() < Duration::from_millis(600);
                 let scan_interval = if self.switch_access_mode { Duration::from_millis(3500) } else { Duration::from_millis(2500) };
                 if (!user_navigating || !self.switch_access_mode) && !self.is_scan_in_progress && self.numbered_last_refresh.elapsed() >= scan_interval {
-                    if let Some(wid) = self.switch_active_window_id {
+                    if !self.switch_access_mode || self.switch_step != SwitchAccessStep::Windows {
+                        if let Some(wid) = self.switch_active_window_id {
                         self.refresh_numbered_targets_for_window(wid);
                     }
                 }
             }
+            }
         }
 
-        // Défilement automatique et validation Switch Access
-        if self.switch_access_mode && !is_typing {
+        // Déplacement par contacteur et au clavier sur les fenêtres Libertide (mode dédié / réglages)
+        if (is_libertide_dedicated || self.show_api_key_modal) && !is_typing {
+            let debounce_ms = crate::keyboard_hook::SWITCH_DEBOUNCE_MS.load(Ordering::Relaxed).max(180);
+            let can_accept_switch = self.last_switch_input.elapsed() >= Duration::from_millis(debounce_ms);
+
+            let (egui_enter, egui_space, egui_nav_next, egui_nav_prev) = ctx.input(|i| {
+                let mut enter = false;
+                let mut space = false;
+                let mut next = false;
+                let mut prev = false;
+                for ev in &i.events {
+                    match ev {
+                        egui::Event::Key { key, pressed: true, repeat: false, .. } => match key {
+                            egui::Key::Enter => enter = true,
+                            egui::Key::Space => space = true,
+                            egui::Key::ArrowRight | egui::Key::ArrowDown => next = true,
+                            egui::Key::ArrowLeft | egui::Key::ArrowUp => prev = true,
+                            _ => {}
+                        },
+                        _ => {}
+                    }
+                }
+                (enter, space, next, prev)
+            });
+
+            let hook_nav_next = hook_events.contains(&SwitchKeyEvent::Next);
+            let hook_nav_prev = hook_events.contains(&SwitchKeyEvent::Prev);
+            let hook_select = hook_events.contains(&SwitchKeyEvent::Select);
+
+            let is_single_switch = self.is_single_switch_mode();
+            let auto_scan_interval = Duration::from_millis(1600);
+            let auto_scan_tick = self.switch_access_mode && is_single_switch
+                && self.status != AgentStatus::Speaking
+                && self.last_switch_input.elapsed() >= Duration::from_millis(600)
+                && self.switch_last_tick.elapsed() >= auto_scan_interval;
+
+            let do_next = (can_accept_switch && (hook_nav_next || egui_nav_next)) || auto_scan_tick;
+            let do_prev = can_accept_switch && (hook_nav_prev || egui_nav_prev);
+            let do_select = can_accept_switch && (hook_select || egui_enter || egui_space);
+
+            let active_card_vp = self.switch_active_window_id
+                .and_then(|wid| self.find_floating_card_by_window_id(wid))
+                .map(|c| egui::ViewportId::from_hash_of(&c.id));
+
+            if let Some(vp_id) = active_card_vp {
+                if do_next {
+                    self.last_switch_input = Instant::now();
+                    self.switch_last_tick = Instant::now();
+                    ctx.input_mut_for(vp_id, |i| {
+                        i.events.push(egui::Event::Key {
+                            key: egui::Key::Tab,
+                            physical_key: Some(egui::Key::Tab),
+                            pressed: true,
+                            repeat: false,
+                            modifiers: egui::Modifiers::NONE,
+                        });
+                    });
+                    play_earcon(Earcon::Navigation);
+                    ctx.request_repaint_of(vp_id);
+                } else if do_prev {
+                    self.last_switch_input = Instant::now();
+                    self.switch_last_tick = Instant::now();
+                    ctx.input_mut_for(vp_id, |i| {
+                        i.events.push(egui::Event::Key {
+                            key: egui::Key::Tab,
+                            physical_key: Some(egui::Key::Tab),
+                            pressed: true,
+                            repeat: false,
+                            modifiers: egui::Modifiers::SHIFT,
+                        });
+                    });
+                    play_earcon(Earcon::Navigation);
+                    ctx.request_repaint_of(vp_id);
+                } else if do_select {
+                    self.last_switch_input = Instant::now();
+                    self.switch_last_tick = Instant::now();
+                    ctx.input_mut_for(vp_id, |i| {
+                        i.events.push(egui::Event::Key {
+                            key: egui::Key::Enter,
+                            physical_key: Some(egui::Key::Enter),
+                            pressed: true,
+                            repeat: false,
+                            modifiers: egui::Modifiers::NONE,
+                        });
+                    });
+                    play_earcon(Earcon::Success);
+                    ctx.request_repaint_of(vp_id);
+                }
+            } else {
+            if do_next {
+                self.last_switch_input = Instant::now();
+                self.switch_last_tick = Instant::now();
+                ctx.input_mut(|i| {
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight);
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown);
+                    i.events.push(egui::Event::Key {
+                        key: egui::Key::Tab,
+                        physical_key: Some(egui::Key::Tab),
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                });
+                play_earcon(Earcon::Navigation);
+                ctx.request_repaint();
+            } else if do_prev {
+                self.last_switch_input = Instant::now();
+                self.switch_last_tick = Instant::now();
+                ctx.input_mut(|i| {
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft);
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp);
+                    i.events.push(egui::Event::Key {
+                        key: egui::Key::Tab,
+                        physical_key: Some(egui::Key::Tab),
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::SHIFT,
+                    });
+                });
+                play_earcon(Earcon::Navigation);
+                ctx.request_repaint();
+            } else if do_select {
+                self.last_switch_input = Instant::now();
+                self.switch_last_tick = Instant::now();
+                ctx.input_mut(|i| {
+                    i.events.push(egui::Event::Key {
+                        key: egui::Key::Space,
+                        physical_key: Some(egui::Key::Space),
+                        pressed: true,
+                        repeat: false,
+                        modifiers: egui::Modifiers::NONE,
+                    });
+                });
+                ctx.request_repaint();
+            }
+            }
+
+            let active_card_vp = self.switch_active_window_id
+                .and_then(|wid| self.find_floating_card_by_window_id(wid))
+                .map(|c| egui::ViewportId::from_hash_of(&c.id));
+
+            if let Some(vp_id) = active_card_vp {
+                ctx.request_repaint_of(vp_id);
+            }
+        }
+
+        // Défilement automatique et validation Switch Access pour fenêtres externes
+        // En mode dédié Libertide, on laisse la navigation clavier native s'exécuter
+        if self.switch_access_mode && !is_typing && !is_libertide_dedicated {
             let is_shift = ctx.input(|i| i.modifiers.shift);
             let (egui_enter, egui_space, egui_tab, egui_nav_next, egui_nav_prev) = ctx.input(|i| {
                 let mut enter = false;
@@ -1903,6 +2286,11 @@ impl OverlayApp {
                             self.switch_active_window_id = Some(cur_win.id);
                             let win_title = cur_win.title.clone();
                             let win_id = cur_win.id;
+                            if self.is_libertide_or_floating_card(win_id) {
+                                crate::keyboard_hook::set_subwindow_key_input_enabled(true);
+                            } else {
+                                crate::keyboard_hook::set_subwindow_key_input_enabled(false);
+                            }
                             self.transition_to_zones_for_window(win_id, &win_title);
                             ctx.request_repaint();
                         }
@@ -2102,7 +2490,7 @@ impl OverlayApp {
             ui.horizontal(|ui| {
                 let is_assist_active = self.active_tab == ActiveTab::Assistance;
                 let tab_assist = ui.selectable_label(is_assist_active, t!("ui.assistance_tab"));
-                let is_assist_key_hit = make_widget_accessible_and_activated(ui, &tab_assist, theme.accent);
+                let is_assist_key_hit = self.handle_accessible_widget(ui, &tab_assist, &t!("ui.assistance_tab"), Some(&t!("roles.tab")), theme.accent);
                 let tab_assist_id = ui.make_persistent_id("dwell_tab_assistance");
                 let assist_activated = if !is_assist_active {
                     apply_dwell_to_response(ui, &mut self.dwell_state, tab_assist_id, &tab_assist)
@@ -2122,8 +2510,8 @@ impl OverlayApp {
                     t!("ui.twitch_chat_count", count = self.twitch_messages.len()).to_string()
                 };
                 let is_chat_active = self.active_tab == ActiveTab::Chat;
-                let tab_chat = ui.selectable_label(is_chat_active, chat_title);
-                let is_chat_key_hit = make_widget_accessible_and_activated(ui, &tab_chat, theme.accent);
+                let tab_chat = ui.selectable_label(is_chat_active, &chat_title);
+                let is_chat_key_hit = self.handle_accessible_widget(ui, &tab_chat, &chat_title, Some(&t!("roles.tab")), theme.accent);
                 let tab_chat_id = ui.make_persistent_id("dwell_tab_twitch_chat");
                 let chat_activated = if !is_chat_active {
                     apply_dwell_to_response(ui, &mut self.dwell_state, tab_chat_id, &tab_chat)
@@ -2156,7 +2544,7 @@ impl OverlayApp {
                     close_btn.widget_info(|| {
                         egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), t!("ui.btn_close").to_string())
                     });
-                    if make_widget_accessible_and_activated(ui, &close_btn, theme.accent) {
+                    if self.handle_accessible_widget(ui, &close_btn, &t!("ui.btn_close"), Some(&t!("roles.button")), theme.accent) {
                         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
                     }
 
@@ -2174,7 +2562,7 @@ impl OverlayApp {
                     max_btn.widget_info(|| {
                         egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), max_label.clone())
                     });
-                    if make_widget_accessible_and_activated(ui, &max_btn, theme.accent) {
+                    if self.handle_accessible_widget(ui, &max_btn, &max_label, Some(&t!("roles.button")), theme.accent) {
                         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(!is_maximized));
                     }
 
@@ -2190,7 +2578,7 @@ impl OverlayApp {
                     min_btn.widget_info(|| {
                         egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), t!("ui.btn_minimize").to_string())
                     });
-                    if make_widget_accessible_and_activated(ui, &min_btn, theme.accent) {
+                    if self.handle_accessible_widget(ui, &min_btn, &t!("ui.btn_minimize"), Some(&t!("roles.button")), theme.accent) {
                         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                     }
                 });
@@ -2249,6 +2637,9 @@ impl OverlayApp {
                         egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), avatar_label.clone())
                     });
                     ui.memory_mut(|m| m.interested_in_focus(avatar_resp.id, layer_id));
+                    if avatar_resp.has_focus() {
+                        self.narrate_focused_widget(avatar_resp.id, &avatar_label, Some(&t!("roles.button")));
+                    }
                     if avatar_resp.has_focus() {
                         ui.painter().rect_stroke(
                             avatar_rect.expand(3.0),
@@ -2520,6 +2911,9 @@ impl OverlayApp {
                                     false,
                                     theme,
                                 );
+                                if response.has_focus() {
+                                    self.narrate_focused_widget(input_id, &hint, Some(&t!("roles.input")));
+                                }
 
                                 if response.changed() {
                                     self.stop_speaking();
@@ -2585,6 +2979,9 @@ impl OverlayApp {
                                     Some(egui::Color32::from_rgb(0, 165, 245)),
                                 );
                                 let (analyze_dwell, _) = self.dwell_state.update(analyze_id, analyze_resp.hovered());
+                                if analyze_resp.has_focus() {
+                                    self.narrate_focused_widget(analyze_resp.id, &t!("ui.btn_analyze"), Some(&t!("roles.button")));
+                                }
                                 let is_analyze_key = analyze_resp.has_focus() && ui.input(|i| {
                                     i.events.iter().any(|ev| match ev {
                                         egui::Event::Key { key, pressed: true, repeat: false, .. } => *key == egui::Key::Space || *key == egui::Key::Enter,
@@ -2630,6 +3027,9 @@ impl OverlayApp {
                                     mic_hover,
                                 );
                                 let (mic_dwell, _) = self.dwell_state.update(mic_id, mic_resp.hovered());
+                                if mic_resp.has_focus() {
+                                    self.narrate_focused_widget(mic_resp.id, &mic_sub, Some(&t!("roles.button")));
+                                }
                                 let is_mic_key = mic_resp.has_focus() && ui.input(|i| {
                                     i.events.iter().any(|ev| match ev {
                                         egui::Event::Key { key, pressed: true, repeat: false, .. } => *key == egui::Key::Space || *key == egui::Key::Enter,
@@ -2668,6 +3068,9 @@ impl OverlayApp {
                                         Some(egui::Color32::from_rgb(0, 230, 175)),
                                     );
                                     let (sub_dwell, _) = self.dwell_state.update(sub_id, sub_resp.hovered());
+                                    if sub_resp.has_focus() {
+                                        self.narrate_focused_widget(sub_resp.id, &sub_sub, Some(&t!("roles.button")));
+                                    }
                                     let is_sub_key = sub_resp.has_focus() && ui.input(|i| {
                                         i.events.iter().any(|ev| match ev {
                                             egui::Event::Key { key, pressed: true, repeat: false, .. } => *key == egui::Key::Space || *key == egui::Key::Enter,
@@ -2701,6 +3104,9 @@ impl OverlayApp {
                                     Some(egui::Color32::from_rgb(0, 210, 255)),
                                 );
                                 let (file_dwell, _) = self.dwell_state.update(file_btn_id, file_resp.hovered());
+                                if file_resp.has_focus() {
+                                    self.narrate_focused_widget(file_resp.id, &file_sub, Some(&t!("roles.button")));
+                                }
                                 let is_file_key = file_resp.has_focus() && ui.input(|i| {
                                     i.events.iter().any(|ev| match ev {
                                         egui::Event::Key { key, pressed: true, repeat: false, .. } => *key == egui::Key::Space || *key == egui::Key::Enter,
@@ -2739,6 +3145,9 @@ impl OverlayApp {
                                         Some(egui::Color32::from_rgb(0, 245, 255)),
                                     );
                                     let (eye_dwell, _) = self.dwell_state.update(eye_id, eye_resp.hovered());
+                                    if eye_resp.has_focus() {
+                                        self.narrate_focused_widget(eye_resp.id, &eye_sub, Some(&t!("roles.button")));
+                                    }
                                     let is_eye_key = eye_resp.has_focus() && ui.input(|i| {
                                         i.events.iter().any(|ev| match ev {
                                             egui::Event::Key { key, pressed: true, repeat: false, .. } => *key == egui::Key::Space || *key == egui::Key::Enter,
@@ -2778,6 +3187,9 @@ impl OverlayApp {
                                         Some(egui::Color32::from_rgb(0, 210, 255)),
                                     );
                                     let (kbd_dwell, _) = self.dwell_state.update(kbd_id, kbd_resp.hovered());
+                                    if kbd_resp.has_focus() {
+                                        self.narrate_focused_widget(kbd_resp.id, &kbd_sub, Some(&t!("roles.button")));
+                                    }
                                     let is_kbd_key = kbd_resp.has_focus() && ui.input(|i| {
                                         i.events.iter().any(|ev| match ev {
                                             egui::Event::Key { key, pressed: true, repeat: false, .. } => *key == egui::Key::Space || *key == egui::Key::Enter,
@@ -2832,6 +3244,9 @@ impl OverlayApp {
                                         Some(egui::Color32::from_rgb(255, 175, 40)),
                                     );
                                     let (aac_dwell, _) = self.dwell_state.update(aac_id, aac_resp.hovered());
+                                    if aac_resp.has_focus() {
+                                        self.narrate_focused_widget(aac_resp.id, &aac_sub, Some(&t!("roles.button")));
+                                    }
                                     let is_aac_key = aac_resp.has_focus() && ui.input(|i| {
                                         i.events.iter().any(|ev| match ev {
                                             egui::Event::Key { key, pressed: true, repeat: false, .. } => *key == egui::Key::Space || *key == egui::Key::Enter,
@@ -2851,6 +3266,11 @@ impl OverlayApp {
                                             play_earcon(Earcon::MicClose);
                                         } else {
                                             self.open_aac_card();
+                                            let mut guard = crate::virtual_keyboard::AAC_BOARD_STATE.lock().unwrap_or_else(|e| e.into_inner());
+                                            if let Some(ref mut state) = *guard {
+                                                state.active_category = None;
+                                                state.scan_cat_index = 0;
+                                            }
                                         }
                                     }
                                 }
@@ -2871,6 +3291,9 @@ impl OverlayApp {
                                         Some(egui::Color32::from_rgb(205, 95, 255)),
                                     );
                                     let (rhythm_dwell, _) = self.dwell_state.update(rhythm_id, rhythm_resp.hovered());
+                                    if rhythm_resp.has_focus() {
+                                        self.narrate_focused_widget(rhythm_resp.id, &t!("instrument.btn_rhythm"), Some(&t!("roles.button")));
+                                    }
                                     let is_rhythm_key = rhythm_resp.has_focus() && ui.input(|i| {
                                         i.events.iter().any(|ev| match ev {
                                             egui::Event::Key { key, pressed: true, repeat: false, .. } => *key == egui::Key::Space || *key == egui::Key::Enter,
@@ -2912,6 +3335,9 @@ impl OverlayApp {
                                         Some(egui::Color32::from_rgb(255, 140, 20)),
                                     );
                                     let (switch_dwell, _) = self.dwell_state.update(switch_id, switch_resp.hovered());
+                                    if switch_resp.has_focus() {
+                                        self.narrate_focused_widget(switch_resp.id, &switch_sub, Some(&t!("roles.button")));
+                                    }
                                     let is_switch_key = switch_resp.has_focus() && ui.input(|i| {
                                         i.events.iter().any(|ev| match ev {
                                             egui::Event::Key { key, pressed: true, repeat: false, .. } => *key == egui::Key::Space || *key == egui::Key::Enter,
@@ -2943,6 +3369,9 @@ impl OverlayApp {
                                     Some(settings_hover),
                                 );
                                 let (settings_dwell, _) = self.dwell_state.update(settings_id, settings_resp.hovered());
+                                if settings_resp.has_focus() {
+                                    self.narrate_focused_widget(settings_resp.id, &t!("ui.btn_settings"), Some(&t!("roles.button")));
+                                }
                                 let is_settings_key = settings_resp.has_focus() && ui.input(|i| {
                                     i.events.iter().any(|ev| match ev {
                                         egui::Event::Key { key, pressed: true, repeat: false, .. } => *key == egui::Key::Space || *key == egui::Key::Enter,
@@ -2977,6 +3406,9 @@ impl OverlayApp {
                                     Some(egui::Color32::from_rgb(225, 70, 70)),
                                 );
                                 let (clear_dwell, _) = self.dwell_state.update(clear_id, clear_resp.hovered());
+                                if clear_resp.has_focus() {
+                                    self.narrate_focused_widget(clear_resp.id, &t!("ui.btn_clear"), Some(&t!("roles.button")));
+                                }
                                 let is_clear_key = clear_resp.has_focus() && ui.input(|i| {
                                     i.events.iter().any(|ev| match ev {
                                         egui::Event::Key { key, pressed: true, repeat: false, .. } => *key == egui::Key::Space || *key == egui::Key::Enter,
@@ -2994,6 +3426,7 @@ impl OverlayApp {
                                         timestamp: current_time_str(),
                                         quick_suggestions: Vec::new(),
                                         screen_size_kb: None,
+                                        attached_file: None
                                     });
                                     self.live_transcript.clear();
                                     self.stop_speaking();
@@ -3019,16 +3452,25 @@ impl OverlayApp {
         self.last_suggestion_query.clear();
         self.auto_scroll_to_bottom = true;
 
+        let attached_opt = self.attached_file_path.take();
+        let mut display_text = prompt_raw.trim().to_string();
         let mut prompt_raw = prompt_raw;
-        if let Some(attached) = self.attached_file_path.take() {
+
+        if let Some(ref attached) = attached_opt {
             let path_str = attached.to_string_lossy();
-            if prompt_raw.trim().is_empty() {
+            if display_text.is_empty() {
+                display_text = if is_image_path(attached) {
+                    "Analyse et décris cette image".to_string()
+                } else {
+                    format!("Analyse et décris ce fichier joint ({})", attached.file_name().and_then(|n| n.to_str()).unwrap_or("document"))
+                };
                 prompt_raw = format!("Analyse et décris ce fichier joint : \"{path_str}\"");
             } else if !prompt_raw.contains(&*path_str) {
                 prompt_raw = format!("{} \"{}\"", prompt_raw.trim(), path_str);
             }
         }
         let prompt = self.expand_macro(&prompt_raw);
+        let final_display_text = if display_text.is_empty() { prompt.clone() } else { display_text };
         self.live_transcript.clear();
 
         let norm_prompt = normalize_for_command_match(&prompt);
@@ -3045,10 +3487,11 @@ impl OverlayApp {
             play_earcon(Earcon::Success);
             self.chat_history.push(ChatEntry {
                 role: ChatRole::User,
-                text: prompt,
+                text: final_display_text,
                 timestamp: current_time_str(),
                 quick_suggestions: vec![QuickSuggestionItem::Text("Mode repas / travail".to_string())],
                 screen_size_kb: None,
+                attached_file: attached_opt,
             });
             self.chat_history.push(ChatEntry {
                 role: ChatRole::Agent,
@@ -3056,6 +3499,7 @@ impl OverlayApp {
                 timestamp: current_time_str(),
                 quick_suggestions: vec![QuickSuggestionItem::Text("Mode repas / travail".to_string())],
                 screen_size_kb: None,
+                attached_file: None,
             });
             let _ = self.tts_sender.send(TtsCommand::Speak(res));
             self.status = AgentStatus::Idle;
@@ -3066,10 +3510,11 @@ impl OverlayApp {
             play_earcon(Earcon::Success);
             self.chat_history.push(ChatEntry {
                 role: ChatRole::User,
-                text: prompt,
+                text: final_display_text,
                 timestamp: current_time_str(),
                 quick_suggestions: vec![QuickSuggestionItem::Text("Mode sommeil".to_string())],
                 screen_size_kb: None,
+                attached_file: attached_opt,
             });
             self.chat_history.push(ChatEntry {
                 role: ChatRole::Agent,
@@ -3077,6 +3522,7 @@ impl OverlayApp {
                 timestamp: current_time_str(),
                 quick_suggestions: vec![QuickSuggestionItem::Text("Mode sommeil".to_string())],
                 screen_size_kb: None,
+                attached_file: None,
             });
             let _ = self.tts_sender.send(TtsCommand::Speak(res));
             self.status = AgentStatus::Idle;
@@ -3089,10 +3535,11 @@ impl OverlayApp {
             self.status = AgentStatus::Speaking;
             self.chat_history.push(ChatEntry {
                 role: ChatRole::User,
-                text: prompt.clone(),
+                text: final_display_text,
                 timestamp: current_time_str(),
                 quick_suggestions: Vec::new(),
                 screen_size_kb: None,
+                attached_file: attached_opt,
             });
             self.chat_history.push(ChatEntry {
                 role: ChatRole::Agent,
@@ -3100,6 +3547,7 @@ impl OverlayApp {
                 timestamp: current_time_str(),
                 quick_suggestions: Vec::new(),
                 screen_size_kb: None,
+                attached_file: None,
             });
             let _ = self.tts_sender.send(TtsCommand::Speak(speech));
             return;
@@ -3114,10 +3562,11 @@ impl OverlayApp {
             if let Some(idx) = extract_badge_number(&norm_prompt) {
                 self.chat_history.push(ChatEntry {
                     role: ChatRole::User,
-                    text: prompt,
+                    text: final_display_text,
                     timestamp: current_time_str(),
                     quick_suggestions: Vec::new(),
                     screen_size_kb: None,
+                    attached_file: attached_opt,
                 });
                 self.click_numbered_target_by_index(idx);
                 self.status = AgentStatus::Idle;
@@ -3138,10 +3587,11 @@ impl OverlayApp {
             play_earcon(Earcon::Success);
             self.chat_history.push(ChatEntry {
                 role: ChatRole::User,
-                text: prompt,
+                text: final_display_text,
                 timestamp: current_time_str(),
                 quick_suggestions: Vec::new(),
                 screen_size_kb: None,
+                attached_file: attached_opt,
             });
             self.chat_history.push(ChatEntry {
                 role: ChatRole::Agent,
@@ -3149,6 +3599,7 @@ impl OverlayApp {
                 timestamp: current_time_str(),
                 quick_suggestions: Vec::new(),
                 screen_size_kb: None,
+                attached_file: None,
             });
             let _ = self.tts_sender.send(TtsCommand::Speak(undo_feedback));
             self.status = AgentStatus::Idle;
@@ -3159,10 +3610,11 @@ impl OverlayApp {
             play_earcon(Earcon::Success);
             self.chat_history.push(ChatEntry {
                 role: ChatRole::User,
-                text: prompt,
+                text: final_display_text,
                 timestamp: current_time_str(),
                 quick_suggestions: Vec::new(),
                 screen_size_kb: None,
+                attached_file: attached_opt,
             });
             self.chat_history.push(ChatEntry {
                 role: ChatRole::Agent,
@@ -3170,6 +3622,7 @@ impl OverlayApp {
                 timestamp: current_time_str(),
                 quick_suggestions: Vec::new(),
                 screen_size_kb: None,
+                attached_file: None,
             });
             let _ = self.tts_sender.send(TtsCommand::Speak(feedback.to_string()));
             self.status = AgentStatus::Idle;
@@ -3178,10 +3631,11 @@ impl OverlayApp {
 
         self.chat_history.push(ChatEntry {
             role: ChatRole::User,
-            text: prompt.clone(),
+            text: final_display_text,
             timestamp: current_time_str(),
             quick_suggestions: Vec::new(),
             screen_size_kb: None,
+            attached_file: attached_opt,
         });
 
         if is_cancel_scheduled_command(&prompt) {
@@ -3198,6 +3652,7 @@ impl OverlayApp {
                 timestamp: current_time_str(),
                 quick_suggestions: Vec::new(),
                 screen_size_kb: None,
+                attached_file: None,
             });
             let _ = self.tts_sender.send(TtsCommand::Speak(reply));
             self.status = AgentStatus::Idle;
@@ -3215,6 +3670,7 @@ impl OverlayApp {
                 timestamp: current_time_str(),
                 quick_suggestions: Vec::new(),
                 screen_size_kb: None,
+                attached_file: None,
             });
             let _ = self.tts_sender.send(TtsCommand::Speak(reply));
             self.status = AgentStatus::Idle;
@@ -3229,6 +3685,7 @@ impl OverlayApp {
                 timestamp: current_time_str(),
                 quick_suggestions: Vec::new(),
                 screen_size_kb: None,
+                attached_file: None,
             });
             let _ = self.tts_sender.send(TtsCommand::Speak(reply));
         } else {
@@ -3265,6 +3722,7 @@ impl OverlayApp {
                             timestamp: current_time_str(),
                             quick_suggestions: Vec::new(),
                             screen_size_kb: None,
+                            attached_file: None,
                         });
                         let _ = self.tts_sender.send(TtsCommand::Speak(reminder_feedback));
                     }
@@ -3354,6 +3812,30 @@ impl OverlayApp {
                                         }
                                     };
 
+                                    let mut resolved_img_path = None;
+                                    let mut display_body_text = entry.text.as_str();
+                                    let mut temp_extracted_text = String::new();
+
+                                    if let Some(ref p) = entry.attached_file {
+                                        if is_image_path(p) {
+                                            resolved_img_path = Some(p.clone());
+                                        } else {
+                                            render_attached_file_chip(ui, p, theme);
+                                            ui.add_space(3.0);
+                                        }
+                                    } else if entry.role == ChatRole::User {
+                                        if let Some((img_p, clean_t)) = extract_image_path_from_text(&entry.text) {
+                                            resolved_img_path = Some(img_p);
+                                            temp_extracted_text = clean_t;
+                                            display_body_text = &temp_extracted_text;
+                                        }
+                                    }
+
+                                    if let Some(ref img_path) = resolved_img_path {
+                                        render_attached_image_preview(ui, img_path, theme);
+                                        ui.add_space(4.0);
+                                    }
+
                                     let has_interactive_md = (entry.text.contains('[') && entry.text.contains("]("))
                                         || entry.text.contains("[link")
                                         || entry.text.contains("[/link]")
@@ -3370,7 +3852,7 @@ impl OverlayApp {
                                             clicked_quick_suggestion = Some(prompt);
                                         }
                                     } else {
-                                        let mut rich = egui::RichText::new(&entry.text)
+                                        let mut rich = egui::RichText::new(display_body_text)
                                             .size(text_size)
                                             .line_height(Some(line_height))
                                             .color(text_color);
@@ -4057,6 +4539,45 @@ impl OverlayApp {
         let had_subtitles = self.floating_cards.iter().any(|c| matches!(c.content, FloatingContentType::Subtitles { .. }));
         let dwell_state = &mut self.dwell_state;
         let theme_colors = self.theme.colors();
+
+        // Relais garanti des entrées depuis les viewports flottants vers le bus autonome
+        if self.switch_access_mode {
+            let is_dedicated = self.switch_step != SwitchAccessStep::Windows;
+            for card in &self.floating_cards {
+                if card.open {
+                    // Les cartes interactives dédiées (clavier, CAA, instrument) gèrent leur propre navigation
+                    let is_self_navigating = matches!(
+                        card.content,
+                        FloatingContentType::VirtualKeyboard
+                            | FloatingContentType::AacBoard
+                    );
+                    if is_dedicated && is_self_navigating {
+                        continue;
+                    }
+                    let vp_id = egui::ViewportId::from_hash_of(&card.id);
+                    ctx.input_for(vp_id, |i| {
+                        for ev in &i.events {
+                            if let egui::Event::Key { key, pressed: true, repeat: false, modifiers, .. } = ev {
+                                let is_shift = modifiers.shift;
+                                let switch_ev = match key {
+                                    egui::Key::Space | egui::Key::Enter if !is_shift => Some(SwitchKeyEvent::Select),
+                                    egui::Key::ArrowRight | egui::Key::ArrowDown => Some(SwitchKeyEvent::Next),
+                                    egui::Key::ArrowLeft | egui::Key::ArrowUp => Some(SwitchKeyEvent::Prev),
+                                    egui::Key::Tab => if is_shift { Some(SwitchKeyEvent::Prev) } else { Some(SwitchKeyEvent::Next) },
+                                    egui::Key::Escape => Some(SwitchKeyEvent::Escape),
+                                    egui::Key::Backspace => Some(SwitchKeyEvent::Back),
+                                    _ => None,
+                                };
+                                if let Some(sev) = switch_ev {
+                                    crate::keyboard_hook::broadcast_hover_nav_event(sev);
+                                }
+                            }
+                        }
+                    });
+                }
+            }
+        }
+
         self.floating_cards.retain_mut(|card| {
             if let Some(out) = card.show(ctx, dwell_state, &theme_colors) {
                 match out {
@@ -4089,6 +4610,7 @@ impl OverlayApp {
                 timestamp: current_time_str(),
                 quick_suggestions: Vec::new(),
                 screen_size_kb: None,
+                attached_file: None
             });
             let _ = self.tts_sender.send(TtsCommand::Speak(speech));
         }

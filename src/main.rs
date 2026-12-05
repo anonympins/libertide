@@ -506,6 +506,7 @@ impl OverlayApp {
                 timestamp: current_time_str(),
                 quick_suggestions: initial_suggestions,
                 screen_size_kb: None,
+                attached_file: None,
             }],
             active_tab: ActiveTab::Assistance,
             twitch_messages: Vec::new(),
@@ -906,6 +907,7 @@ impl OverlayApp {
             timestamp: current_time_str(),
             quick_suggestions: Vec::new(),
             screen_size_kb: None,
+            attached_file: None,
         });
         let _ = self.tts_sender.send(TtsCommand::Speak(confirmation.to_string()));
     }
@@ -960,6 +962,7 @@ impl OverlayApp {
             timestamp: current_time_str(),
             quick_suggestions: Vec::new(),
             screen_size_kb: None,
+            attached_file: None,
         });
         let _ = self.tts_sender.send(TtsCommand::Stop);
         let _ = self.tts_sender.send(TtsCommand::Speak(stop_msg));
@@ -999,6 +1002,7 @@ impl OverlayApp {
             timestamp: current_time_str(),
             quick_suggestions: vec![QuickSuggestionItem::Text(t!("commands.stop_subtitles").to_string())],
             screen_size_kb: None,
+            attached_file: None,
         });
         let _ = self.tts_sender.send(TtsCommand::Stop);
         let _ = self.tts_sender.send(TtsCommand::Speak(msg));
@@ -1017,6 +1021,7 @@ impl OverlayApp {
             timestamp: current_time_str(),
             quick_suggestions: Vec::new(),
             screen_size_kb: None,
+            attached_file: None,
         });
     }
 
@@ -1052,6 +1057,7 @@ impl OverlayApp {
                 QuickSuggestionItem::Text(t!("commands.clear_text").to_string()),
             ],
             screen_size_kb: None,
+            attached_file: None,
         });
         let _ = self.tts_sender.send(TtsCommand::Speak(announcement));
     }
@@ -1076,6 +1082,7 @@ impl OverlayApp {
             timestamp: current_time_str(),
             quick_suggestions: Vec::new(),
             screen_size_kb: None,
+            attached_file: None,
         });
         let _ = self.tts_sender.send(TtsCommand::Speak(msg));
 
@@ -1156,6 +1163,7 @@ impl OverlayApp {
                 timestamp: current_time_str(),
                 quick_suggestions: Vec::new(),
                 screen_size_kb: None,
+                attached_file: None,
             });
             let _ = self.tts_sender.send(TtsCommand::Speak(msg));
         }

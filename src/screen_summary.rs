@@ -24,7 +24,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 #[cfg(windows)]
 use crate::ui::*;
 #[cfg(windows)]
-use crate::get_window_title;
+use crate::overlay::get_window_title;
 
 #[cfg(not(windows))]
 use crate::automation::AsWindowTarget;

@@ -422,6 +422,7 @@ pub const DICTATION_SYSTEM_INSTRUCTIONS: &str = r#"Tu es l'assistant de dictée 
  Format JSON obligatoire :
  {
    "narration": "Écrit : texte inséré",
+   "nextPass": false,
    "actions": [
      {"action": "dictate", "text": "texte à insérer", "target": null, "window": null, "press_enter": false}
    ],
@@ -670,7 +671,7 @@ pub async fn call_llm_prompt(
                 &hist_snapshot,
                 temperature,
                 max_tokens,
-                false
+                true
             ).await;
 
             match response {
@@ -1275,7 +1276,6 @@ pub fn spawn_agent_backend(
     tts_tx: StdSender<TtsCommand>,
     llm_config: LlmConfig,
 ) {
-    let bg_llm_config = llm_config.clone();
     let bg_tts_tx = tts_tx.clone();
     let scheduler_cmd_tx = cmd_tx.clone();
     let scheduler_event_tx = event_tx.clone();
