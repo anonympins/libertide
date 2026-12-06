@@ -3,6 +3,44 @@
 All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
+## [0.9.5] - 2026-12-07
+
+### 🌐⚡ Direct URL Web Navigation & Fast Heuristic Intent Routing (`local_llm.rs`, `commands.rs`, `automation.rs`)
+- **Priority URL & Web Intent Routing (`fast_classify_intent`, `clean_search_query_intent`)**:
+  - Instant zero-latency heuristic detection of domain extensions (`.com`, `.fr`, `.org`, `www.`) and protocols (`http://`, `https://`) in user queries, bypassing the full LLM intent classifier.
+  - **Loop-Free Direct URL Execution**: Explicit URLs or direct site navigation orders instantly trigger `navigate_to_url` opening a new tab (`target: "new_tab"`), strictly preventing redundant Google search loops or passive screen commentary passes.
+  - Omission of superfluous screen captures and heavy UIA tree dumps during pure URL navigation commands (`is_pure_url_nav`).
+
+### 🧠🌊 Pure Token Stream UTF-8 Decoding & Optimized File Analysis (`local_llm.rs`)
+- **Multi-Byte UTF-8 Token Stream Buffering (`decode_utf8_buffer`, `flush_utf8_buffer`)**:
+  - Integrated byte-accumulation stream buffering that resolves multi-byte UTF-8 split character boundaries across raw token pieces emitted by `llama-cpp-2`, eliminating encoding corruption and replacement characters (``).
+  - Guaranteed clean pipeline flushing on generation completion via `flush_utf8_buffer`, ensuring zero dropped trailing characters.
+- **Isolated Document & Source Code Analysis (`filter_document_analysis_query`, `strip_ocr_analysis_elements`)**:
+  - Automatic scrubbing of ambient screen contexts, background UIA controls, and visual OCR elements whenever analyzing attached documents, codebases, or project folders (`CommandTag::DocumentAndFileAnalysis`).
+  - Dedicates up to 85% of the local model's token context window strictly to extracted source content (PDFs, source code files, project trees).
+
+### 📁💻 Recursive Directory & Codebase Ingestion (`fs_util.rs`, `app_ui.rs`, `local_llm.rs`)
+- **Native Directory Picker & Structured Project Summarizer (`pick_folder_dialog`, `read_folder_summary_and_files`)**:
+  - Added dedicated folder selection modal support (`📁`) in the main dock for ingesting complete code repositories and research directories.
+  - Bounded recursive traversal (maximum depth 4) automatically pruning noisy build artifacts and cache folders (`.git`, `node_modules`, `target`, `build`, `.venv`, etc.) and oversized/minified files.
+  - Hierarchical tree generation coupled with Markdown syntax blocks for programming files (`.rs`, `.py`, `.js`, `.ts`, `.json`, `.toml`, etc.) budgeted up to 35,000 characters.
+
+### 📜🎯 Universal UI Automation Scroll & Hover Navigation (`ui.rs`, `commands.rs`, `app_switch.rs`)
+- **Robust Scroll Container Resolution & Wheel Event Dispatch (`scroll_largest_content_in_window`)**:
+  - Automatically identifies the largest scrollable viewport in the active window via `IUIAutomationScrollPattern` (with incremental view adjustments).
+  - Dispatches targeted `WM_MOUSEWHEEL` messages via Win32 `PostMessageW` directly to the window control beneath the scroll area center, with physical `mouse_event` fallback.
+  - **Keyboard Directional Scrolling in Hover Mode**: Universal handling of `Up`/`Down` and `PageUp`/`PageDown` keys to scroll the primary viewport (`scroll_main_content`) without stealing focus or disrupting assistive switch navigation.
+
+### 🎨🎛️ Horizontally Scrollable Action Dock & Integrated Mini-Equalizer (`app_ui.rs`)
+- **Adaptive Horizontal Action Dock (`egui::ScrollArea::horizontal`)**:
+  - Integrated smooth horizontal scrolling for the bottom row of action controls (Analyze, Mic, Subtitles, Attach File, Attach Folder, Eye-Tracking, Virtual Keyboard, AAC, Rhythm, Hover Mode, Settings, Clear), preventing button clipping or overlapping on compact displays and scaled resolutions.
+- **Integrated Compact Avatar & Spectral Voice Visualizer**:
+  - Repositioned the circular pulse avatar and mini-spectrum equalizer directly inside the top-right corner of the prompt input area for cleaner layout ergonomics.
+
+### ⏰🌐 Internationalized Reminders & Scheduled Tasks (`app_ui.rs`, `scheduler.rs`, `locales/`)
+- **Full Localization of Scheduled Notifications (`draw_active_reminders_box`)**:
+  - Replaced hardcoded notification strings with compiled translation keys (`reminders.reminder_label`, `reminders.thanks`, `reminders.remind_5m`, etc.) across all 9 supported locales.
+
 ## [0.9.4] - 2026-12-05
 
 ### 💬♿ Advanced AAC Board Accessibility & Ergonomics (`virtual_keyboard.rs`, `floating_window.rs`, `app_ui.rs`)
