@@ -1,4 +1,17 @@
 {
+  "reminders": {
+    "active_title": "⏰ Rappels & Minuteurs actifs",
+    "cancel_all": "Tout annuler",
+    "cancel_all_tooltip": "Annuler tous les rappels et minuteurs",
+    "activate_all": "Tout activer",
+    "activate_all_tooltip": "Activer tous les rappels et minuteurs",
+    "cancel_task_tooltip": "Annuler ce rappel",
+    "task_cancelled": "Rappel « %{name} » annulé.",
+    "all_cancelled": "%{count} rappel(s) annulé(s).",
+    "reminder_label": "Rappel",
+    "thanks": "Merci !",
+    "remind_5m": "Rappelle-moi dans 5 minutes"
+  },
   "a11y": {
     "preset_visual": "👁️ Déficience visuelle / Malvoyance",
     "preset_motor_switch": "🎯 Handicap moteur / Contacteur unique",

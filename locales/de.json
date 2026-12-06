@@ -1,4 +1,17 @@
 {
+  "reminders": {
+    "active_title": "⏰ Aktive Erinnerungen & Timer",
+    "cancel_all": "Alle abbrechen",
+    "cancel_all_tooltip": "Alle Erinnerungen und Timer abbrechen",
+    "activate_all": "Alle aktivieren",
+    "activate_all_tooltip": "Alle Erinnerungen und Timer aktivieren",
+    "cancel_task_tooltip": "Diese Erinnerung abbrechen",
+    "task_cancelled": "Erinnerung „%{name}“ abgebrochen.",
+    "all_cancelled": "%{count} Erinnerung(en) abgebrochen.",
+    "reminder_label": "Erinnerung",
+    "thanks": "Danke!",
+    "remind_5m": "In 5 Minuten erinnern"
+  },
   "a11y": {
     "preset_visual": "👁️ Sehbehinderung / Geringe Sehkraft",
     "preset_motor_switch": "🎯 Motorische Einschränkung / Einzelschalter",

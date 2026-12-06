@@ -1,4 +1,17 @@
 {
+  "reminders": {
+    "active_title": "⏰ Active Reminders & Timers",
+    "cancel_all": "Cancel all",
+    "cancel_all_tooltip": "Cancel all reminders and timers",
+    "activate_all": "Activate all",
+    "activate_all_tooltip": "Activate all reminders and timers",
+    "cancel_task_tooltip": "Cancel this reminder",
+    "task_cancelled": "Reminder \"%{name}\" cancelled.",
+    "all_cancelled": "%{count} reminder(s) cancelled.",
+    "reminder_label": "Reminder",
+    "thanks": "Thank you!",
+    "remind_5m": "Remind me in 5 minutes"
+  },
   "a11y": {
     "preset_visual": "👁️ Visual impairment / Low vision",
     "preset_motor_switch": "🎯 Motor impairment / Single switch",

@@ -1,5 +1,6 @@
 use eframe::egui;
 use std::sync::Arc;
+use rust_i18n::t;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
@@ -244,19 +245,51 @@ pub fn draw_active_reminders_box(
         .inner_margin(egui::Margin::symmetric(10, 8))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
+                let title_text = {
+                    let tr = t!("reminders.active_title").to_string();
+                    if tr.is_empty() || tr == "reminders.active_title" {
+                        "⏰ Rappels & Minuteurs actifs".to_string()
+                    } else {
+                        tr
+                    }
+                };
                 ui.label(
-                    egui::RichText::new("⏰ Rappels & Minuteurs actifs")
+                    egui::RichText::new(title_text)
                         .size(11.5)
                         .color(theme.accent)
                         .strong(),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let cancel_all_btn = ui.small_button("Tout annuler").on_hover_text("Annuler tous les rappels et minuteurs");
+                    let cancel_label = {
+                        let tr = t!("reminders.cancel_all").to_string();
+                        if tr.is_empty() || tr == "reminders.cancel_all" {
+                            "Tout annuler".to_string()
+                        } else {
+                            tr
+                        }
+                    };
+                    let cancel_tooltip = {
+                        let tr = t!("reminders.cancel_all_tooltip").to_string();
+                        if tr.is_empty() || tr == "reminders.cancel_all_tooltip" {
+                            "Annuler tous les rappels et minuteurs".to_string()
+                        } else {
+                            tr
+                        }
+                    };
+                    let cancel_all_btn = ui.small_button(&cancel_label).on_hover_text(&cancel_tooltip);
                     let cancel_all_id = ui.make_persistent_id("dwell_cancel_all_reminders");
                     if apply_dwell_to_response(ui, dwell_state, cancel_all_id, &cancel_all_btn) {
                         let count = crate::scheduler::cancel_all_scheduled_tasks();
                         play_earcon(Earcon::Success);
-                        feedback_msg = Some(format!("{count} rappel(s) annulé(s)."));
+                        let feedback = {
+                            let tr = t!("reminders.all_cancelled", count = count).to_string();
+                            if tr.is_empty() || tr == "reminders.all_cancelled" {
+                                format!("{count} rappel(s) annulé(s).")
+                            } else {
+                                tr
+                            }
+                        };
+                        feedback_msg = Some(feedback);
                     }
                 });
             });
@@ -289,6 +322,14 @@ pub fn draw_active_reminders_box(
                                     .strong(),
                             ).on_hover_text(&task.prompt);
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let del_tooltip = {
+                                    let tr = t!("reminders.cancel_task_tooltip").to_string();
+                                    if tr.is_empty() || tr == "reminders.cancel_task_tooltip" {
+                                        "Annuler ce rappel".to_string()
+                                    } else {
+                                        tr
+                                    }
+                                };
                                 let del_btn = ui.add(
                                     egui::Button::new(
                                         egui::RichText::new("✕")
@@ -297,12 +338,20 @@ pub fn draw_active_reminders_box(
                                     )
                                     .small()
                                     .corner_radius(egui::CornerRadius::same(4)),
-                                ).on_hover_text("Annuler ce rappel");
+                                ).on_hover_text(del_tooltip);
                                 let del_id = ui.make_persistent_id(format!("dwell_del_task_{}", task.id));
                                 if apply_dwell_to_response(ui, dwell_state, del_id, &del_btn) {
                                     crate::scheduler::cancel_scheduled_task_by_id(task.id);
                                     play_earcon(Earcon::Success);
-                                    feedback_msg = Some(format!("Rappel « {} » annulé.", task.label));
+                                    let feedback = {
+                                        let tr = t!("reminders.task_cancelled", name = task.label).to_string();
+                                        if tr.is_empty() || tr == "reminders.task_cancelled" {
+                                            format!("Rappel « {} » annulé.", task.label)
+                                        } else {
+                                            tr
+                                        }
+                                    };
+                                    feedback_msg = Some(feedback);
                                 }
                                 ui.label(
                                     egui::RichText::new(formatted_time)

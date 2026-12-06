@@ -479,14 +479,38 @@ impl OverlayApp {
                 AgentEvent::ReminderTriggered { label, prompt: _ } => {
                     self.is_hidden = false;
                     self.restore_window_if_minimized(ctx);
-                    let reminder_display = format!("⏰ **Rappel :** {label}");
+                    let reminder_label = {
+                        let tr = t!("reminders.reminder_label").to_string();
+                        if tr.is_empty() || tr == "reminders.reminder_label" {
+                            "Rappel".to_string()
+                        } else {
+                            tr
+                        }
+                    };
+                    let reminder_display = format!("⏰ **{reminder_label} :** {label}");
+                    let thanks_text = {
+                        let tr = t!("reminders.thanks").to_string();
+                        if tr.is_empty() || tr == "reminders.thanks" {
+                            "Merci !".to_string()
+                        } else {
+                            tr
+                        }
+                    };
+                    let remind_5m_text = {
+                        let tr = t!("reminders.remind_5m").to_string();
+                        if tr.is_empty() || tr == "reminders.remind_5m" {
+                            "Rappelle-moi dans 5 minutes".to_string()
+                        } else {
+                            tr
+                        }
+                    };
                     self.chat_history.push(ChatEntry {
                         role: ChatRole::Agent,
                         text: reminder_display,
                         timestamp: current_time_str(),
                         quick_suggestions: vec![
-                            QuickSuggestionItem::Text("Merci !".to_string()),
-                            QuickSuggestionItem::Text("Rappelle-moi dans 5 minutes".to_string()),
+                            QuickSuggestionItem::Text(thanks_text),
+                            QuickSuggestionItem::Text(remind_5m_text),
                         ],
                         screen_size_kb: None,
                         attached_file: None,

@@ -1,4 +1,17 @@
 {
+  "reminders": {
+    "active_title": "⏰ 活动提醒与定时器",
+    "cancel_all": "全部取消",
+    "cancel_all_tooltip": "取消所有提醒和定时器",
+    "activate_all": "全部激活",
+    "activate_all_tooltip": "激活所有提醒和定时器",
+    "cancel_task_tooltip": "取消此提醒",
+    "task_cancelled": "已取消提醒“%{name}”。",
+    "all_cancelled": "已取消 %{count} 项提醒。",
+    "reminder_label": "提醒",
+    "thanks": "谢谢！",
+    "remind_5m": "5分钟后提醒我"
+  },
   "a11y": {
     "preset_visual": "👁️ 视力障碍 / 低视力",
     "preset_motor_switch": "🎯 肢体障碍 / 单开关控制",

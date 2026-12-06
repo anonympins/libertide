@@ -1,4 +1,17 @@
 {
+  "reminders": {
+    "active_title": "⏰ Recordatorios y temporizadores activos",
+    "cancel_all": "Cancelar todo",
+    "cancel_all_tooltip": "Cancelar todos los recordatorios y temporizadores",
+    "activate_all": "Activar todo",
+    "activate_all_tooltip": "Activar todos los recordatorios y temporizadores",
+    "cancel_task_tooltip": "Cancelar este recordatorio",
+    "task_cancelled": "Recordatorio «%{name}» cancelado.",
+    "all_cancelled": "%{count} recordatorio(s) cancelado(s).",
+    "reminder_label": "Recordatorio",
+    "thanks": "¡Gracias!",
+    "remind_5m": "Recuérdamelo en 5 minutos"
+  },
   "a11y": {
     "preset_visual": "👁️ Discapacidad visual / Baja visión",
     "preset_motor_switch": "🎯 Discapacidad motora / Conmutador único",

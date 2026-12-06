@@ -1,4 +1,17 @@
 {
+  "reminders": {
+    "active_title": "⏰ Lembretes e temporizadores ativos",
+    "cancel_all": "Cancelar tudo",
+    "cancel_all_tooltip": "Cancelar todos os lembretes e temporizadores",
+    "activate_all": "Ativar tudo",
+    "activate_all_tooltip": "Ativar todos os lembretes e temporizadores",
+    "cancel_task_tooltip": "Cancelar este lembrete",
+    "task_cancelled": "Lembrete «%{name}» cancelado.",
+    "all_cancelled": "%{count} lembrete(s) cancelado(s).",
+    "reminder_label": "Lembrete",
+    "thanks": "Obrigado!",
+    "remind_5m": "Lembrar-me em 5 minutos"
+  },
   "a11y": {
     "preset_visual": "👁️ Deficiência visual / Baixa visão",
     "preset_motor_switch": "🎯 Deficiência motora / Interruptor único",
