@@ -1210,8 +1210,7 @@ impl FloatingCard {
                                                     .strong(),
                                             );
 
-                                            let live_target = crate::audio::LIVE_SUBTITLES_TARGET.lock().ok().and_then(|g| g.clone());
-                                            let mut is_trans = crate::audio::is_live_subtitles_translate();
+                                            let is_trans = crate::audio::is_live_subtitles_translate();
 
                                             ui.add_space(6.0);
 

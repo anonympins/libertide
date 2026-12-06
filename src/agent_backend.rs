@@ -197,6 +197,7 @@ pub async fn send_llm_chat_completion(
     temperature: f32,
     max_tokens: u32,
     force_json: bool,
+    stream: bool,
 ) -> Result<reqwest::Response, reqwest::Error> {
     if config.provider == LlmProvider::Anthropic {
         let mut anthropic_messages: Vec<ChatMessage> = Vec::new();
@@ -230,6 +231,7 @@ pub async fn send_llm_chat_completion(
             messages: anthropic_messages,
             max_tokens,
             temperature,
+            stream,
         };
 
         let mut req = client
@@ -270,7 +272,7 @@ pub async fn send_llm_chat_completion(
             temperature,
             max_tokens,
             top_p: 1.0,
-            stream: false,
+            stream,
             response_format,
         };
 
@@ -365,6 +367,7 @@ pub async fn compact_history_if_needed(
         &messages_to_condense,
         0.2,
         400,
+        false,
         false
     ).await;
 
@@ -664,6 +667,11 @@ pub async fn call_llm_prompt(
 
             attempts += 1;
 
+            let is_streamable = !is_dictation && pass == 1;
+            if is_streamable && !has_spoken {
+                let _ = event_tx.send(AgentEvent::NarrationStart);
+            }
+
             let response = send_llm_chat_completion(
                 &client,
                 &llm_config,
@@ -671,15 +679,99 @@ pub async fn call_llm_prompt(
                 &hist_snapshot,
                 temperature,
                 max_tokens,
-                true
+                true,
+                is_streamable,
             ).await;
 
             match response {
-                Ok(res) if res.status().is_success() => {
+                Ok(mut res) if res.status().is_success() => {
                     {
                         let mut time_guard = last_call_time.lock().await;
                         *time_guard = Some(Instant::now());
                     }
+
+                    if is_streamable {
+                        let mut raw_content = String::new();
+                        let mut stream_parser = local_llm::StreamingJsonNarration::new();
+                        let mut sse_buf = String::new();
+
+                        while let Ok(Some(chunk)) = res.chunk().await {
+                            if is_request_cancelled(request_id) { return; }
+                            let text = String::from_utf8_lossy(&chunk);
+                            sse_buf.push_str(&text);
+
+                            while let Some(pos) = sse_buf.find('\n') {
+                                let line = sse_buf[..pos].trim().to_string();
+                                sse_buf.drain(..pos + 1);
+
+                                if line.starts_with("data:") {
+                                    let data_str = line["data:".len()..].trim();
+                                    if data_str == "[DONE]" {
+                                        break;
+                                    }
+                                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(data_str) {
+                                        let delta_str = v.pointer("/choices/0/delta/content")
+                                            .or_else(|| v.pointer("/delta/text"))
+                                            .and_then(|s| s.as_str());
+
+                                        if let Some(delta) = delta_str {
+                                            raw_content.push_str(delta);
+                                            let nav_out = stream_parser.feed(delta);
+                                            if !nav_out.text_chunk.is_empty() {
+                                                let _ = event_tx.send(AgentEvent::NarrationChunk(nav_out.text_chunk));
+                                            }
+                                            for sentence in nav_out.sentences {
+                                                let clean = crate::tts::sanitize_for_tts(&sentence);
+                                                if !clean.trim().is_empty() {
+                                                    if let Some(tts) = effective_tts_sender {
+                                                        if !crate::automation::IS_CHAT_TAB_ACTIVE.load(Ordering::Relaxed) {
+                                                            let normalized = clean.trim().to_lowercase();
+                                                            let mut spoken = local_llm::LAST_SPOKEN_NARRATION.lock().unwrap_or_else(|e| e.into_inner());
+                                                            if !spoken.iter().any(|s| s == &normalized) {
+                                                                spoken.push(normalized);
+                                                                let _ = tts.send(TtsCommand::Enqueue(clean));
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        let final_out = stream_parser.finish();
+                        if !final_out.text_chunk.is_empty() {
+                            let _ = event_tx.send(AgentEvent::NarrationChunk(final_out.text_chunk));
+                        }
+                        for remaining in final_out.sentences {
+                            let clean = crate::tts::sanitize_for_tts(&remaining);
+                            if !clean.trim().is_empty() {
+                                if let Some(tts) = effective_tts_sender {
+                                    if !crate::automation::IS_CHAT_TAB_ACTIVE.load(Ordering::Relaxed) {
+                                        let normalized = clean.trim().to_lowercase();
+                                        let mut spoken = local_llm::LAST_SPOKEN_NARRATION.lock().unwrap_or_else(|e| e.into_inner());
+                                        if !spoken.iter().any(|s| s == &normalized) {
+                                            spoken.push(normalized);
+                                            let _ = tts.send(TtsCommand::Enqueue(clean));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if !raw_content.trim().is_empty() {
+                            history.lock().await.push(ChatMessage {
+                                role: "assistant".to_string(),
+                                content: raw_content.clone(),
+                            });
+                            let payload = parse_agent_response(&raw_content);
+                            success_payload = Some(payload);
+                            break;
+                        }
+                    }
+
                     if let Ok(raw_content) = parse_llm_response_text(res, llm_config.provider).await {
                         println!("\n=================== [Réponse {} brute (passe {}/{})] ===================", llm_config.provider.display_name(), pass, max_agent_passes);
                         println!("{}", raw_content.trim());
@@ -1405,7 +1497,15 @@ pub fn spawn_agent_backend(
                                     || clean_prompt.contains(".docx")
                                     || clean_prompt.contains(".md")
                                     || clean_prompt.contains("fichier joint")
-                                    || clean_prompt.contains("document joint");
+                                    || clean_prompt.contains("document joint")
+                                    || clean_prompt.contains("dossier joint")
+                                    || clean_prompt.contains("dossier de code")
+                                    || clean_prompt.contains("ce dossier")
+                                    || clean_prompt.contains("ce projet")
+                                    || clean_prompt.contains("ce projt")
+                                    || clean_prompt.contains("le projet")
+                                    || clean_prompt.contains("le projt")
+                                    || clean_prompt.contains("projet");
 
                                 let is_pure_conversational_or_question = !detected_tags.is_empty()
                                     && detected_tags.iter().all(|t| matches!(
@@ -1511,7 +1611,7 @@ pub fn spawn_agent_backend(
                                                 start_idx = i + 1;
                                                 break;
                                             }
-                                            if (c == ':' && i >= 1 && slice_before.as_bytes()[i - 1].is_ascii_alphabetic()) {
+                                            if c == ':' && i >= 1 && slice_before.as_bytes()[i - 1].is_ascii_alphabetic() {
                                                 // Début de lecteur Windows type C:\
                                                 start_idx = i - 1;
                                                 break;
@@ -1527,6 +1627,36 @@ pub fn spawn_agent_backend(
                                                     path_candidates.push(found);
                                                 }
                                             }
+                                        }
+                                    }
+                                }
+
+                                // Détection prioritaire des dossiers du système de fichiers
+                                for part in clean_prompt.split(['"', '\'', '«', '»']) {
+                                    let trimmed = part.trim();
+                                    if !trimmed.is_empty() {
+                                        let p = std::path::Path::new(trimmed);
+                                        if p.is_dir() && !path_candidates.iter().any(|c: &String| c.eq_ignore_ascii_case(trimmed)) {
+                                            path_candidates.push(trimmed.to_string());
+                                        }
+                                    }
+                                }
+                                for token in clean_prompt.split_whitespace() {
+                                    let clean_tok = token.trim_matches(['"', '\'', '(', ')', '<', '>', ',', ';']);
+                                    if clean_tok.len() >= 3 {
+                                        let p = std::path::Path::new(clean_tok);
+                                        if p.is_dir() && !path_candidates.iter().any(|c: &String| c.eq_ignore_ascii_case(clean_tok)) {
+                                            path_candidates.push(clean_tok.to_string());
+                                        }
+                                    }
+                                }
+                                if let Some(colon_idx) = clean_prompt.find(":\\") {
+                                    if colon_idx >= 1 {
+                                        let start_idx = colon_idx - 1;
+                                        let slice = clean_prompt[start_idx..].trim_matches(['"', '\'', '«', '»', ' ']);
+                                        let p = std::path::Path::new(slice);
+                                        if p.is_dir() && !path_candidates.iter().any(|c: &String| c.eq_ignore_ascii_case(slice)) {
+                                            path_candidates.push(slice.to_string());
                                         }
                                     }
                                 }
@@ -1558,10 +1688,18 @@ pub fn spawn_agent_backend(
                                 println!("[Fichier/Image] Candidats potentiels extraits de la consigne : {:?}", path_candidates);
 
                                 let mut has_attached_image = false;
-                                // Inspection des documents textuels joints (code, PDF extrait, markdown, JSON, txt)
+                                let mut has_attached_directory = false;
+                                // Inspection des documents textuels joints, images et dossiers de code/recherche
                                 for cand in &path_candidates {
                                     let p = std::path::Path::new(cand);
-                                    if p.is_file() {
+                                    if p.is_dir() {
+                                        has_attached_directory = true;
+                                        println!("[Dossier joint] Dossier de code/recherche/projet détecté : {}", p.display());
+                                        let (folder_summary, _imgs) = crate::fs_util::read_folder_summary_and_files(p, 35000);
+                                        if !folder_summary.is_empty() {
+                                            prompt_sections.push(format!("[Contenu extrait du dossier de code / documents de recherche joint : \"{}\"]\n\"\"\"\n{}\n\"\"\"", p.display(), folder_summary));
+                                        }
+                                    } else if p.is_file() {
                                         let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
                                         if matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "webp" | "bmp" | "svg" | "gif" | "tiff" | "tif" | "ico" | "jfif" | "avif") {
                                             has_attached_image = true;
@@ -1587,13 +1725,23 @@ pub fn spawn_agent_backend(
                                     }
                                 }
 
-                                let is_visual_or_file_read = has_attached_image
-                                    || detected_tags.contains(&local_llm::CommandTag::VisualQuestionAnswering)
-                                    || clean_prompt.to_lowercase().contains("image")
-                                    || clean_prompt.to_lowercase().contains("photo")
-                                    || clean_prompt.to_lowercase().contains("vois")
-                                    || clean_prompt.to_lowercase().contains("voi ")
-                                    || clean_prompt.to_lowercase().contains("regarde");
+                                // Si un dossier est lié, désactiver absolument le VLM visuel pour traiter le code en texte
+                                if has_attached_directory {
+                                    detected_tags.retain(|t| *t != local_llm::CommandTag::VisualQuestionAnswering);
+                                    if !detected_tags.contains(&local_llm::CommandTag::CodeAndDevelopment) {
+                                        detected_tags.push(local_llm::CommandTag::CodeAndDevelopment);
+                                    }
+                                    if !detected_tags.contains(&local_llm::CommandTag::ScreenReadingOrSummary) {
+                                        detected_tags.push(local_llm::CommandTag::ScreenReadingOrSummary);
+                                    }
+                                }
+
+                                let is_visual_or_file_read = !has_attached_directory && (has_attached_image
+                                    || (detected_tags.contains(&local_llm::CommandTag::VisualQuestionAnswering)
+                                        && (clean_prompt.to_lowercase().contains("image")
+                                            || clean_prompt.to_lowercase().contains("photo")
+                                            || clean_prompt.to_lowercase().contains("vois")
+                                            || clean_prompt.to_lowercase().contains("regarde"))));
 
                                 if is_visual_or_file_read {
                                     println!("[VLM] Requête identifiée comme visuelle (has_attached_image: {has_attached_image})");
@@ -1613,6 +1761,23 @@ pub fn spawn_agent_backend(
                                             let path_cand = std::path::Path::new(cand);
                                             let p_resolved = if path_cand.is_file() {
                                                 path_cand.to_path_buf()
+                                            } else if path_cand.is_dir() {
+                                                if let Ok(entries) = std::fs::read_dir(path_cand) {
+                                                    for entry in entries.flatten() {
+                                                        let ep = entry.path();
+                                                        if ep.is_file() && crate::app_ui::is_image_path(&ep) {
+                                                            if let Some(uri) = crate::ocr::image_file_to_data_uri(&ep) {
+                                                                if !image_uris.contains(&uri) {
+                                                                    image_uris.push(uri);
+                                                                }
+                                                                if image_uris.len() >= 3 {
+                                                                    break;
+                                                                }
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                continue;
                                             } else if let Some((found, _)) = crate::fs_util::find_file_in_workspace(cand) {
                                                 std::path::PathBuf::from(found)
                                             } else {
@@ -1650,7 +1815,10 @@ pub fn spawn_agent_backend(
                                             }
                                         }
                                         // À défaut, capture de la fenêtre active au premier plan
-                                        if image_uris.is_empty() {
+                                        // ATTENTION : Si la requête porte sur un projet, code ou dossier, ne JAMAIS faire de capture d'écran
+                                        let lower_clean = clean_prompt_vlm.to_lowercase();
+                                        let is_project_query = lower_clean.contains("projet") || lower_clean.contains("projt") || lower_clean.contains("code") || lower_clean.contains("dossier");
+                                        if image_uris.is_empty() && !is_project_query {
                                             println!("[VLM] Aucun fichier image direct trouvé sur le disque, capture d'écran de repli...");
                                             #[cfg(windows)]
                                             {

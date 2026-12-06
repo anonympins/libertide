@@ -565,6 +565,7 @@ pub fn spawn_proactive_companion_loop(tx: UnboundedSender<AgentCommand>) {
             }
 
             let mut category_index = 0usize;
+            let mut anecdote_topic_index = 0usize;
             let mut last_proactive_instant = Instant::now();
 
             // Délai initial de bienvenue (attente de 3 minutes après le démarrage)
@@ -620,23 +621,50 @@ pub fn spawn_proactive_companion_loop(tx: UnboundedSender<AgentCommand>) {
                 let proactive_prompt = match category_index {
                     0 => {
                         // Soin & Confort physique (CareAndComfort)
-                        "[COMPAGNON PROACTIF - THÈME: CareAndComfort] : Fais une brève intervention bienveillante (1 à 2 phrases) pour suggérer gentiment à l'utilisateur de s'hydrater (boire un verre d'eau), relâcher ses épaules ou cligner des yeux. Varie ton style, évite tout cliché ou formule répétée. Propose 2 suggestions d'action simples dans quick_suggestions."
+                        "[COMPAGNON PROACTIF - THÈME: CareAndComfort] : Fais une brève intervention bienveillante (1 à 2 phrases) pour suggérer gentiment à l'utilisateur de s'hydrater (boire un verre d'eau), relâcher ses épaules ou cligner des yeux. Varie ton style, évite tout cliché ou formule répétée. Propose 2 suggestions d'action simples dans quick_suggestions.".to_string()
                     }
                     1 => {
                         // Question curieuse & Savoir (KnowledgeAndQuestions)
-                        "[COMPAGNON PROACTIF - THÈME: KnowledgeAndQuestions] : Partage une courte pensée ou anecdote étonnante et intéressante (science, histoire, nature ou technologie) et pose une question ouverte pour susciter la curiosité de l'utilisateur."
+                        const ANECDOTE_THEMES: &[(&str, &str)] = &[
+                            ("l'exploration spatiale et l'astrophysique", "les sondes Voyager aux confins du système solaire, les lunes glacées d'Encelade ou les trous noirs supermassifs"),
+                            ("la paléontologie et les créatures fossiles insolites", "la faune étrange des schistes de Burgess, les requins géants hélicoprions ou la fossilisation de forêts entières"),
+                            ("l'histoire des sciences et les découvertes fortuites", "la découverte de la pénicilline par Fleming, les rayons X de Röntgen ou le mécanisme d'Anticythère"),
+                            ("la linguistique et les langues fascinantes du monde", "les langues sifflées comme le Silbo Gomero, le déchiffrement des hiéroglyphes ou les mots intraduisibles d'autres cultures"),
+                            ("les neurosciences et les mystères de la perception", "la synesthésie, la mémoire autobiographique supérieure ou le fonctionnement des ondes cérébrales durant le sommeil"),
+                            ("la botanique et l'intelligence végétale", "le réseau mycorhizien de communication des arbres en forêt, les graines millénaires qui germent encore ou les arbres de Josué"),
+                            ("la géologie et les profondeurs terrestres", "les cristaux de gypse géants de la grotte de Naica, les cheminées hydrothermales abyssales ou la dérive des continents"),
+                            ("les mathématiques insolites et les paradoxes logiques", "l'hôtel infini de Hilbert, le problème des ponts de Königsberg ou les fractales dans la nature"),
+                            ("l'archéologie et les civilisations anciennes", "les techniques de navigation aux étoiles des Polynésiens, les géoglyphes de Nazca ou les bibliothèques d'argile de Mésopotamie"),
+                            ("l'histoire des pionniers de l'informatique et de la cryptographie", "le métier à tisser Jacquard, le premier algorithme d'Ada Lovelace ou la machine Enigma"),
+                            ("l'acoustique et les phénomènes sonores étonnants", "les échos de cathédrale, les infrasons des baleines ou la résonance du violon Stradivarius"),
+                            ("les animaux aux capacités cognitives fascinantes (hors pieuvres)", "l'orientation magnétique des oiseaux migrateurs, la bioluminescence des abysses ou les corbeaux capables de fabriquer des outils"),
+                        ];
+
+                        let theme_idx = anecdote_topic_index % ANECDOTE_THEMES.len();
+                        anecdote_topic_index += 1;
+                        let (domain, examples) = ANECDOTE_THEMES[theme_idx];
+                        let seed = (Instant::now().elapsed().as_nanos() % 10000) as u32;
+
+                        format!(
+                            "[COMPAGNON PROACTIF - THÈME: KnowledgeAndQuestions] : Partage une courte pensée ou anecdote captivante portant spécifiquement sur {domain} (par exemple : {examples}). \
+                            RÈGLES D'ORIGINALITÉ STRICTES : \
+                            1. INTERDICTION ABSOLUE de parler des pieuvres/poulpes et de leurs trois cœurs, du miel qui ne se périme pas, des requins ou de l'ADN des bananes. \
+                            2. Raconte un fait insolite et véridique en 2 à 3 phrases fluides et accessibles. \
+                            3. Termine par une question ouverte stimulante pour inviter à l'échange. \
+                            (Variation #{seed})"
+                        )
                     }
                     2 => {
                         // Écoute émotionnelle & Humeur (EmotionalSupportAndEmpathy)
-                        "[COMPAGNON PROACTIF - THÈME: EmotionalSupportAndEmpathy] : Prends doucement des nouvelles de l'utilisateur avec chaleur, originalité et empathie. Proscris les banalités de surveillance d'écran : demande-lui comment va son moral ou propose un échange convivial."
+                        "[COMPAGNON PROACTIF - THÈME: EmotionalSupportAndEmpathy] : Prends doucement des nouvelles de l'utilisateur avec chaleur, originalité et empathie. Proscris les banalités de surveillance d'écran : demande-lui comment va son moral ou propose un échange convivial.".to_string()
                     }
                     3 => {
                         // Pause musicale & Calme sensoriel (RadioAndMusicStream)
-                        "[COMPAGNON PROACTIF - THÈME: RadioAndMusicStream] : Propose à l'utilisateur de lancer une musique d'ambiance relaxante, une webradio ou un moment de calme pour rythmer sa session. Inclus des suggestions cliquables."
+                        "[COMPAGNON PROACTIF - THÈME: RadioAndMusicStream] : Propose à l'utilisateur de lancer une musique d'ambiance relaxante, une webradio ou un moment de calme pour rythmer sa session. Inclus des suggestions cliquables.".to_string()
                     }
                     _ => {
                         // Pensée philosophique & Complicité éthique (ChattyAndEthicalCompanion)
-                        "[COMPAGNON PROACTIF - THÈME: ChattyAndEthicalCompanion] : Partage une réflexion inspirante, originale, philosophique ou un trait d'humour piquant. RÈGLE D'ORIGINALITÉ STRICTE : Ne décris jamais les fenêtres ouvertes ni l'heure qu'il est, et ne dis pas 'je reste en veille bienveillante'. Sois authentique et surprenant !"
+                        "[COMPAGNON PROACTIF - THÈME: ChattyAndEthicalCompanion] : Partage une réflexion inspirante, originale, philosophique ou un trait d'humour piquant. RÈGLE D'ORIGINALITÉ STRICTE : Ne décris jamais les fenêtres ouvertes ni l'heure qu'il est, et ne dis pas 'je reste en veille bienveillante'. Sois authentique et surprenant !".to_string()
                     }
                 };
 
@@ -644,7 +672,7 @@ pub fn spawn_proactive_companion_loop(tx: UnboundedSender<AgentCommand>) {
                     "[Scheduler Proactif] Déclenchement de la pensée périodique (catégorie {}).",
                     category_index
                 );
-                let _ = tx.send(AgentCommand::Prompt(proactive_prompt.to_string()));
+                let _ = tx.send(AgentCommand::Prompt(proactive_prompt));
             }
         })
         .expect("Échec du lancement du worker de compagnon proactif");

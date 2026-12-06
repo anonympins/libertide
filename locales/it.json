@@ -1,4 +1,17 @@
 {
+  "reminders": {
+    "active_title": "⏰ Promemoria e timer attivi",
+    "cancel_all": "Annulla tutto",
+    "cancel_all_tooltip": "Annulla tutti i promemoria e i timer",
+    "activate_all": "Attiva tutto",
+    "activate_all_tooltip": "Attiva tutti i promemoria e i timer",
+    "cancel_task_tooltip": "Annulla questo promemoria",
+    "task_cancelled": "Promemoria «%{name}» annullato.",
+    "all_cancelled": "%{count} promemoria annullato/i.",
+    "reminder_label": "Promemoria",
+    "thanks": "Grazie!",
+    "remind_5m": "Ricordamelo tra 5 minuti"
+  },
   "a11y": {
     "preset_visual": "👁️ Disabilità visiva / Ipovisione",
     "preset_motor_switch": "🎯 Disabilità motoria / Interruttore singolo",

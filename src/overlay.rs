@@ -1,5 +1,6 @@
 use eframe::egui;
 use std::sync::Arc;
+use rust_i18n::t;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
@@ -26,6 +27,15 @@ pub enum Earcon {
 }
 
 pub static EARCONS_ENABLED: AtomicBool = AtomicBool::new(true);
+pub static UI_HAS_ATTACHED_FILE: AtomicBool = AtomicBool::new(false);
+
+pub fn set_ui_has_attached_file(has: bool) {
+    UI_HAS_ATTACHED_FILE.store(has, Ordering::Relaxed);
+}
+
+pub fn ui_has_attached_file() -> bool {
+    UI_HAS_ATTACHED_FILE.load(Ordering::Relaxed)
+}
 
 pub fn is_earcons_enabled() -> bool {
     EARCONS_ENABLED.load(Ordering::Relaxed)
@@ -244,19 +254,51 @@ pub fn draw_active_reminders_box(
         .inner_margin(egui::Margin::symmetric(10, 8))
         .show(ui, |ui| {
             ui.horizontal(|ui| {
+                let title_text = {
+                    let tr = t!("reminders.active_title").to_string();
+                    if tr.is_empty() || tr == "reminders.active_title" {
+                        "⏰ Rappels & Minuteurs actifs".to_string()
+                    } else {
+                        tr
+                    }
+                };
                 ui.label(
-                    egui::RichText::new("⏰ Rappels & Minuteurs actifs")
+                    egui::RichText::new(title_text)
                         .size(11.5)
                         .color(theme.accent)
                         .strong(),
                 );
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let cancel_all_btn = ui.small_button("Tout annuler").on_hover_text("Annuler tous les rappels et minuteurs");
+                    let cancel_label = {
+                        let tr = t!("reminders.cancel_all").to_string();
+                        if tr.is_empty() || tr == "reminders.cancel_all" {
+                            "Tout annuler".to_string()
+                        } else {
+                            tr
+                        }
+                    };
+                    let cancel_tooltip = {
+                        let tr = t!("reminders.cancel_all_tooltip").to_string();
+                        if tr.is_empty() || tr == "reminders.cancel_all_tooltip" {
+                            "Annuler tous les rappels et minuteurs".to_string()
+                        } else {
+                            tr
+                        }
+                    };
+                    let cancel_all_btn = ui.small_button(&cancel_label).on_hover_text(&cancel_tooltip);
                     let cancel_all_id = ui.make_persistent_id("dwell_cancel_all_reminders");
                     if apply_dwell_to_response(ui, dwell_state, cancel_all_id, &cancel_all_btn) {
                         let count = crate::scheduler::cancel_all_scheduled_tasks();
                         play_earcon(Earcon::Success);
-                        feedback_msg = Some(format!("{count} rappel(s) annulé(s)."));
+                        let feedback = {
+                            let tr = t!("reminders.all_cancelled", count = count).to_string();
+                            if tr.is_empty() || tr == "reminders.all_cancelled" {
+                                format!("{count} rappel(s) annulé(s).")
+                            } else {
+                                tr
+                            }
+                        };
+                        feedback_msg = Some(feedback);
                     }
                 });
             });
@@ -289,6 +331,14 @@ pub fn draw_active_reminders_box(
                                     .strong(),
                             ).on_hover_text(&task.prompt);
                             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                let del_tooltip = {
+                                    let tr = t!("reminders.cancel_task_tooltip").to_string();
+                                    if tr.is_empty() || tr == "reminders.cancel_task_tooltip" {
+                                        "Annuler ce rappel".to_string()
+                                    } else {
+                                        tr
+                                    }
+                                };
                                 let del_btn = ui.add(
                                     egui::Button::new(
                                         egui::RichText::new("✕")
@@ -297,12 +347,20 @@ pub fn draw_active_reminders_box(
                                     )
                                     .small()
                                     .corner_radius(egui::CornerRadius::same(4)),
-                                ).on_hover_text("Annuler ce rappel");
+                                ).on_hover_text(del_tooltip);
                                 let del_id = ui.make_persistent_id(format!("dwell_del_task_{}", task.id));
                                 if apply_dwell_to_response(ui, dwell_state, del_id, &del_btn) {
                                     crate::scheduler::cancel_scheduled_task_by_id(task.id);
                                     play_earcon(Earcon::Success);
-                                    feedback_msg = Some(format!("Rappel « {} » annulé.", task.label));
+                                    let feedback = {
+                                        let tr = t!("reminders.task_cancelled", name = task.label).to_string();
+                                        if tr.is_empty() || tr == "reminders.task_cancelled" {
+                                            format!("Rappel « {} » annulé.", task.label)
+                                        } else {
+                                            tr
+                                        }
+                                    };
+                                    feedback_msg = Some(feedback);
                                 }
                                 ui.label(
                                     egui::RichText::new(formatted_time)
@@ -800,17 +858,19 @@ pub fn draw_avatar(
         AgentStatus::EmergencyStopped => 0.0f32,
     };
 
+    let scale = (base_radius / 14.0).clamp(0.4, 1.5);
+
     for i in 0..num_bars {
         let angle = (i as f32 / num_bars as f32) * std::f32::consts::TAU + (time as f32 * 0.7);
         let harmonic1 = ((time * (7.5 + (i % 4) as f64 * 2.0) + (i as f64 * 1.4)).sin() as f32).abs();
         let harmonic2 = ((time * 13.0 + (i as f64 * 2.2)).cos() as f32).abs();
-        let bar_len = (1.5 + (harmonic1 * 5.5 + harmonic2 * 4.0) * activity_level).clamp(1.5, 11.0);
+        let bar_len = (1.5 + (harmonic1 * 5.5 + harmonic2 * 4.0) * activity_level).clamp(1.5, 11.0) * scale;
         let dir = egui::vec2(angle.cos(), angle.sin());
-        let start = center + dir * (base_radius + 3.0);
-        let end = center + dir * (base_radius + 3.0 + bar_len);
+        let start = center + dir * (base_radius + 2.0 * scale);
+        let end = center + dir * (base_radius + 2.0 * scale + bar_len);
         let alpha = ((40.0 + 195.0 * activity_level * (harmonic1 * 0.6 + 0.4)) as u8).min(235);
         let bar_color = egui::Color32::from_rgba_unmultiplied(ring_base_color[0], ring_base_color[1], ring_base_color[2], alpha);
-        painter.line_segment([start, end], egui::Stroke::new(1.3, bar_color));
+        painter.line_segment([start, end], egui::Stroke::new(1.3 * scale, bar_color));
     }
 
     let ring_alpha_mult = if status == AgentStatus::Speaking || status == AgentStatus::Listening {
@@ -820,10 +880,10 @@ pub fn draw_avatar(
     };
 
     let rings = [
-        (base_radius + 26.0 + (wave * 6.0), egui::Color32::from_rgba_unmultiplied(ring_base_color[0], ring_base_color[1], ring_base_color[2], (35.0 * ring_alpha_mult) as u8), 1.5),
-        (base_radius + 18.0 + (wave * 4.0), egui::Color32::from_rgba_unmultiplied(ring_base_color[0], ring_base_color[1], ring_base_color[2], (60.0 * ring_alpha_mult) as u8), 1.8),
-        (base_radius + 10.0 + (wave * 2.5), egui::Color32::from_rgba_unmultiplied(ring_base_color[0], ring_base_color[1], ring_base_color[2], (110.0 * ring_alpha_mult) as u8), 2.0),
-        (base_radius + 2.0, egui::Color32::from_rgba_unmultiplied(ring_base_color[0].saturating_add(30), ring_base_color[1].saturating_add(30), ring_base_color[2], (180.0 * ring_alpha_mult) as u8), 2.2),
+        (base_radius + 16.0 * scale + (wave * 4.0 * scale), egui::Color32::from_rgba_unmultiplied(ring_base_color[0], ring_base_color[1], ring_base_color[2], (35.0 * ring_alpha_mult) as u8), 1.2 * scale),
+        (base_radius + 11.0 * scale + (wave * 2.5 * scale), egui::Color32::from_rgba_unmultiplied(ring_base_color[0], ring_base_color[1], ring_base_color[2], (60.0 * ring_alpha_mult) as u8), 1.4 * scale),
+        (base_radius + 6.0 * scale + (wave * 1.5 * scale), egui::Color32::from_rgba_unmultiplied(ring_base_color[0], ring_base_color[1], ring_base_color[2], (110.0 * ring_alpha_mult) as u8), 1.6 * scale),
+        (base_radius + 1.5 * scale, egui::Color32::from_rgba_unmultiplied(ring_base_color[0].saturating_add(30), ring_base_color[1].saturating_add(30), ring_base_color[2], (180.0 * ring_alpha_mult) as u8), 1.8 * scale),
     ];
 
     for (radius, color, stroke_width) in rings {
@@ -1131,13 +1191,21 @@ pub fn draw_twitch_filter_bar(
     changed
 }
 
-pub fn draw_mini_equalizer(ui: &mut egui::Ui, time: f64, status: AgentStatus, smoothed_audio_level: f32, theme: &ThemeColors) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(28.0, 12.0), egui::Sense::hover());
-    let painter = ui.painter();
-
+pub fn draw_mini_equalizer_at(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    time: f64,
+    status: AgentStatus,
+    smoothed_audio_level: f32,
+    theme: &ThemeColors,
+) {
     let num_bars = 5;
     let bar_width = 3.0;
-    let spacing = 2.5;
+    let spacing = 1.5;
+    let height = rect.height();
+
+    let total_w = (num_bars as f32) * bar_width + ((num_bars - 1) as f32) * spacing;
+    let start_x = rect.min.x + ((rect.width() - total_w) / 2.0).max(0.0);
 
     let (base_color, activity_mult) = match status {
         AgentStatus::Speaking => (theme.accent, smoothed_audio_level),
@@ -1148,24 +1216,29 @@ pub fn draw_mini_equalizer(ui: &mut egui::Ui, time: f64, status: AgentStatus, sm
     };
 
     for i in 0..num_bars {
-        let x = rect.min.x + (i as f32) * (bar_width + spacing);
+        let x = start_x + (i as f32) * (bar_width + spacing);
         let h = if status == AgentStatus::EmergencyStopped {
             2.0
         } else if status == AgentStatus::Speaking || status == AgentStatus::Listening {
             let freq_mod = ((time * (9.0 + (i as f64) * 3.2) + (i as f64 * 1.5)).sin() as f32).abs();
             let bar_scale = 0.35 + 0.65 * freq_mod;
-            (2.5 + bar_scale * activity_mult * (rect.height() - 2.5)).clamp(2.5, rect.height())
+            (2.5 + bar_scale * activity_mult * (height - 2.5)).clamp(2.5, height)
         } else {
             let wave1 = ((time * 8.0 + (i as f64 * 1.6)).sin() as f32).abs();
             let wave2 = ((time * 15.0 + (i as f64 * 2.7)).cos() as f32).abs();
             let combined = (wave1 * 0.6 + wave2 * 0.4) * activity_mult;
-            (3.0 + combined * (rect.height() - 3.0)).clamp(2.5, rect.height())
+            (3.0 + combined * (height - 3.0)).clamp(2.5, height)
         };
         let bar_rect = egui::Rect::from_min_size(egui::pos2(x, rect.max.y - h), egui::vec2(bar_width, h));
         painter.rect_filled(bar_rect, egui::CornerRadius::same(1), base_color);
     }
 }
 
+pub fn draw_mini_equalizer(ui: &mut egui::Ui, time: f64, status: AgentStatus, smoothed_audio_level: f32, theme: &ThemeColors) {
+    let height = 18.0;
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(28.0, height), egui::Sense::hover());
+    draw_mini_equalizer_at(ui.painter(), rect, time, status, smoothed_audio_level, theme);
+}
 pub fn normalize_for_command_match(text: &str) -> String {
     text.to_lowercase()
         .chars()
@@ -1600,6 +1673,7 @@ pub fn resolve_llm_config() -> LlmConfig {
 
 #[cfg(windows)]
 pub fn restart_application() {
+    crate::ui::release_audio_duck_immediate();
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x08000000;
 
@@ -1670,6 +1744,7 @@ pub fn restart_application() {
 
 #[cfg(not(windows))]
 pub fn restart_application() {
+    crate::ui::release_audio_duck_immediate();
     if let Ok(exe) = std::env::current_exe() {
         let args: Vec<String> = std::env::args().skip(1).collect();
         let mut cmd = std::process::Command::new("sh");
@@ -2354,7 +2429,7 @@ Réponds STRICTEMENT en JSON :
         content: prompt_content,
     }];
 
-    let response = send_llm_chat_completion(client, config, &sys_prompt, &messages, 0.3, 1200, true).await;
+    let response = send_llm_chat_completion(client, config, &sys_prompt, &messages, 0.3, 1200, true, false).await;
 
     if let Ok(res) = response {
         if res.status().is_success() {
@@ -2692,7 +2767,7 @@ pub fn compute_and_sync_overlay_geometry(
     is_maximized: bool,
 ) -> OverlayLayout {
     let padding: f32 = 2.0;
-    let control_h: f32 = if has_suggestions { 174.0 } else { 148.0 };
+    let control_h: f32 = if has_suggestions { 186.0 } else { 160.0 };
     let header_h: f32 = 36.0;
     let min_messages_h: f32 = 74.0;
     let min_chat_h: f32 = header_h + min_messages_h; // 110.0 px minimum garanti pour la zone principale

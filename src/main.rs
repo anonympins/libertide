@@ -161,6 +161,7 @@ pub struct OverlayApp {
     twitch_search_results: Vec<TwitchChannelItem>,
     twitch_filter: TwitchFilter,
     auto_scroll_to_bottom: bool,
+    user_scrolled_up: bool,
     position_initialized: bool,
     floating_cards: Vec<FloatingCard>,
     window_pos: Option<egui::Pos2>,
@@ -600,6 +601,7 @@ impl OverlayApp {
             twitch_search_results: Vec::new(),
             twitch_filter: TwitchFilter::All,
             auto_scroll_to_bottom: true,
+            user_scrolled_up: false,
             position_initialized: false,
             floating_cards: Vec::new(),
             window_pos: None,
@@ -1289,6 +1291,12 @@ impl eframe::App for OverlayApp {
 
         IS_CHAT_TAB_ACTIVE.store(self.active_tab == ActiveTab::Chat, Ordering::Relaxed);
         update_last_external_focus();
+
+        let last_user_has_attached = self.chat_history.iter().rev()
+            .find(|e| e.role == ChatRole::User)
+            .map_or(false, |e| e.attached_file.is_some());
+        let has_attached_ui = self.attached_file_path.is_some() || last_user_has_attached;
+        crate::overlay::set_ui_has_attached_file(has_attached_ui);
 
         #[cfg(windows)]
         let is_libertide_fg = {

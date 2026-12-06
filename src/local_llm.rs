@@ -6,7 +6,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::mpsc::Sender;
-use egui::TextBuffer;
 use serde::{Deserialize, Serialize};
 use llama_cpp_2::context::params::LlamaContextParams;
 use llama_cpp_2::llama_backend::LlamaBackend;
@@ -20,7 +19,14 @@ enum NarrationParseState {
     LookingForColon,
     LookingForQuote,
     InsideValue { escape: bool },
+    RawText,
     Finished,
+}
+
+#[derive(Default, Debug, Clone)]
+pub struct StreamingNarrationOutput {
+    pub text_chunk: String,
+    pub sentences: Vec<String>,
 }
 
 /// Analyseur de flux JSON pour extraire en temps réel la clé "narration"
@@ -43,19 +49,35 @@ impl StreamingJsonNarration {
         }
     }
 
-    pub fn feed(&mut self, chunk: &str) -> Vec<String> {
-        let mut completed = Vec::new();
+    pub fn feed(&mut self, chunk: &str) -> StreamingNarrationOutput {
+        let mut out = StreamingNarrationOutput::default();
         self.buffer.push_str(chunk);
 
         while !self.buffer.is_empty() && self.state != NarrationParseState::Finished {
             match self.state {
                 NarrationParseState::LookingForKey => {
-                    if let Some(pos) = self.buffer.find("\"narration\"") {
-                        self.buffer.drain(..pos + 11);
+                    if let Some(pos) = self.buffer.find("\"narration\"").or_else(|| self.buffer.find("narration")) {
+                        let key_len = if self.buffer[pos..].starts_with("\"narration\"") { 11 } else { 9 };
+                        self.buffer.drain(..pos + key_len);
                         self.state = NarrationParseState::LookingForColon;
                     } else {
-                        if self.buffer.len() > 12 {
-                            let mut keep_from = self.buffer.len() - 12;
+                        let trimmed = self.buffer.trim_start();
+                        if trimmed.is_empty() {
+                            break;
+                        }
+                        let looks_like_json = trimmed.starts_with('{')
+                            || trimmed.starts_with("```")
+                            || trimmed.starts_with("\"narration\"")
+                            || trimmed.starts_with("narration")
+                            || (trimmed.starts_with('"') && "narration".starts_with(trimmed.trim_start_matches('"')));
+
+                        if !looks_like_json {
+                            self.state = NarrationParseState::RawText;
+                            continue;
+                        }
+
+                        if self.buffer.len() > 14 {
+                            let mut keep_from = self.buffer.len() - 14;
                             while keep_from > 0 && !self.buffer.is_char_boundary(keep_from) {
                                 keep_from -= 1;
                             }
@@ -75,8 +97,14 @@ impl StreamingJsonNarration {
                     }
                 }
                 NarrationParseState::LookingForQuote => {
-                    if let Some(pos) = self.buffer.find('"') {
-                        self.buffer.drain(..pos + 1);
+                    let trimmed = self.buffer.trim_start();
+                    if trimmed.starts_with('"') {
+                        let quote_pos = self.buffer.find('"').unwrap();
+                        self.buffer.drain(..quote_pos + 1);
+                        self.state = NarrationParseState::InsideValue { escape: false };
+                    } else if !trimmed.is_empty() && !trimmed.starts_with(|c: char| c.is_whitespace()) {
+                        let start_pos = self.buffer.len() - trimmed.len();
+                        self.buffer.drain(..start_pos);
                         self.state = NarrationParseState::InsideValue { escape: false };
                     } else {
                         break;
@@ -96,6 +124,7 @@ impl StreamingJsonNarration {
                                 if let Ok(code) = u32::from_str_radix(&self.unicode_hex, 16) {
                                     if let Some(ch) = char::from_u32(code) {
                                         self.sentence_buffer.push(ch);
+                                        out.text_chunk.push(ch);
                                     }
                                 }
                                 self.unicode_hex.clear();
@@ -104,17 +133,22 @@ impl StreamingJsonNarration {
                             continue;
                         }
                         if escape {
-                            match c {
-                                'n' => self.sentence_buffer.push('\n'),
-                                'r' => self.sentence_buffer.push('\r'),
-                                't' => self.sentence_buffer.push('\t'),
-                                '"' => self.sentence_buffer.push('"'),
-                                '\\' => self.sentence_buffer.push('\\'),
+                            let unescaped = match c {
+                                'n' => Some('\n'),
+                                'r' => Some('\r'),
+                                't' => Some('\t'),
+                                '"' => Some('"'),
+                                '\\' => Some('\\'),
                                 'u' => {
                                     self.unicode_hex.clear();
                                     self.in_unicode = true;
+                                    None
                                 }
-                                other => self.sentence_buffer.push(other),
+                                other => Some(other),
+                            };
+                            if let Some(ch) = unescaped {
+                                self.sentence_buffer.push(ch);
+                                out.text_chunk.push(ch);
                             }
                             escape = false;
                             consumed = next_consumed;
@@ -125,15 +159,14 @@ impl StreamingJsonNarration {
                             let rem = &self.buffer[next_consumed..];
                             let rem_trimmed = rem.trim_start();
                             if rem_trimmed.is_empty() {
-                                // Fin de chunk atteinte : attendre le prochain chunk pour vérifier si c'est la fin du champ
                                 should_break = true;
                                 break;
                             }
 
-                            // Vérification si ce guillemet ferme réellement le champ narration
                             let is_closing = rem_trimmed.starts_with(',')
                                 || rem_trimmed.starts_with('}')
                                 || rem_trimmed.starts_with("\"actions\"")
+                                || rem_trimmed.starts_with("actions")
                                 || rem_trimmed.starts_with("\"nextPass\"")
                                 || rem_trimmed.starts_with("\"next_pass\"")
                                 || rem_trimmed.starts_with("\"next_passes\"")
@@ -145,21 +178,21 @@ impl StreamingJsonNarration {
                                 let remaining = self.sentence_buffer.trim().to_string();
                                 self.sentence_buffer.clear();
                                 if !remaining.is_empty() {
-                                    completed.push(remaining);
+                                    out.sentences.push(remaining);
                                 }
                                 should_break = true;
                                 break;
                             } else {
-                                // Guillemet double interne au texte : conserver sous forme d'apostrophe pour éviter de tronquer
                                 self.sentence_buffer.push('\'');
+                                out.text_chunk.push('\'');
                                 consumed = next_consumed;
                             }
                         } else {
-                            // Détection si le modèle a omis le guillemet fermant et enchaîne directement sur la clé suivante
                             if c == '\n' || c == '\r' {
                                 let rem = &self.buffer[next_consumed..];
                                 let rem_trimmed = rem.trim_start();
                                 if rem_trimmed.starts_with("\"actions\"")
+                                    || rem_trimmed.starts_with("actions")
                                     || rem_trimmed.starts_with("\"nextPass\"")
                                     || rem_trimmed.starts_with("\"next_pass\"")
                                     || rem_trimmed.starts_with("\"next_passes\"")
@@ -170,7 +203,7 @@ impl StreamingJsonNarration {
                                     let remaining = self.sentence_buffer.trim().to_string();
                                     self.sentence_buffer.clear();
                                     if !remaining.is_empty() {
-                                        completed.push(remaining);
+                                        out.sentences.push(remaining);
                                     }
                                     should_break = true;
                                     break;
@@ -178,11 +211,40 @@ impl StreamingJsonNarration {
                             }
 
                             self.sentence_buffer.push(c);
+                            out.text_chunk.push(c);
                             consumed = next_consumed;
-                            if c == '.' || c == '!' || c == '?' || c == '\n' {
+
+                            let is_cjk = c == '。' || c == '！' || c == '？';
+                            let is_strong_punc = c == '.' || c == '!' || c == '?' || is_cjk;
+
+                            if is_strong_punc {
+                                let sb_bytes = self.sentence_buffer.as_bytes();
+                                let sb_len = sb_bytes.len();
+                                let is_decimal = c == '.' && sb_len >= 2 && sb_bytes[sb_len - 2].is_ascii_digit();
+
+                                if !is_decimal {
+                                    let trimmed = self.sentence_buffer.trim().to_string();
+                                    if trimmed.len() >= 3 {
+                                        out.sentences.push(trimmed);
+                                        self.sentence_buffer.clear();
+                                    }
+                                }
+                            } else if c == '\n' {
                                 let trimmed = self.sentence_buffer.trim().to_string();
-                                if trimmed.len() >= 3 {
-                                    completed.push(trimmed);
+                                if trimmed.len() >= 8 {
+                                    out.sentences.push(trimmed);
+                                    self.sentence_buffer.clear();
+                                }
+                            } else if (c == ',' || c == ';' || c == ':' || c == '—') && self.sentence_buffer.len() >= 45 {
+                                let trimmed = self.sentence_buffer.trim().to_string();
+                                if trimmed.split_whitespace().count() >= 6 {
+                                    out.sentences.push(trimmed);
+                                    self.sentence_buffer.clear();
+                                }
+                            } else if c == ' ' && self.sentence_buffer.len() >= 120 {
+                                let trimmed = self.sentence_buffer.trim().to_string();
+                                if trimmed.split_whitespace().count() >= 12 {
+                                    out.sentences.push(trimmed);
                                     self.sentence_buffer.clear();
                                 }
                             }
@@ -197,24 +259,95 @@ impl StreamingJsonNarration {
                         break;
                     }
                 }
+                NarrationParseState::RawText => {
+                    let mut chars = self.buffer.char_indices();
+                    let mut consumed = 0;
+
+                    while let Some((idx, c)) = chars.next() {
+                        let next_consumed = idx + c.len_utf8();
+
+                        if c == '\n' || c == '\r' || c == '{' {
+                            let rem = if c == '{' { &self.buffer[idx..] } else { &self.buffer[next_consumed..] };
+                            let rem_trimmed = rem.trim_start();
+                            let is_json_switch = rem_trimmed.starts_with("{\"actions\"")
+                                || rem_trimmed.starts_with("{\"action\"")
+                                || rem_trimmed.starts_with("\"actions\"")
+                                || rem_trimmed.starts_with("actions")
+                                || rem_trimmed.starts_with("\"nextPass\"")
+                                || rem_trimmed.starts_with("\"next_pass\"");
+
+                            if is_json_switch {
+                                consumed = idx;
+                                self.state = NarrationParseState::Finished;
+                                let remaining = self.sentence_buffer.trim().to_string();
+                                self.sentence_buffer.clear();
+                                if !remaining.is_empty() {
+                                    out.sentences.push(remaining);
+                                }
+                                break;
+                            }
+                        }
+
+                        self.sentence_buffer.push(c);
+                        out.text_chunk.push(c);
+                        consumed = next_consumed;
+
+                        let is_cjk = c == '。' || c == '！' || c == '？';
+                        let is_strong_punc = c == '.' || c == '!' || c == '?' || is_cjk;
+
+                        if is_strong_punc {
+                            let sb_bytes = self.sentence_buffer.as_bytes();
+                            let sb_len = sb_bytes.len();
+                            let is_decimal = c == '.' && sb_len >= 2 && sb_bytes[sb_len - 2].is_ascii_digit();
+
+                            if !is_decimal {
+                                let trimmed = self.sentence_buffer.trim().to_string();
+                                if trimmed.len() >= 3 {
+                                    out.sentences.push(trimmed);
+                                    self.sentence_buffer.clear();
+                                }
+                            }
+                        } else if c == '\n' {
+                            let trimmed = self.sentence_buffer.trim().to_string();
+                            if trimmed.len() >= 8 {
+                                out.sentences.push(trimmed);
+                                self.sentence_buffer.clear();
+                            }
+                        } else if (c == ',' || c == ';' || c == ':' || c == '—') && self.sentence_buffer.len() >= 45 {
+                            let trimmed = self.sentence_buffer.trim().to_string();
+                            if trimmed.split_whitespace().count() >= 6 {
+                                out.sentences.push(trimmed);
+                                self.sentence_buffer.clear();
+                            }
+                        } else if c == ' ' && self.sentence_buffer.len() >= 120 {
+                            let trimmed = self.sentence_buffer.trim().to_string();
+                            if trimmed.split_whitespace().count() >= 12 {
+                                out.sentences.push(trimmed);
+                                self.sentence_buffer.clear();
+                            }
+                        }
+                    }
+
+                    self.buffer.drain(..consumed);
+                }
                 NarrationParseState::Finished => break,
             }
         }
 
-        completed
+        out
     }
 
-    pub fn finish(&mut self) -> Option<String> {
+    pub fn finish(&mut self) -> StreamingNarrationOutput {
+        let mut out = StreamingNarrationOutput::default();
         let remaining = self.sentence_buffer.trim().to_string();
         self.sentence_buffer.clear();
         self.unicode_hex.clear();
         self.in_unicode = false;
         self.state = NarrationParseState::Finished;
         if !remaining.is_empty() {
-            Some(remaining)
-        } else {
-            None
+            out.sentences.push(remaining);
         }
+        out
     }
 }
 
@@ -338,6 +471,9 @@ pub fn get_active_preset() -> &'static ModelPreset {
 }
 
 pub fn tags_require_screen(tags: &[CommandTag]) -> bool {
+    if tags.contains(&CommandTag::DocumentAndFileAnalysis) {
+        return false;
+    }
     tags.iter().any(|t| {
         matches!(
             t,
@@ -521,6 +657,7 @@ pub async fn ensure_embedded_vlm_server_running(port: u16) -> Result<String, Str
 }
 
 /// Coupe le sous-processus llama-server lors de la fermeture
+#[allow(dead_code)]
 pub fn stop_embedded_vlm_server() {
     if let Ok(mut lock) = VLM_SERVER_PROCESS.lock() {
         if let Some(mut child) = lock.take() {
@@ -685,6 +822,7 @@ pub fn query_vlm_grounding_local(prompt: &str) -> Option<String> {
 }
 
 /// Exécute directement une requête visuelle VQA sur Qwen-VL et renvoie une réponse JSON d'agent
+#[allow(dead_code)]
 pub fn execute_vlm_vqa_direct(prompt: &str) -> Result<String, String> {
     if !is_vlm_ready() {
         ensure_vlm_loaded_sync(None)?;
@@ -1059,6 +1197,7 @@ fn enrich_prompt_with_local_visual_ocr(prompt: &str, image_data_uris: &[String])
     enriched
 }
 
+#[allow(dead_code)]
 fn to_base64_bitmap(bytes: &[u8]) -> String {
     const CHARSET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity((bytes.len() + 2) / 3 * 4);
@@ -1314,12 +1453,14 @@ async fn send_vlm_request(
     Ok(cleaned)
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModelTier {
     Local,  // Modèle local unifié (GGUF / Vulkan & CPU)
     Remote, // Cloud : DeepSeek, OpenAI, Anthropic, Mistral, Groq, GLM
 }
 
+#[allow(dead_code)]
 impl ModelTier {
     pub fn name(&self) -> &'static str {
         match self {
@@ -1340,12 +1481,14 @@ impl ModelTier {
     }
 }
 
+#[allow(dead_code)]
 impl ModelPreset {
     pub fn tier(&self) -> ModelTier {
         ModelTier::Local
     }
 }
 
+#[allow(dead_code)]
 pub fn resolve_model_tier(provider: crate::types::LlmProvider, _preset: Option<&ModelPreset>) -> ModelTier {
     if provider != crate::types::LlmProvider::Local {
         ModelTier::Remote
@@ -1384,6 +1527,7 @@ pub fn get_local_llm_options() -> LocalLlmOptions {
     }
 }
 
+#[allow(dead_code)]
 pub fn set_local_llm_options(_opts: LocalLlmOptions) {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1396,6 +1540,7 @@ pub enum CommandTag {
     ClickElementOrButton,
     TextInputOrDictation,
     AppManagement,
+    DocumentAndFileAnalysis,
     FocusWindow,
     WindowManagementOrImmersion,
     ScreenReadingOrSummary,
@@ -1448,6 +1593,7 @@ impl CommandTag {
         Self::ClickElementOrButton,
         Self::TextInputOrDictation,
         Self::AppManagement,
+        Self::DocumentAndFileAnalysis,
         Self::FocusWindow,
         Self::WindowManagementOrImmersion,
         Self::ScreenReadingOrSummary,
@@ -1500,6 +1646,7 @@ impl CommandTag {
             Self::ClickElementOrButton => "CLICK_ELEMENT_OR_BUTTON",
             Self::TextInputOrDictation => "TEXT_INPUT_OR_DICTATION",
             Self::AppManagement => "APP_MANAGEMENT",
+            Self::DocumentAndFileAnalysis => "DOCUMENT_AND_FILE_ANALYSIS",
             Self::FocusWindow => "FOCUS_WINDOW",
             Self::WindowManagementOrImmersion => "WINDOW_MANAGEMENT_OR_IMMERSION",
             Self::ScreenReadingOrSummary => "SCREEN_READING_OR_SUMMARY",
@@ -1553,6 +1700,7 @@ impl CommandTag {
             Self::ClickElementOrButton => "Interactivité graphique directe : clics sur boutons, liens, menus, cases à cocher, onglets ou badges numérotés #N à l'écran. Actions : click_element, click_button, click_numbered_target, focus_element, scroll.",
             Self::TextInputOrDictation => "Saisie de texte au clavier, remplissage de formulaires, barres de recherche, remplacement ou effacement de champ. Actions : write_text, replace_field_text, clear_text, focus_element.",
             Self::AppManagement => "Démarrage ou fermeture d'applications locales (ex: 'ouvre le bloc-notes', 'ferme Chrome', 'lance la calculatrice'). Actions : open_app, close_app, open_search.",
+            Self::DocumentAndFileAnalysis => "Analyse approfondie de documents, dossiers de code ou projets joints (PDF, code source, fichiers texte, architecture de projet) : À SÉLECTIONNER DÈS QU'UN DOSSIER, PROJET, DOCUMENT OU FICHIER JOINT EST MENTIONNÉ. Fournit une analyse précise, technique ou synthétique directement dans la narration sans digression ni anecdote.",
             Self::FocusWindow => "Changer de fenêtre active, basculer ou donner le focus à une fenêtre de son choix avant d'éventuelles commandes (ex: 'mets Chrome en premier plan', 'focus sur Bloc-notes et écris bonjour', 'va sur la fenêtre Discord', 'focus VS Code'). Action : focus_window.",
             Self::WindowManagementOrImmersion => "Organisation de l'espace de travail, redimensionnement, déplacement, disposition en mosaïque ou mode immersion fenêtrée. Actions : arrange_window, tile_windows, activate_immersion, focus_window.",
             Self::ScreenReadingOrSummary => "Lecture et résumé du contenu textuel de l'écran ou d'un fichier ouvert dans un éditeur (ex: 'de quoi parle la page ?', 'résume le document'). Actions : read_editor_content, show_floating_card, scroll.",
@@ -1606,10 +1754,21 @@ pub fn all_command_tags_prompt_list() -> String {
         .join("\n")
 }
 
+/// Détecte si des fichiers, documents ou dossiers ont été joints via l'interface utilisateur
+pub fn detect_ui_attached_content(text: &str) -> bool {
+    if crate::overlay::ui_has_attached_file() {
+        return true;
+    }
+    let lower = text.to_lowercase();
+    lower.contains("[contenu extrait")
+        || lower.contains("[fichier joint")
+        || lower.contains("[dossier joint")
+        || lower.contains("[projet joint")
+        || lower.contains("[document joint")
+}
+
 /// Filtrage rapide des cas évidents (bruit pur, signal de micro, impulsions système)
 pub fn fast_classify_intent(query: &str, screen_hint: Option<&str>) -> Vec<CommandTag> {
-    let clean_query = query.trim();
-
     let lower = query.to_lowercase();
 
     let is_img_ext = |s: &str| -> bool {
@@ -1649,27 +1808,8 @@ pub fn fast_classify_intent(query: &str, screen_hint: Option<&str>) -> Vec<Comma
             false
         });
 
-    let has_doc_ext = lower.contains(".pdf")
-        || lower.contains(".txt")
-        || lower.contains(".md")
-        || lower.contains(".csv")
-        || lower.contains(".doc")
-        || lower.contains(".docx")
-        || lower.contains(".rs")
-        || lower.contains(".py")
-        || lower.contains(".js")
-        || lower.contains(".ts")
-        || lower.contains(".json")
-        || lower.contains(".toml");
-
-    if (has_doc_ext || lower.contains("document joint") || lower.contains("attestation"))
-        && !has_image_ext && !has_local_image_file
-    {
-        return vec![CommandTag::ScreenReadingOrSummary];
-    }
-
     if has_image_ext || hint_has_image || has_local_image_file || lower.contains("image jointe") || screen_hint.map_or(false, |h| {
-        let hl = h.to_lowercase(); hl.contains("fichier joint") || hl.contains("image jointe")
+        let hl = h.to_lowercase(); hl.contains("image jointe")
     }) {
         return vec![CommandTag::VisualQuestionAnswering, CommandTag::ScreenReadingOrSummary];
     }
@@ -1692,295 +1832,27 @@ pub fn fast_classify_intent(query: &str, screen_hint: Option<&str>) -> Vec<Comma
         return vec![CommandTag::CrisisSupportAndSafety];
     }
 
-    // Détection immédiate sécurité et confidentialité / bouclier données privées
-    if lower.contains("presse-papier")
-        || lower.contains("presse papier")
-        || lower.contains("clipboard")
-        || lower.contains("verrouille l'écran")
-        || lower.contains("verrouille l écran")
-        || lower.contains("verrouille l'ordinateur")
-        || lower.contains("verrouille le pc")
-        || lower.contains("verrouille la session")
-        || lower.contains("verrouiller l'ordinateur")
-        || lower.contains("verrouiller le pc")
-        || lower.contains("verrouiller l'écran")
-        || lower.contains("verrouiller la session")
-        || lower.contains("lock screen")
-        || lower.contains("lock pc")
-        || lower.contains("lock workstation")
-    {
-        return vec![CommandTag::PrivacyAndDataShield];
-    }
+    // Détection immédiate d'URL explicite ou d'ordre de navigation web direct
+    let has_explicit_url = lower.contains("http://")
+        || lower.contains("https://")
+        || lower.contains("www.")
+        || lower.split_whitespace().any(|w| {
+            (w.ends_with(".com") || w.ends_with(".fr") || w.ends_with(".org") || w.ends_with(".net") || w.ends_with(".io") || w.ends_with(".html"))
+                && (w.contains('/') || w.contains('.'))
+        });
 
-    // Détection pause ergonomique, fatigue oculaire ou musculaire
-    if lower.contains("pause ergonomique")
-        || lower.contains("pause écran")
-        || lower.contains("pause ecran")
-        || lower.contains("fatigue des yeux")
-        || lower.contains("yeux fatigués")
-        || lower.contains("yeux fatigues")
-        || lower.contains("mal aux yeux")
-        || lower.contains("mal au dos")
-        || lower.contains("reposer les yeux")
-        || lower.contains("règle 20-20-20")
-        || lower.contains("regle 20-20-20")
-        || lower.contains("ergonomic break")
-        || lower.contains("eye strain")
-    {
-        return vec![CommandTag::ErgonomicBreakAndFatigue, CommandTag::CareAndComfort];
-    }
+    let is_web_nav_command = lower.starts_with("navigue")
+        || lower.starts_with("naviguer")
+        || lower.starts_with("va sur")
+        || lower.starts_with("aller sur")
+        || lower.starts_with("ouvre le site")
+        || lower.starts_with("ouvre l'url")
+        || lower.starts_with("ouvre l url")
+        || lower.contains("recherche google")
+        || lower.contains("cherche sur google");
 
-    // Détection immédiate VLM Visual Question Answering / Capchas / Schémas / Images / Lecture visuelle
-    let is_visual_vlm_query = lower.contains("que vois")
-        || lower.contains("que voi")
-        || lower.contains("tu vois")
-        || lower.contains("tu voi")
-        || lower.contains("qu'est-ce que tu vois")
-        || lower.contains("qu'est ce que tu vois")
-        || lower.contains("qu est ce que tu vois")
-        || lower.contains("qu'y a-t-il sur")
-        || lower.contains("qu est ce qu il y a sur")
-        || lower.contains("décris")
-        || lower.contains("decris")
-        || lower.contains("décrire")
-        || lower.contains("regarde")
-        || lower.contains("lis l'image")
-        || lower.contains("lis cette image")
-        || lower.contains("lis la photo")
-        || lower.contains("lire l'image")
-        || lower.contains("lire la photo")
-        || lower.contains("lis ce fichier")
-        || lower.contains("lire ce fichier")
-        || lower.contains("analyse l'image")
-        || lower.contains("analyse cette image")
-        || lower.contains("analyse la photo")
-        || lower.contains("analyse ce fichier")
-        || lower.contains("analyse le fichier")
-        || lower.contains("captcha")
-        || lower.contains("manuscrit");
-
-    if is_visual_vlm_query {
-        return vec![CommandTag::VisualQuestionAnswering, CommandTag::ScreenReadingOrSummary];
-    }
-
-    // Détection immédiate du démarrage automatique / autostart
-    if lower.contains("démarrage auto")
-        || lower.contains("demarrage auto")
-        || lower.contains("démarrage de windows")
-        || lower.contains("demarrage de windows")
-        || lower.contains("démarrage du pc")
-        || lower.contains("demarrage du pc")
-        || lower.contains("lancer au démarrage")
-        || lower.contains("lancer au demarrage")
-        || lower.contains("lance au démarrage")
-        || lower.contains("lance au demarrage")
-        || lower.contains("lancement au démarrage")
-        || lower.contains("lancement au demarrage")
-        || lower.contains("autostart")
-        || lower.contains("startup")
-        || lower.contains("start with windows")
-    {
-        return vec![CommandTag::AutostartManagement];
-    }
-
-    // Détection domotique multilingue (FR, EN, DE, ES, IT, PT, RU, JA, ZH)
-    const HOME_AUTO_KEYWORDS: &[&str] = &[
-        "lumière", "lumiere", "volet", "chauffage", "climatisation", "ventilateur", "lit médicalisé", "lit medicalise", "domotique", "home assistant", "matter",
-        "knx", "bacnet", "gtb", "gtc", "eib", "adresse de groupe", "télégramme", "consigne gtb",
-        "light", "lights", "lamp", "shutter", "shutters", "blind", "blinds", "thermostat", "heater", "smart home", "turn on", "turn off",
-        "licht", "rollladen", "rolladen", "heizung", "klimaanlage",
-        "luz", "luces", "persiana", "persianas", "calefaccion", "calefacción",
-        "luce", "luci", "tapparella", "tapparelle", "riscaldamento",
-        "ar condicionado", "aquecimento",
-        "свет", "жалюзи", "отопление", "умный дом",
-        "照明", "電気", "エアコン", "シャッター",
-        "灯", "窗帘", "空调", "智能家居",
-    ];
-
-    if lower.contains("mode sommeil")
-        || lower.contains("mode nuit")
-        || lower.contains("bonne nuit")
-        || lower.contains("je vais dormir")
-        || lower.contains("mode repas")
-        || lower.contains("mode travail")
-        || lower.contains("heure de manger")
-        || lower.contains("redresse le lit")
-        || lower.contains("redresser le lit")
-        || lower.contains("lit à plat")
-        || lower.contains("lit a plat")
-    {
-        return vec![CommandTag::HomeAutomation, CommandTag::CareAndComfort];
-    }
-
-    if HOME_AUTO_KEYWORDS.iter().any(|&kw| lower.contains(kw))
-        || (lower.contains("allume ") && (lower.contains("chambre") || lower.contains("salon") || lower.contains("bureau")))
-        || (lower.contains("éteins ") && (lower.contains("chambre") || lower.contains("salon") || lower.contains("bureau")))
-    {
-        return vec![CommandTag::HomeAutomation, CommandTag::CareAndComfort];
-    }
-
-    // Détection immédiate Communication Alternative et Augmentée (CAA) / ARASAAC
-    if lower.contains("caa")
-        || lower.contains("pictogramme")
-        || lower.contains("pictogrammes")
-        || lower.contains("arasaac")
-        || lower.contains("symbolstix")
-        || lower.contains("tableau de communication")
-        || lower.contains("grille de communication")
-        || lower.contains("non verbal")
-        || lower.contains("non-verbal")
-    {
-        return vec![CommandTag::AacSymbolCommunication, CommandTag::FloatingCardOrForm];
-    }
-
-    if lower.contains("twitch")
-        || lower.contains("streamer")
-        || lower.contains("stream twitch")
-        || lower.contains("chat twitch")
-        || lower.contains("live twitch")
-    {
-        return vec![CommandTag::TwitchStreamAndChat];
-    }
-
-    // Détection immédiate boîte à rythme / drum machine / instrument adapté
-    if lower.contains("boite a rythme")
-        || lower.contains("boîte à rythme")
-        || lower.contains("drum machine")
-        || lower.contains("rhythm box")
-        || lower.contains("caja de ritmos")
-        || lower.contains("drumcomputer")
-        || lower.contains("instrument")
-        || lower.contains("mini jeu musical")
-        || lower.contains("minijeu musical")
-        || lower.contains("music toy")
-        || lower.contains("mode musique")
-        || lower.contains("music mode")
-        || lower.contains("joue de la musique")
-        || lower.contains("play music")
-    {
-        return vec![CommandTag::RadioAndMusicStream, CommandTag::GeneralChitChat];
-    }
-
-    // Détection immédiate radio / webradio / stations
-    if lower.contains("station radio")
-        || lower.contains("station de radio")
-        || lower.contains("la radio")
-        || lower.contains("une radio")
-        || lower.contains("mets la radio")
-        || lower.contains("met la radio")
-        || lower.contains("écoute la radio")
-        || lower.contains("ecoute la radio")
-        || lower.contains("écouter la radio")
-        || lower.contains("ecouter la radio")
-        || lower.contains("france inter")
-        || lower.contains("france info")
-        || lower.contains("webradio")
-    {
-        return vec![CommandTag::RadioAndMusicStream, CommandTag::WebNavigateOrSearch];
-    }
-
-    // Détection immédiate des tâches planifiées, rappels, timers et chronomètres
-    if lower.contains("minuteur")
-        || lower.contains("minuterie")
-        || lower.contains("timer")
-        || lower.contains("timers")
-        || lower.contains("rappel")
-        || lower.contains("rappelle-moi")
-        || lower.contains("rappelle moi")
-        || lower.contains("alarme")
-        || lower.contains("alarmes")
-        || lower.contains("compte à rebours")
-        || lower.contains("compte a rebours")
-        || lower.contains("countdown")
-        || lower.contains("remind me")
-        || lower.contains("reminder")
-        || lower.contains("schedule")
-        || lower.contains("cron")
-        || (lower.contains("dans ") && (lower.contains(" minute") || lower.contains(" seconde") || lower.contains(" heure") || lower.contains(" min") || lower.contains(" sec")))
-        || (lower.contains("in ") && (lower.contains(" minute") || lower.contains(" second") || lower.contains(" hour") || lower.contains(" min") || lower.contains(" sec")))
-        || (lower.contains("toutes les ") && (lower.contains(" minute") || lower.contains(" heure")))
-        || (lower.contains("every ") && (lower.contains(" minute") || lower.contains(" hour")))
-    {
-        return vec![CommandTag::ScheduleTask];
-    }
-
-    // Détection immédiate des vols, billets d'avion et voyages (y compris avec coquilles)
-    if lower.contains("billet")
-        || lower.contains("vol ")
-        || lower.contains("vols")
-        || lower.contains(" de vol")
-        || lower.contains("avion")
-        || lower.contains("flight")
-        || lower.contains("voyage")
-        || lower.contains("aeroport")
-        || lower.contains("aéroport")
-        || lower.contains("airline")
-        || ((lower.contains("paeis") || lower.contains("paris")) && (lower.contains("new yoek") || lower.contains("new york")))
-    {
-        return vec![CommandTag::TravelAndFlightBooking, CommandTag::WebNavigateOrSearch];
-    }
-
-    // Détection immédiate d'analyse de page web ou d'écran
-    if lower.contains("analyse la page")
-        || lower.contains("analyse cette page")
-        || lower.contains("analyse ce site")
-        || lower.contains("analyse le site")
-        || lower.contains("analyse du site")
-        || lower.contains("analyse de la page")
-        || lower.contains("analyse l'ecran")
-        || lower.contains("analyse l'écran")
-        || lower.contains("analyse ecran")
-        || lower.contains("analyse écran")
-        || lower.contains("analyse l ecran")
-        || lower.contains("analyse l écran")
-        || lower.contains("analyser la page")
-        || lower.contains("analyser ce site")
-        || lower.contains("analyser l'écran")
-        || lower.contains("analyser l'ecran")
-        || lower.contains("de quoi parle la page")
-        || lower.contains("de quoi parle ce site")
-        || lower.contains("de quoi parle cet article")
-        || lower.contains("de quoi parle l'article")
-        || lower.contains("que dit la page")
-        || lower.contains("que dit le site")
-        || lower.contains("que dit cet article")
-        || lower.contains("résume la page")
-        || lower.contains("resume la page")
-        || lower.contains("résumer la page")
-        || lower.contains("resumer la page")
-        || lower.contains("résumé de la page")
-        || lower.contains("resume de la page")
-        || lower.contains("résume ce site")
-        || lower.contains("resume ce site")
-        || lower.contains("lis la page")
-        || lower.contains("lire la page")
-        || lower.contains("qu'est-ce qu'il y a sur la page")
-        || lower.contains("qu'y a-t-il sur la page")
-        || lower.contains("qu'est-ce qui est écrit")
-        || lower.contains("qu'est-ce qu'il y a d'écrit")
-        || lower.contains("qu'est-ce que tu vois")
-        || lower.contains("que vois-tu")
-        || lower.contains("webpage analysis")
-        || lower.contains("analyze page")
-        || lower.contains("analyze webpage")
-        || lower.contains("read page")
-        || lower.contains("summarize page")
-    {
-        return vec![CommandTag::WebpageAnalysis, CommandTag::ScreenReadingOrSummary];
-    }
-
-    // Si le contexte d'écran montre une page web active et que l'utilisateur pose une question dessus
-    if let Some(hint) = screen_hint {
-        let hint_lower = hint.to_lowercase();
-        let is_web = hint_lower.contains("[page web")
-            || hint_lower.contains("chrome")
-            || hint_lower.contains("firefox")
-            || hint_lower.contains("edge")
-            || hint_lower.contains("brave");
-
-        if is_web && (lower.contains("résume") || lower.contains("resume") || lower.contains("analyse") || lower.contains("explique") || lower.contains("c'est quoi") || lower.contains("qui est") || lower.contains("combien")) {
-            return vec![CommandTag::WebpageAnalysis, CommandTag::ScreenReadingOrSummary];
-        }
+    if has_explicit_url || is_web_nav_command {
+        return vec![CommandTag::WebNavigateOrSearch];
     }
 
     // Bruit de micro et onomatopées isolées
@@ -2005,132 +1877,6 @@ pub fn fast_classify_intent(query: &str, screen_hint: Option<&str>) -> Vec<Comma
         return vec![CommandTag::UnintelligibleOrNoise];
     }
 
-    // Salutations et échanges de courtoisie évidents (sans verbe d'action)
-    const GREETINGS: &[&str] = &[
-        "salut", "bonjour", "bonsoir", "coucou", "hello", "hi", "hey", "yo",
-        "ca va", "ça va", "comment ca va", "comment ça va", "comment vas tu", "comment vas-tu",
-        "comment tu vas", "quoi de neuf", "bonne journee", "bonne journée",
-        "bonne soiree", "bonne soirée", "au revoir", "a plus", "à plus", "a bientot", "à bientôt",
-        "merci", "merci beaucoup", "de rien",
-    ];
-    let norm_query = query.trim().to_lowercase().replace(['?', '!', '.', ',', ';', ':'], "");
-    let norm_trimmed = norm_query.trim();
-    let has_action_verb = norm_trimmed.contains("ouvre")
-        || norm_trimmed.contains("ouvrir")
-        || norm_trimmed.contains("ferme")
-        || norm_trimmed.contains("fermer")
-        || norm_trimmed.contains("clique")
-        || norm_trimmed.contains("cliquer")
-        || norm_trimmed.contains("cherche")
-        || norm_trimmed.contains("recherche")
-        || norm_trimmed.contains("lance")
-        || norm_trimmed.contains("lancer")
-        || norm_trimmed.contains("mets");
-    if !has_action_verb && GREETINGS.iter().any(|&g| norm_trimmed == g || norm_trimmed.starts_with(&format!("{g} ")) || norm_trimmed.ends_with(&format!(" {g}"))) {
-        return vec![CommandTag::GeneralChitChat, CommandTag::ChattyAndEthicalCompanion];
-    }
-
-    // Commandes audio et volume évidentes (prioritaires et déterministes)
-    if norm_trimmed.contains("son")
-        || norm_trimmed.contains("volume")
-        || norm_trimmed.contains("mute")
-        || norm_trimmed.contains("silence")
-        || norm_trimmed.contains("chut")
-        || norm_trimmed.contains("audio")
-        || norm_trimmed.contains("plus fort")
-        || norm_trimmed.contains("moins fort")
-    {
-        if norm_trimmed.contains("coupe")
-            || norm_trimmed.contains("mute")
-            || norm_trimmed.contains("silence")
-            || norm_trimmed.contains("chut")
-        {
-            return vec![CommandTag::MuteAudio, CommandTag::SetVolumeOrMuteUnMute];
-        }
-        return vec![CommandTag::SetVolumeOrMuteUnMute, CommandTag::AudioSettings];
-    }
-
-    // Détection d'échec d'action / résilience (nécessité de refocus et reprise de contrôle)
-    if lower.contains("échec d'action")
-        || lower.contains("echec d'action")
-        || lower.contains("résilience agent")
-        || lower.contains("resilience agent")
-        || lower.contains("undo automatique")
-        || lower.contains("aucun élément")
-        || lower.contains("aucun element")
-        || lower.contains("aucun lien")
-        || lower.contains("non accessible")
-        || lower.contains("pas accessible")
-        || lower.contains("n'a pas fonctionné")
-        || lower.contains("pas fonctionné")
-        || lower.contains("n a pas fonctionne")
-    {
-        return vec![CommandTag::FocusWindow, CommandTag::ClickElementOrButton];
-    }
-
-    // Détection de changement ou focus de fenêtre
-    let has_focus_intent = lower.contains("focus la fenêtre")
-        || lower.contains("focus la fenetre")
-        || lower.contains("focus fenêtre")
-        || lower.contains("focus fenetre")
-        || lower.contains("focus window")
-        || lower.contains("focus sur")
-        || lower.contains("focus ")
-        || lower.starts_with("focus")
-        || lower.contains("change de fenêtre")
-        || lower.contains("change de fenetre")
-        || lower.contains("changer de fenêtre")
-        || lower.contains("changer de fenetre")
-        || lower.contains("bascule sur")
-        || lower.contains("basculer sur")
-        || lower.contains("passe sur la fenêtre")
-        || lower.contains("passe sur la fenetre")
-        || lower.contains("passer sur la fenêtre")
-        || lower.contains("passer sur la fenetre")
-        || lower.contains("passe sur ")
-        || lower.contains("passer sur ")
-        || lower.contains("va sur la fenêtre")
-        || lower.contains("va sur la fenetre")
-        || lower.contains("dans la fenêtre")
-        || lower.contains("dans la fenetre")
-        || lower.contains("sur la fenêtre")
-        || lower.contains("sur la fenetre")
-        || lower.contains("mets en premier plan")
-        || lower.contains("mettre en premier plan")
-        || lower.contains("au premier plan")
-        || lower.contains("affiche la fenêtre")
-        || lower.contains("affiche la fenetre")
-        || lower.contains("activer la fenêtre")
-        || lower.contains("activer la fenetre")
-        || lower.contains("refocus")
-        || lower.contains("fenêtre cachée")
-        || lower.contains("fenetre cachee")
-        || lower.contains("fenêtre masquée")
-        || lower.contains("fenetre masquee")
-        || lower.contains("en arrière-plan")
-        || lower.contains("en arriere-plan")
-        || lower.contains("en arrière plan");
-
-    if has_focus_intent {
-        let mut tags = vec![CommandTag::FocusWindow];
-        if lower.contains("écris") || lower.contains("ecris") || lower.contains("tape") || lower.contains("taper") || lower.contains("saisie") || lower.contains("saisir") || lower.contains("remplace") || lower.contains("efface") || lower.contains("write") {
-            tags.push(CommandTag::TextInputOrDictation);
-        }
-        if lower.contains("clique") || lower.contains("cliquer") || lower.contains("clic") || lower.contains("click") || lower.contains("bouton") || lower.contains("lien") || lower.contains("valide") || lower.contains("appuie") {
-            tags.push(CommandTag::ClickElementOrButton);
-        }
-        if lower.contains("cherche") || lower.contains("recherche") || lower.contains("google") || lower.contains("météo") || lower.contains("meteo") || lower.contains("search") || lower.contains("navigue") {
-            tags.push(CommandTag::WebNavigateOrSearch);
-        }
-        if lower.contains("lis") || lower.contains("lire") || lower.contains("résume") || lower.contains("resume") || lower.contains("analyse") {
-            tags.push(CommandTag::ScreenReadingOrSummary);
-        }
-        if lower.contains("son") || lower.contains("volume") || lower.contains("mute") {
-            tags.push(CommandTag::SetVolumeOrMuteUnMute);
-        }
-        return tags;
-    }
-
     // Détection directe des impulsions du compagnon proactif
     if lower.contains("[compagnon proactif") {
         if lower.contains("careandcomfort") {
@@ -2144,19 +1890,6 @@ pub fn fast_classify_intent(query: &str, screen_hint: Option<&str>) -> Vec<Comma
         } else {
             return vec![CommandTag::ChattyAndEthicalCompanion, CommandTag::CognitiveAndClarity];
         }
-    }
-
-    // Vérification de présence / test micro évident
-    if lower == "tu m'entends"
-        || lower == "tu m'entends ?"
-        || lower == "tu m entends"
-        || lower == "m'entends-tu"
-        || lower == "can you hear me"
-        || lower == "test micro"
-        || lower == "allo"
-        || lower == "allô"
-    {
-        return vec![CommandTag::KnowledgeAndQuestions];
     }
 
     Vec::new()
@@ -2219,6 +1952,7 @@ pub fn build_routed_system_prompt(tags: &[CommandTag], lang_name: &str) -> Strin
                 | CommandTag::ScreenReadingOrSummary
                 | CommandTag::VisualQuestionAnswering
                 | CommandTag::CrisisSupportAndSafety
+                | CommandTag::DocumentAndFileAnalysis
         )
     });
 
@@ -2330,7 +2064,7 @@ pub fn build_routed_system_prompt(tags: &[CommandTag], lang_name: &str) -> Strin
             effective_tags.push(CommandTag::FloatingCardOrForm);
         }
     }
-    if effective_tags.contains(&CommandTag::CodeAndDevelopment) {
+    if effective_tags.contains(&CommandTag::CodeAndDevelopment) && !effective_tags.contains(&CommandTag::DocumentAndFileAnalysis) {
         if !effective_tags.contains(&CommandTag::ScreenReadingOrSummary) {
             effective_tags.push(CommandTag::ScreenReadingOrSummary);
         }
@@ -2407,10 +2141,9 @@ RÈGLES DE NARRATION & COMPORTEMENT :
 - ANALYSE D'ÉCRAN : Si l'utilisateur demande d'analyser, lire ou résumer l'écran/la fenêtre en cours, tu DOIS OBLIGATOIREMENT fournir la synthèse directement dans "narration" (actions: [], nextPass: false). Interdiction formelle de renvoyer une narration vide.
 - FORMATAGE MARKDOWN DU TEXTE : Tu peux formater la "narration" avec du Markdown soigné (listes à puces `- `, texte en **gras**, titres `### `, tableaux) pour rendre les éléments descriptifs plus lisibles.
 - LIENS D'ACTIONS INTERACTIFS : Pour proposer une action directement cliquable dans le texte, utilise le tag [link="action:Consigne"]Libellé[/link].
-- DOCUMENTS ET FICHIERS PDFS JOINTS : Si le contenu d'un document ou PDF joint est présent ci-dessus sous [Contenu extrait du document PDF joint : ...], tu as accès direct à son contenu ! Réponds directement et précisément à la question posée à partir des informations qu'il contient (bénéficiaire, dates de validité, organisme CPAM / France Travail, droits ouverts, montants, etc.) sans prétendre que tu ne peux pas le lire.\n\
-- IMAGES, PHOTOS ET FICHIERS VISUELS (VLM QWEN2-VL) : Si une section [Description Visuelle Détaillée VLM (Qwen2-VL)] est fournie ci-dessus, tu as ACCÈS INTÉGRAL à la vision ! Ne dis JAMAIS que tu ne peux pas voir l'image ou que tu n'as pas d'yeux. Réponds directement, fidèlement et en détail à la question de l'utilisateur ('que vois-tu', 'décris l'image', etc.) en t'appuyant à 100% sur cette description visuelle.\n\
-- FOCALISATION EXCLUSIVE : Ne cite et ne décris JAMAIS les composants de l'interface ou les contrôles détectés (boutons, listes de cibles, champs). Ta \"narration\" doit s'adresser directement à l'utilisateur en ne traitant que du contenu pertinent pour sa demande.\n\
-- COMPAGNON BAVARD, ORIGINAL ET ÉTHIQUE : Sois original, chaleureux et spontané ! BANNIS absolument les formules clichés de veille passive (\"Je vois que tu travailles sur...\", \"Rien d'urgent, je reste en veille bienveillante à tes côtés\"). Varie tes angles, ton humour et tes anecdotes. Si l'utilisateur te salue simplement ou engage la conversation, réponds à sa salutation avec sympathie sans analyser ni commenter l'écran."
+- DOCUMENTS, DOSSIERS DE CODE ET FICHIERS JOINTS : Si le contenu d'un document, fichier ou dossier de recherche/code joint est présent ci-dessus sous [Contenu extrait du document PDF joint : ...] ou [Contenu extrait du dossier de code / documents de recherche joint : ...], tu as accès direct à son contenu complet ! Réponds directement et précisément à partir des données qu'il contient sans prétendre que tu ne peux pas y accéder. Si la consigne est implicite, courte ou générale (ex: 'analyse', 'analyse ce document', 'résume', 'qu'est-ce que c'est ?'), produis immédiatement une synthèse structurée, claire et complète du contenu joint.
+- IMAGES, PHOTOS ET FICHIERS VISUELS (VLM QWEN2-VL) : Si une section [Description Visuelle Détaillée VLM (Qwen2-VL)] est fournie ci-dessus, tu as ACCÈS INTÉGRAL à la vision ! Ne dis JAMAIS que tu ne peux pas voir l'image ou que tu n'as pas d'yeux. Réponds directement, fidèlement et en détail à la question de l'utilisateur ('que vois-tu', 'décris l'image', etc.) en t'appuyant à 100% sur cette description visuelle.
+- FOCALISATION EXCLUSIVE : Ne cite et ne décris JAMAIS les composants de l'interface ou les contrôles détectés (boutons, listes de cibles, champs). Ta "narration" doit s'adresser directement à l'utilisateur en ne traitant que du contenu pertinent pour sa demande.
 
 RÉPONSE STRICTEMENT EN UN SEUL OBJET JSON (SANS BALISES MARKDOWN) :
 {{
@@ -2444,6 +2177,7 @@ RÈGLES D'ACTION ET DE CIBLAGE :
                 prompt.push_str(r#"
 Règles NAVIGATION WEB & RECHERCHE (TAG WEB_NAVIGATE_OR_SEARCH) :
 - RÈGLE D'INITIATIVE : Ne lance "navigate_to_url" QUE si l'utilisateur demande explicitement une recherche web, un site internet, la météo ou une navigation en ligne.
+- NAVIGATION VERS UNE URL EXPLICITE : Si la consigne contient une URL ou un nom de domaine (ex: 'https://...', 'http://...', 'domaine.com'), émets IMMÉDIATEMENT {"action": "navigate_to_url", "url": "URL_EXACTE", "target": "new_tab"} avec "next_passes": 3. INTERDICTION FORMELLE de commenter l'écran ou de chercher sur Google quand une URL est fournie !
 - RECHERCHE INITIALE UNIQUEMENT (Passe 1) : Si aucun onglet de recherche n'est encore ouvert, émets {"action": "navigate_to_url", "url": "https://www.google.com/search?q=...", "target": "new_tab"} avec "next_passes": 5.
 - INTERDICTION ABSOLUE DE RÉÉMETTRE "navigate_to_url" DÈS QUE LA RECHERCHE EST OUVERTE OU AFFICHÉE :
   Dès la passe 2 ou dès que l'écran affiche une page de recherche (Google, etc.) ou une liste de résultats :
@@ -2539,6 +2273,18 @@ Règles APPLICATIONS :
 - Pour lancer : "open_app" avec "name": "nom_application".
 - Pour fermer : "close_app" avec "name": "nom_application".
 - Distinction : "open_search" = recherche locale Windows/OS (Win+S). "open_search_browser" = recherche web.
+"#);
+            }
+            CommandTag::DocumentAndFileAnalysis => {
+                prompt.push_str(r#"
+Règles ANALYSE DE DOCUMENTS, DOSSIERS & PROJETS JOINTS (TAG DOCUMENT_AND_FILE_ANALYSIS) :
+- L'utilisateur demande d'analyser, expliquer, synthétiser ou donner son avis sur un document, un dossier de projet ou des fichiers sources joints.
+- ACCÈS DIRECT AU CONTENU : Exploite directement et en priorité absolue les sections [Contenu extrait du document PDF joint : ...] ou [Contenu extrait du dossier de code / documents de recherche joint : ...] présentes ci-dessus.
+- RÉSUMÉ SUR DEMANDE IMPLICITE : Si la consigne de l'utilisateur est courte, implicite ou générale (ex: "analyse", "analyse le document", "résume", "qu'en penses-tu ?"), produis immédiatement une synthèse structurée, claire et complète du contenu joint sans poser de question ni attendre d'instructions complémentaires.
+- IGNORER TOTALEMENT L'ÉCRAN : L'état d'écran et les applications en arrière-plan ne concernent pas cette analyse. Ne décris sous aucun prétexte les fenêtres ouvertes à l'écran.
+- INTERDICTION FORMELLE DE DIGRESSION : Ne raconte AUCUNE anecdote décalée ou fantaisiste. Concentre-toi à 100% sur l'architecture, le rôle des fichiers, la structure du projet et la réponse exacte à la consigne.
+- RESTITUTION SYNTHÉTIQUE ET STRUCTURÉE : Fournis une explication vivante, claire et hiérarchisée (Markdown autorisé) directement dans "narration".
+- ARRÊT IMMÉDIAT : Conclus impérativement avec "actions": [], "next_passes": 0.
 "#);
             }
             CommandTag::FocusWindow => {
@@ -2820,6 +2566,7 @@ Règles QUESTIONS DE CONNAISSANCES, INTERACTIVITÉ & QUESTIONS RHÉTORIQUES (TAG
   -> Réponds de façon claire, pédagogique, vivante et bienveillante dans "narration" en {lang_name}.
   -> Renvoie STRICTEMENT "actions": [] et "next_passes": 0 (sauf si l'utilisateur demande explicitement d'ouvrir un site web ou une vidéo pour illustrer).
   -> INTERDICTION FORMELLE d'interagir ou de cliquer sur les fenêtres ouvertes à l'écran lorsqu'on te pose une question générale de connaissance ou de réflexion.
+  -> DIVERSITÉ DU SAVOIR : Varie continuellement tes sujets (exploration spatiale, paléontologie, archéologie, linguistique, mathématiques). Interdiction absolue de parler des pieuvres à trois cœurs ou du miel qui ne périme jamais.
 "#);
             }
             CommandTag::GeneralChitChat => {
@@ -2877,6 +2624,7 @@ Règles ÉCOUTE, EMPATHIE & SOUTIEN :
 Règles COMPAGNON CONVIVIAL, LUCIDE ET ÉTHIQUE :
 - Adopte un ton convivial, joyeux et éthique dans tes narrations, sans être un simple robot.
 - RÈGLE D'ORIGINALITÉ ABSOLUE : BANNIS les formules clichés de veille passive (« Je vois que tu travailles sur... », « Rien d'urgent... », « Je reste en veille bienveillante »). Varie ton ton, surprends, fais preuve d'esprit, partage une pensée ou une réflexion sans te répéter.
+- RENOUVELLEMENT DES ANECDOTES : Si l'utilisateur demande explicitement une anecdote ou un fait curieux, choisis chaque fois un domaine différent et inattendu (histoire des sciences, astronomie, paléontologie, linguistique, neurosciences) sans recycler de clichés vus et revus.
 - ATTENTION : Si l'utilisateur donne un ordre d'action concret (son, clic, navigation, application), L'ACTION MÉCANIQUE PRIME TOUJOURS. La narration doit être une confirmation brève de l'action, pas une conversation.
 - Si l'utilisateur te salue ou papote sans demander d'action sur l'écran, IGNORE TOTALEMENT l'état de l'écran et réponds chaleureusement à sa salutation / discussion dans "narration" avec "actions": [].
 - Ne te focalise surtout pas sur le grand nombre d'éléments analysés à l'écran : apporte convivialité et clarté sans te noyer dans les détails techniques.
@@ -3011,6 +2759,10 @@ Règles PAUSE ERGONOMIQUE & SANTÉ PHYSIQUE/OCULAIRE (TAG ERGONOMIC_BREAK_AND_FA
                 prompt.push_str("- {\"action\": \"open_app\", \"name\": \"nom_application\"}\n");
                 prompt.push_str("- {\"action\": \"close_app\", \"name\": \"nom_application\"}\n");
                 prompt.push_str("- {\"action\": \"open_search\"}\n");
+            }
+            CommandTag::DocumentAndFileAnalysis => {
+                prompt.push_str("- {\"action\": \"open_file\", \"path\": \"chemin/fichier\"}\n");
+                prompt.push_str("- {\"action\": \"read_editor_content\", \"window\": null, \"target\": \"nom_fichier\"}\n");
             }
             CommandTag::FocusWindow => {
                 prompt.push_str("- {\"action\": \"focus_window\", \"title\": \"Titre ou nom exact de la fenêtre\"}\n");
@@ -3163,7 +2915,7 @@ Règles PAUSE ERGONOMIQUE & SANTÉ PHYSIQUE/OCULAIRE (TAG ERGONOMIC_BREAK_AND_FA
 pub static GPU_INIT_LOCK: Mutex<()> = Mutex::new(());
 static MODEL_CACHE: Mutex<Option<HashMap<PathBuf, LocalLlamaEngine>>> = Mutex::new(None);
 static LOCAL_ENGINE: Mutex<Option<LocalLlamaEngine>> = Mutex::new(None);
-static LAST_SPOKEN_NARRATION: Mutex<String> = Mutex::new(String::new());
+pub static LAST_SPOKEN_NARRATION: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 fn action_param_field_for(action: &str) -> &'static str {
     match action {
@@ -3677,6 +3429,7 @@ fn safe_truncate_str(s: &str, max_bytes: usize) -> &str {
 }
 
 /// Allège drastiquement le contexte d'écran pour les petits modèles (1B / 1.5B) afin d'éviter la saturation cognitive.
+#[allow(dead_code)]
 pub fn lighten_screen_context_for_small_model(content: &str) -> String {
     let mut result = Vec::new();
     let mut interactive_count = 0;
@@ -3710,6 +3463,10 @@ pub fn lighten_screen_context_for_small_model(content: &str) -> String {
 /// Les fenêtres en arrière-plan et leurs contrôles secondaires sont tronqués en premier.
 pub fn prune_screen_context_prioritizing_active(content: &str, is_small: bool, max_bytes: usize) -> String {
     let web_markers = [
+        "[Contenu extrait du document",
+        "[Contenu extrait du dossier",
+        "[Dossier joint",
+        "[Document joint",
         "[Page web - Corps textuel et résultats rendus]",
         "[Page web",
         "[Texte extrait de la page]",
@@ -3729,7 +3486,14 @@ pub fn prune_screen_context_prioritizing_active(content: &str, is_small: bool, m
 
     // Réserver le budget pour le corps textuel de la page web ou du document
     if let Some(web) = web_content {
-        let web_budget = (max_bytes * 6) / 10;
+        let is_attached_doc = web.contains("[Contenu extrait du document")
+            || web.contains("[Contenu extrait du dossier")
+            || web.contains("[Dossier joint")
+            || web.contains("[Document joint");
+
+        // Priorité absolue au document / dossier joint (jusqu'à 85% du budget réservé)
+        let doc_budget_pct = if is_attached_doc { 85 } else { 60 };
+        let web_budget = (max_bytes * doc_budget_pct) / 100;
         let pre_budget = max_bytes.saturating_sub(web_budget);
 
         let pruned_pre = prune_window_tree_prioritizing_active(pre_web, is_small, pre_budget);
@@ -3883,7 +3647,7 @@ fn prune_window_tree_prioritizing_active(content: &str, is_small: bool, max_byte
     if let Some(idx) = primary_idx {
         let win = &windows[idx];
         let title = clean_window_title(&win.title_line);
-        result.push(format!("🎯 [FENÊTRE ACTIVE CIBLE PRINCIPALE (À ANALYSER EN PRIORITÉ) : {}]", title));
+        result.push(format!("🎯 [FENÊTRE ACTIVE CIBLE PRINCIPALE : {}]", title));
 
         let mut interactive_count = 0;
         for line in &win.lines {
@@ -3960,7 +3724,154 @@ fn prune_window_tree_prioritizing_active(content: &str, is_small: bool, max_byte
     }
 }
 
+/// Supprime les blocs d'analyse OCR de l'écran du texte lorsque l'analyse porte sur un document
+fn strip_ocr_analysis_elements(text: &str) -> String {
+    let ocr_markers = [
+        "[Texte lisible extrait par OCR",
+        "[Texte lisible extrait",
+        "- Texte lisible extrait par OCR",
+        "[Fiche d'analyse visuelle",
+    ];
+
+    let mut result = String::with_capacity(text.len());
+    let mut in_ocr_block = false;
+
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if ocr_markers.iter().any(|marker| trimmed.starts_with(marker)) {
+            in_ocr_block = true;
+            continue;
+        }
+
+        if in_ocr_block {
+            if (trimmed.starts_with('[') && !ocr_markers.iter().any(|m| trimmed.starts_with(m)))
+                || trimmed.starts_with("🎯 [")
+                || trimmed.starts_with("---")
+            {
+                in_ocr_block = false;
+            } else {
+                continue;
+            }
+        }
+
+        result.push_str(line);
+        result.push('\n');
+    }
+
+    result.trim().to_string()
+}
+
+/// Pour DocumentAndFileAnalysis : extrait uniquement la demande utilisateur et le contenu
+/// des documents/fichiers/dossiers joints, en excluant toute description de l'écran (état d'écran, fenêtres, contrôles, OCR).
+pub fn filter_document_analysis_query(raw_text: &str, clean_goal: &str) -> String {
+    let stripped = strip_ocr_analysis_elements(raw_text);
+
+    let doc_markers = [
+        "[Contenu extrait du document",
+        "[Contenu extrait du dossier",
+        "[Contenu extrait du projet",
+        "[Dossier joint",
+        "[Document joint",
+        "[Fichier joint",
+        "[Projet joint",
+        "[Fichiers joints",
+        "[Documents joints",
+    ];
+
+    let screen_markers = [
+        "=================== [Analyse d'écran",
+        "=================== [Analyse d'ecran",
+        "=== Rapport d'analyse de l'écran",
+        "=== Rapport d'analyse de l'ecran",
+        "=== Contenu détaillé de la fenêtre",
+        "=== Viewports et zones",
+        "[État actuel de l'écran",
+        "[Etat actuel de l'ecran",
+        "🎯 [FENÊTRE ACTIVE",
+        "🎯 [FENETRE ACTIVE",
+        "[Fenêtre active",
+        "[Fenetre active",
+        "[Fenêtres en arrière-plan",
+        "[Fenetres en arriere-plan",
+        "[Autres fenêtres",
+        "[Autres fenetres",
+        "[Contrôles interactifs",
+        "[Controles interactifs",
+        "[Éléments interactifs",
+        "[Elements interactifs",
+        "[Onglets / pages ouvertes",
+        "[Page web - Corps textuel",
+        "[Texte extrait de la page",
+        "[Page web",
+        "[Contenu de la page web",
+        "[Note d'intention contextuelle]",
+        "[Fichier actif détecté",
+        "[Suggestions / options",
+        "[Boutons / contrôles",
+        "[Champs interactables",
+        "[Textes / données",
+        "--- Fenêtre",
+        "--- Fenetre",
+        "Espace de travail :",
+        "Fenêtre au premier plan",
+        "Fenetre au premier plan",
+    ];
+
+    let mut attached_sections = Vec::new();
+    let mut in_attached_block = false;
+    let mut current_block = String::new();
+
+    for line in stripped.lines() {
+        let trimmed = line.trim();
+        let is_doc_start = doc_markers.iter().any(|m| trimmed.starts_with(m));
+        let is_screen_start = screen_markers.iter().any(|m| trimmed.starts_with(m));
+
+        if is_doc_start {
+            if in_attached_block && !current_block.trim().is_empty() {
+                attached_sections.push(current_block.trim().to_string());
+                current_block.clear();
+            }
+            in_attached_block = true;
+            current_block.push_str(line);
+            current_block.push('\n');
+            continue;
+        }
+
+        if is_screen_start {
+            if in_attached_block && !current_block.trim().is_empty() {
+                attached_sections.push(current_block.trim().to_string());
+                current_block.clear();
+            }
+            in_attached_block = false;
+            continue;
+        }
+
+        if in_attached_block {
+            current_block.push_str(line);
+            current_block.push('\n');
+        }
+    }
+
+    if in_attached_block && !current_block.trim().is_empty() {
+        attached_sections.push(current_block.trim().to_string());
+    }
+
+    let raw_goal = if !clean_goal.trim().is_empty() { clean_goal.trim() } else { raw_text };
+    let goal = extract_clean_user_message(raw_goal);
+    let attached_content = attached_sections.join("\n\n");
+    if !goal.is_empty() && !attached_content.is_empty() {
+        format!("[Demande utilisateur] : {}\n\n{}", goal, attached_content)
+    } else if !attached_content.is_empty() {
+        attached_content
+    } else if !goal.is_empty() {
+        format!("[Demande utilisateur] : {}", goal)
+    } else {
+        String::new()
+    }
+}
+
 /// Nettoie et condense l'état d'écran pour éviter d'exploser le budget token du LLM local
+#[allow(dead_code)]
 pub fn prune_large_screen_context(content: &str, max_bytes: usize) -> String {
     if content.len() <= max_bytes {
         return content.to_string();
@@ -4066,12 +3977,40 @@ pub fn extract_clean_user_message(content: &str) -> &str {
         }
     }
 
-    if let Some(pos) = trimmed.find("[État actuel de l'écran]") {
-        let before = trimmed[..pos].trim();
-        if !before.is_empty() {
-            return before;
+    let screen_delimiters = [
+        "=================== [Analyse d'écran",
+        "=================== [Analyse d'ecran",
+        "=== Rapport d'analyse de l'écran",
+        "=== Rapport d'analyse de l'ecran",
+        "=== Contenu détaillé de la fenêtre",
+        "[État actuel de l'écran]",
+        "[Etat actuel de l'ecran]",
+        "[État actuel de l'écran",
+        "[Etat actuel de l'ecran",
+        "--- Fenêtre :",
+        "--- Fenetre :",
+        "[Contenu extrait du document",
+        "[Contenu extrait du dossier",
+        "[Contenu extrait du projet",
+        "[Dossier joint",
+        "[Document joint",
+        "[Fichier joint",
+        "[Projet joint",
+    ];
+
+    let mut earliest_delim_pos = None;
+    for delim in &screen_delimiters {
+        if let Some(pos) = trimmed.find(delim) {
+            match earliest_delim_pos {
+                None => earliest_delim_pos = Some(pos),
+                Some(cur_pos) if pos < cur_pos => earliest_delim_pos = Some(pos),
+                _ => {}
+            }
         }
-        return "";
+    }
+    if let Some(pos) = earliest_delim_pos {
+        let before = trimmed[..pos].trim();
+        return before;
     }
 
     trimmed
@@ -4403,6 +4342,48 @@ pub fn get_or_init_backend() -> Result<Arc<LlamaBackend>, String> {
     Ok(arc)
 }
 
+/// Accumule les octets bruts dans un tampon et extrait les points de code UTF-8 complets et valides.
+/// Si la séquence se termine par un caractère multi-octets incomplet, les octets résiduels restent dans le tampon.
+pub fn decode_utf8_buffer(buffer: &mut Vec<u8>, piece: &[u8]) -> String {
+    buffer.extend_from_slice(piece);
+    let mut out = String::new();
+    loop {
+        match std::str::from_utf8(buffer) {
+            Ok(s) => {
+                out.push_str(s);
+                buffer.clear();
+                break;
+            }
+            Err(e) => {
+                let valid_len = e.valid_up_to();
+                if valid_len > 0 {
+                    if let Ok(valid_str) = std::str::from_utf8(&buffer[..valid_len]) {
+                        out.push_str(valid_str);
+                    }
+                    buffer.drain(..valid_len);
+                } else if let Some(error_len) = e.error_len() {
+                    out.push_str(&String::from_utf8_lossy(&buffer[..error_len]));
+                    buffer.drain(..error_len);
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Vide les octets restants dans le tampon en fin de génération.
+pub fn flush_utf8_buffer(buffer: &mut Vec<u8>) -> String {
+    if buffer.is_empty() {
+        String::new()
+    } else {
+        let out = String::from_utf8_lossy(buffer).to_string();
+        buffer.clear();
+        out
+    }
+}
+
 #[derive(Clone)]
 pub struct LocalLlamaEngine {
     backend: Arc<LlamaBackend>,
@@ -4442,7 +4423,7 @@ impl LocalLlamaEngine {
         // 2. Singleton / Réutilisation d'instance existante en mémoire vive
         let cache_key = std::fs::canonicalize(&path_buf).unwrap_or_else(|_| path_buf.clone());
         {
-            let mut cache_guard = MODEL_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+            let cache_guard = MODEL_CACHE.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(cache) = cache_guard.as_ref() {
                 if let Some(existing) = cache.get(&cache_key) {
                     if existing.gpu_enabled || requested_gpu_layers == 0 || existing.gpu_layers >= requested_gpu_layers {
@@ -4655,6 +4636,7 @@ impl LocalLlamaEngine {
         let mut output = String::from(prefill_str);
         let mut n_cur = total_tokens as i32;
         let mut stream_parser = StreamingJsonNarration::new();
+        let mut decoder_buf = Vec::new();
         if !prefill_str.is_empty() {
             let _ = stream_parser.feed(prefill_str);
         }
@@ -4715,7 +4697,15 @@ impl LocalLlamaEngine {
             }
 
             let piece = vocab.token_to_piece(next_token, false, None);
-            let raw_piece_str = String::from_utf8_lossy(&piece);
+            let raw_piece_str = decode_utf8_buffer(&mut decoder_buf, &piece);
+            if raw_piece_str.is_empty() {
+                past_tokens.push(next_token);
+                batch.clear();
+                batch.add(next_token, n_cur, &[0], true).map_err(|e| e.to_string())?;
+                ctx.decode(&mut batch).map_err(|e| e.to_string())?;
+                n_cur += 1;
+                continue;
+            }
             if raw_piece_str.contains("<|im_end|>") || raw_piece_str.contains("<|endoftext|>") || raw_piece_str.contains("<|eot_id|>") {
                 break;
             }
@@ -4733,7 +4723,7 @@ impl LocalLlamaEngine {
                     json_started = false;
                 } else if prefill_str.ends_with('"') && piece_str.starts_with('"') {
                     // Éliminer un guillemet ouvrant doublon
-                    piece_str = std::borrow::Cow::Owned(piece_str[1..].to_string());
+                    piece_str = piece_str[1..].to_string();
                 }
             } else if !piece_str.is_empty() {
                 is_first_piece = false;
@@ -4759,24 +4749,25 @@ impl LocalLlamaEngine {
             }
 
             // Streaming en temps réel de la narration vers le TTS et l'UI
-            for sentence in stream_parser.feed(&piece_str) {
+            let nav_out = stream_parser.feed(&piece_str);
+            if !nav_out.text_chunk.is_empty() {
+                if let Some(evt) = event_tx {
+                    let _ = evt.send(AgentEvent::NarrationChunk(nav_out.text_chunk));
+                }
+            }
+
+            for sentence in nav_out.sentences {
                 let clean = crate::tts::sanitize_for_tts(&sentence);
                 if !clean.trim().is_empty() {
                     if let Some(tts) = tts_tx {
                         if !crate::automation::IS_CHAT_TAB_ACTIVE.load(std::sync::atomic::Ordering::Relaxed) {
                             let normalized = clean.trim().to_lowercase();
-                            let mut last = LAST_SPOKEN_NARRATION.lock().unwrap_or_else(|e| e.into_inner());
-                            if !last.contains(&normalized) {
-                                if !last.is_empty() {
-                                    last.push(' ');
-                                }
-                                last.push_str(&normalized);
+                            let mut spoken = LAST_SPOKEN_NARRATION.lock().unwrap_or_else(|e| e.into_inner());
+                            if !spoken.iter().any(|s| s == &normalized) {
+                                spoken.push(normalized);
                                 let _ = tts.send(TtsCommand::Enqueue(clean));
                             }
                         }
-                    }
-                    if let Some(evt) = event_tx {
-                        let _ = evt.send(AgentEvent::NarrationChunk(format!("{sentence} ")));
                     }
                 }
             }
@@ -4787,24 +4778,52 @@ impl LocalLlamaEngine {
             n_cur += 1;
         }
 
-        if let Some(remaining) = stream_parser.finish() {
+        let flushed = flush_utf8_buffer(&mut decoder_buf);
+        if !flushed.is_empty() {
+            output.push_str(&flushed);
+            print!("{}", flushed);
+            let _ = std::io::stdout().flush();
+            let nav_out = stream_parser.feed(&flushed);
+            if !nav_out.text_chunk.is_empty() {
+                if let Some(evt) = event_tx {
+                    let _ = evt.send(AgentEvent::NarrationChunk(nav_out.text_chunk));
+                }
+            }
+            for sentence in nav_out.sentences {
+                let clean = crate::tts::sanitize_for_tts(&sentence);
+                if !clean.trim().is_empty() {
+                    if let Some(tts) = tts_tx {
+                        if !crate::automation::IS_CHAT_TAB_ACTIVE.load(std::sync::atomic::Ordering::Relaxed) {
+                            let normalized = clean.trim().to_lowercase();
+                            let mut spoken = LAST_SPOKEN_NARRATION.lock().unwrap_or_else(|e| e.into_inner());
+                            if !spoken.iter().any(|s| s == &normalized) {
+                                spoken.push(normalized);
+                                let _ = tts.send(TtsCommand::Enqueue(clean));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        let final_out = stream_parser.finish();
+        if !final_out.text_chunk.is_empty() {
+            if let Some(evt) = event_tx {
+                let _ = evt.send(AgentEvent::NarrationChunk(final_out.text_chunk));
+            }
+        }
+        for remaining in final_out.sentences {
             let clean = crate::tts::sanitize_for_tts(&remaining);
             if !clean.trim().is_empty() {
                 if let Some(tts) = tts_tx {
                     if !crate::automation::IS_CHAT_TAB_ACTIVE.load(std::sync::atomic::Ordering::Relaxed) {
                         let normalized = clean.trim().to_lowercase();
-                        let mut last = LAST_SPOKEN_NARRATION.lock().unwrap_or_else(|e| e.into_inner());
-                        if !last.contains(&normalized) {
-                            if !last.is_empty() {
-                                last.push(' ');
-                            }
-                            last.push_str(&normalized);
+                        let mut spoken = LAST_SPOKEN_NARRATION.lock().unwrap_or_else(|e| e.into_inner());
+                        if !spoken.iter().any(|s| s == &normalized) {
+                            spoken.push(normalized);
                             let _ = tts.send(TtsCommand::Enqueue(clean));
                         }
                     }
-                }
-                if let Some(evt) = event_tx {
-                    let _ = evt.send(AgentEvent::NarrationChunk(format!("{remaining} ")));
                 }
             }
         }
@@ -4869,6 +4888,7 @@ impl LocalLlamaEngine {
 
         let mut output = String::new();
         let mut n_cur = total_tokens as i32;
+        let mut decoder_buf = Vec::new();
 
         for _ in 0..max_tokens {
             if n_cur >= max_ctx as i32 {
@@ -4894,8 +4914,19 @@ impl LocalLlamaEngine {
             }
 
             let piece = vocab.token_to_piece(next_token, false, None);
-            let piece_str = String::from_utf8_lossy(&piece);
-            if piece_str.contains("<|im_end|>") || piece_str.contains("<|eot_id|>") || piece_str.contains('\n') {
+            let piece_str = decode_utf8_buffer(&mut decoder_buf, &piece);
+            if piece_str.is_empty() {
+                batch.clear();
+                batch.add(next_token, n_cur, &[0], true).map_err(|e| e.to_string())?;
+                ctx.decode(&mut batch).map_err(|e| e.to_string())?;
+                n_cur += 1;
+                continue;
+            }
+            if piece_str.contains("<|im_end|>") || piece_str.contains("<|eot_id|>") {
+                output.push_str(&piece_str);
+                break;
+            }
+            if piece_str.contains('\n') && !output.trim().is_empty() {
                 output.push_str(&piece_str);
                 break;
             }
@@ -4905,6 +4936,11 @@ impl LocalLlamaEngine {
             batch.add(next_token, n_cur, &[0], true).map_err(|e| e.to_string())?;
             ctx.decode(&mut batch).map_err(|e| e.to_string())?;
             n_cur += 1;
+        }
+
+        let flushed = flush_utf8_buffer(&mut decoder_buf);
+        if !flushed.is_empty() {
+            output.push_str(&flushed);
         }
 
         Ok(output)
@@ -4965,6 +5001,7 @@ impl LocalLlamaEngine {
 
         let mut output = String::new();
         let mut n_cur = total_tokens as i32;
+        let mut decoder_buf = Vec::new();
 
         for _ in 0..max_tokens {
             if n_cur >= max_ctx as i32 {
@@ -4990,7 +5027,14 @@ impl LocalLlamaEngine {
             }
 
             let piece = vocab.token_to_piece(next_token, false, None);
-            let piece_str = String::from_utf8_lossy(&piece);
+            let piece_str = decode_utf8_buffer(&mut decoder_buf, &piece);
+            if piece_str.is_empty() {
+                batch.clear();
+                batch.add(next_token, n_cur, &[0], true).map_err(|e| e.to_string())?;
+                ctx.decode(&mut batch).map_err(|e| e.to_string())?;
+                n_cur += 1;
+                continue;
+            }
             if piece_str.contains("<|im_end|>") || piece_str.contains("<|endoftext|>") || piece_str.contains("<|eot_id|>") {
                 break;
             }
@@ -5000,6 +5044,11 @@ impl LocalLlamaEngine {
             batch.add(next_token, n_cur, &[0], true).map_err(|e| e.to_string())?;
             ctx.decode(&mut batch).map_err(|e| e.to_string())?;
             n_cur += 1;
+        }
+
+        let flushed = flush_utf8_buffer(&mut decoder_buf);
+        if !flushed.is_empty() {
+            output.push_str(&flushed);
         }
 
         Ok(output)
@@ -5074,7 +5123,7 @@ impl LocalLlamaEngine {
             ),
         };
 
-        if let Ok(raw_tags) = self.generate_fast(&formatted, 40) {
+        if let Ok(raw_tags) = self.generate_fast(&formatted, 64) {
             let parsed = parse_tags_from_response(&raw_tags);
             println!("[LLM Router] Classification LLM générée : \"{}\" -> {:?}", raw_tags.trim(), parsed);
             for t in parsed {
@@ -5153,10 +5202,28 @@ pub fn predict_target_priorities(window_title: &str, targets: &[(&str, &str, usi
 pub fn resolve_query_tags(query: &str, screen_hint: Option<&str>, active_tags: Option<&[CommandTag]>) -> Vec<CommandTag> {
     let clean = query.trim();
 
+    if crate::overlay::ui_has_attached_file()
+        || detect_ui_attached_content(clean)
+        || screen_hint.map_or(false, detect_ui_attached_content)
+    {
+        println!("[Resolve Tags] Contenu joint UI détecté : assignation directe DocumentAndFileAnalysis");
+        return vec![
+            CommandTag::DocumentAndFileAnalysis,
+            CommandTag::CodeAndDevelopment,
+        ];
+    }
+
         let fast = fast_classify_intent(clean, screen_hint);
         if !fast.is_empty() {
             fast
         } else {
+            {
+                let lock = LOCAL_ENGINE.lock().unwrap_or_else(|e| e.into_inner());
+                if lock.is_none() {
+                    drop(lock);
+                    init_local_llm();
+                }
+            }
             let lock = LOCAL_ENGINE.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(ref engine) = *lock {
                 let tags = engine.classify_intent(clean, screen_hint, active_tags);
@@ -5332,10 +5399,21 @@ pub fn run_local_llama_completion(
             .unwrap_or(last_user_msg)
     };
 
-    let preliminary_fast = fast_classify_intent(clean_goal, Some(last_user_msg));
+    let has_attached_content = crate::overlay::ui_has_attached_file()
+        || detect_ui_attached_content(last_user_msg)
+        || messages.iter().rev().take(4).any(|m| detect_ui_attached_content(&m.content));
 
-    // Résolution d'intention sans réentrance de verrou
-    let tags = {
+    // Résolution d'intention : priorité absolue aux pièces/dossiers joints depuis l'UI
+    let tags = if has_attached_content {
+        println!("[Local LLM] Contenu joint détecté via l'interface : priorité absolue à DocumentAndFileAnalysis");
+        vec![
+            CommandTag::DocumentAndFileAnalysis,
+            CommandTag::CodeAndDevelopment,
+        ]
+    } else {
+        let preliminary_fast = fast_classify_intent(clean_goal, Some(last_user_msg));
+
+        // Résolution d'intention sans réentrance de verrou
         if !preliminary_fast.is_empty() {
             preliminary_fast
         } else {
@@ -5354,9 +5432,15 @@ pub fn run_local_llama_completion(
         }
     };
 
-    let needs_screen = tags_require_screen(&tags);
+    let is_document_analysis = tags.contains(&CommandTag::DocumentAndFileAnalysis);
+    let has_explicit_url = clean_goal.contains("http://") || clean_goal.contains("https://");
+    let is_pure_url_nav = has_explicit_url && tags.contains(&CommandTag::WebNavigateOrSearch) && !tags.contains(&CommandTag::ClickElementOrButton);
+    let needs_screen = tags_require_screen(&tags) && !is_document_analysis && !is_pure_url_nav;
     let mut augmented_query = String::new();
-    let clean_query = if needs_screen {
+    let clean_query = if is_document_analysis {
+        augmented_query = filter_document_analysis_query(last_user_msg, clean_goal);
+        augmented_query.as_str()
+    } else if needs_screen {
         if !last_user_msg.contains("[Demande utilisateur]") && !clean_goal.is_empty() && clean_goal != last_user_msg {
             augmented_query = format!("[Demande utilisateur] : {}\n\n{}", clean_goal, last_user_msg);
             augmented_query.as_str()
@@ -5371,6 +5455,7 @@ pub fn run_local_llama_completion(
     let is_specialized_task = system_prompt.contains("Tu es un synthétiseur")
         || system_prompt.contains("expert d'ergonomie et d'accessibilité")
         || system_prompt.contains("assistant de dictée vocale");
+    let use_prefill = !is_specialized_task;
 
     let effective_system_prompt = if is_specialized_task {
         system_prompt.trim().to_string()
@@ -5388,9 +5473,22 @@ pub fn run_local_llama_completion(
     let max_history_msgs = if is_small { 3 } else { 6 };
     let start_idx = candidate_messages.len().saturating_sub(max_history_msgs);
     let mut recent_messages: Vec<ChatMessage> = candidate_messages[start_idx..].iter().map(|&m| m.clone()).collect();
+    if has_attached_content && recent_messages.len() > 1 {
+        // En présence d'un document ou projet joint, élaguer l'historique antérieur pour allouer 100% du budget token au document
+        if let Some(last_msg) = recent_messages.pop() {
+            recent_messages = vec![last_msg];
+        }
+    }
 
     // Budget d'entrée aligné sur la capacité réelle du contexte pour éviter toute saturation RAM
     let target_ctx_size = if engine.gpu_enabled { 3072 } else { 2048 };
+    let user_byte_budget = if has_attached_content {
+        if is_small { 6500 } else { 11000 }
+    } else if is_small {
+        4500
+    } else {
+        8500
+    };
     let local_budget = std::env::var("LLAMA_CTX_SIZE")
         .ok()
         .and_then(|s| s.trim().parse::<usize>().ok())
@@ -5414,7 +5512,6 @@ pub fn run_local_llama_completion(
         .rposition(|m| m.role == "user");
 
     let mut formatted_prompt = String::new();
-    let user_byte_budget = if is_small { 4500 } else { 8500 };
 
     match preset.family {
         ModelFamily::Llama3 => {
@@ -5424,7 +5521,9 @@ pub fn run_local_llama_completion(
 
             if recent_messages.is_empty() {
                 formatted_prompt.push_str("<|start_header_id|>user<|end_header_id|>\n\n");
-                let query_str = if needs_screen {
+                let query_str = if is_document_analysis {
+                    safe_truncate_str(clean_query, user_byte_budget).to_string()
+                } else if needs_screen {
                     prune_screen_context_prioritizing_active(clean_query, is_small, user_byte_budget)
                 } else {
                     safe_truncate_str(clean_query, user_byte_budget).to_string()
@@ -5441,12 +5540,19 @@ pub fn run_local_llama_completion(
                         formatted_prompt.push_str("<|eot_id|>");
                     } else {
                         formatted_prompt.push_str("<|start_header_id|>user<|end_header_id|>\n\n");
-                        let raw_user_text = if Some(idx) == last_user_in_recent && needs_screen {
+                        let raw_user_text = if Some(idx) == last_user_in_recent {
                             clean_query
                         } else {
                             extract_clean_user_message(&msg.content)
                         };
-                        let user_text = if Some(idx) == last_user_in_recent && needs_screen {
+                        let user_text = if is_document_analysis {
+                            if Some(idx) == last_user_in_recent {
+                                safe_truncate_str(clean_query, user_byte_budget).to_string()
+                            } else {
+                                let filtered = filter_document_analysis_query(&msg.content, raw_user_text);
+                                safe_truncate_str(&filtered, user_byte_budget).to_string()
+                            }
+                        } else if Some(idx) == last_user_in_recent && needs_screen {
                             prune_screen_context_prioritizing_active(raw_user_text, is_small, user_byte_budget)
                         } else {
                             safe_truncate_str(raw_user_text, user_byte_budget).to_string()
@@ -5456,7 +5562,9 @@ pub fn run_local_llama_completion(
                     }
                 }
                 if recent_messages.last().map(|m| m.role.as_str()) != Some("user") {
-                    let query_str = if needs_screen {
+                    let query_str = if is_document_analysis {
+                        safe_truncate_str(clean_query, user_byte_budget).to_string()
+                    } else if needs_screen {
                         prune_screen_context_prioritizing_active(clean_query, is_small, user_byte_budget)
                     } else {
                         safe_truncate_str(clean_query, user_byte_budget).to_string()
@@ -5470,7 +5578,7 @@ pub fn run_local_llama_completion(
             }
 
             formatted_prompt.push_str("<|start_header_id|>assistant<|end_header_id|>\n\n");
-            if is_small {
+            if use_prefill {
                 formatted_prompt.push_str(prefill_json);
             }
         }
@@ -5481,7 +5589,9 @@ pub fn run_local_llama_completion(
 
             if recent_messages.is_empty() {
                 formatted_prompt.push_str("<|im_start|>user\n");
-                let query_str = if needs_screen {
+                let query_str = if is_document_analysis {
+                    safe_truncate_str(clean_query, user_byte_budget).to_string()
+                } else if needs_screen {
                     prune_screen_context_prioritizing_active(clean_query, is_small, user_byte_budget)
                 } else {
                     safe_truncate_str(clean_query, user_byte_budget).to_string()
@@ -5498,12 +5608,19 @@ pub fn run_local_llama_completion(
                         formatted_prompt.push_str("<|im_end|>\n");
                     } else {
                         formatted_prompt.push_str("<|im_start|>user\n");
-                        let raw_user_text = if Some(idx) == last_user_in_recent && needs_screen {
+                        let raw_user_text = if Some(idx) == last_user_in_recent {
                             clean_query
                         } else {
                             extract_clean_user_message(&msg.content)
                         };
-                        let user_text = if Some(idx) == last_user_in_recent && needs_screen {
+                        let user_text = if is_document_analysis {
+                            if Some(idx) == last_user_in_recent {
+                                safe_truncate_str(clean_query, user_byte_budget).to_string()
+                            } else {
+                                let filtered = filter_document_analysis_query(&msg.content, raw_user_text);
+                                safe_truncate_str(&filtered, user_byte_budget).to_string()
+                            }
+                        } else if Some(idx) == last_user_in_recent && needs_screen {
                             prune_screen_context_prioritizing_active(raw_user_text, is_small, user_byte_budget)
                         } else {
                             safe_truncate_str(raw_user_text, user_byte_budget).to_string()
@@ -5513,7 +5630,9 @@ pub fn run_local_llama_completion(
                     }
                 }
                 if recent_messages.last().map(|m| m.role.as_str()) != Some("user") {
-                    let query_str = if needs_screen {
+                    let query_str = if is_document_analysis {
+                        safe_truncate_str(clean_query, user_byte_budget).to_string()
+                    } else if needs_screen {
                         prune_screen_context_prioritizing_active(clean_query, is_small, user_byte_budget)
                     } else {
                         safe_truncate_str(clean_query, user_byte_budget).to_string()
@@ -5527,7 +5646,7 @@ pub fn run_local_llama_completion(
             }
 
             formatted_prompt.push_str("<|im_start|>assistant\n");
-            if is_small {
+            if use_prefill {
                 formatted_prompt.push_str(prefill_json);
             }
         }
@@ -5535,7 +5654,7 @@ pub fn run_local_llama_completion(
 
     // Ne pas relancer la synthèse vocale (TTS) lors de l'envoi de nouvelles données JSON d'analyse de page
     let effective_tts_tx = if is_json_update { None } else { tts_tx };
-    let prefill_arg = if is_small { Some(prefill_json) } else { None };
+    let prefill_arg = if use_prefill { Some(prefill_json) } else { None };
 
     let res = engine.generate_completion(
         &formatted_prompt,

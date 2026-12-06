@@ -163,6 +163,8 @@ pub enum SwitchKeyEvent {
     ToggleVoice,
     Clear,
     Scroll,
+    ScrollUp,
+    ScrollDown,
     StopSpeech,
 }
 
@@ -391,6 +393,8 @@ pub struct AnthropicMessagesRequest {
     pub messages: Vec<ChatMessage>,
     pub max_tokens: u32,
     pub temperature: f32,
+    #[serde(default)]
+    pub stream: bool,
 }
 
 #[derive(Deserialize, Debug)]

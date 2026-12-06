@@ -20,6 +20,7 @@ pub struct AudioPlayer {
     ring_buffer: Arc<Mutex<VecDeque<f32>>>,
     generation: Arc<AtomicU64>,
     queued_count: Arc<AtomicUsize>,
+    enable_ducking: bool,
 }
 
 /// Applique la spatialisation binaurale 3D (ITD + ILD + filtre d'élévation de pinna)
@@ -127,6 +128,10 @@ pub fn spatialize_mono_to_stereo(
 
 impl AudioPlayer {
     pub fn new() -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
+        Self::new_with_ducking(true)
+    }
+
+    pub fn new_with_ducking(enable_ducking: bool) -> Result<Self, Box<dyn std::error::Error + Send + Sync>> {
         let (tx, rx) = channel::<(u64, Vec<f32>, u32, AudioPlaybackMode)>();
         let ring_buffer: Arc<Mutex<VecDeque<f32>>> = Arc::new(Mutex::new(VecDeque::new()));
         let ring_buffer_clone = Arc::clone(&ring_buffer);
@@ -135,8 +140,6 @@ impl AudioPlayer {
         let queued_count = Arc::new(AtomicUsize::new(0));
         let queued_clone = Arc::clone(&queued_count);
         let rx = Arc::new(Mutex::new(rx));
-
-        let is_currently_ducking = Arc::new(AtomicBool::new(false));
 
         thread::spawn(move || {
             let host = cpal::default_host();
@@ -160,8 +163,6 @@ impl AudioPlayer {
             let channels = default_config.channels() as usize;
 
             let buf_cb = Arc::clone(&ring_buffer);
-            let duck_flag_f32 = Arc::clone(&is_currently_ducking);
-            let duck_flag_i16 = Arc::clone(&is_currently_ducking);
 
             let err_fn = |err| eprintln!("[Audio CPAL] Erreur de flux : {err}");
 
@@ -185,13 +186,8 @@ impl AudioPlayer {
                             let level = (rms * 4.5).clamp(0.0, 1.0);
                             crate::set_tts_audio_level(level);
                         }
-                        if !was_empty && now_empty {
-                            if duck_flag_f32.swap(false, Ordering::SeqCst) {
-                                std::thread::spawn(|| {
-                                    std::thread::sleep(Duration::from_millis(120));
-                                    crate::ui::unduck_other_audio_sessions();
-                                });
-                            }
+                        if !was_empty && now_empty && enable_ducking {
+                            crate::ui::release_audio_duck_debounced(crate::ui::AUDIO_DUCK_DEBOUNCE);
                         }
                     },
                     err_fn,
@@ -214,13 +210,8 @@ impl AudioPlayer {
                             let level = (rms * 4.5).clamp(0.0, 1.0);
                             crate::set_tts_audio_level(level);
                         }
-                        if !was_empty && now_empty {
-                            if duck_flag_i16.swap(false, Ordering::SeqCst) {
-                                std::thread::spawn(|| {
-                                    std::thread::sleep(Duration::from_millis(120));
-                                    crate::ui::unduck_other_audio_sessions();
-                                });
-                            }
+                        if !was_empty && now_empty && enable_ducking {
+                            crate::ui::release_audio_duck_debounced(crate::ui::AUDIO_DUCK_DEBOUNCE);
                         }
                     },
                     err_fn,
@@ -263,10 +254,8 @@ impl AudioPlayer {
                     continue;
                 }
 
-                if !is_currently_ducking.swap(true, Ordering::SeqCst) {
-                    std::thread::spawn(|| {
-                        crate::ui::duck_other_audio_sessions();
-                    });
+                if enable_ducking {
+                    crate::ui::request_audio_duck();
                 }
 
                 let converted = match playback_mode {
@@ -309,6 +298,7 @@ impl AudioPlayer {
             ring_buffer: ring_buffer_clone,
             generation,
             queued_count,
+            enable_ducking,
         })
     }
 
@@ -337,9 +327,9 @@ impl AudioPlayer {
         self.queued_count.store(0, Ordering::SeqCst);
         let mut buf = self.ring_buffer.lock().unwrap_or_else(|e| e.into_inner());
         buf.clear();
-        std::thread::spawn(|| {
-            crate::ui::unduck_other_audio_sessions();
-        });
+        if self.enable_ducking {
+            crate::ui::release_audio_duck_immediate();
+        }
         crate::set_tts_audio_level(0.0);
     }
 
@@ -359,7 +349,7 @@ static SHARED_PLAYER: Mutex<Option<AudioPlayer>> = Mutex::new(None);
 pub fn get_or_init_audio_player() -> Option<AudioPlayer> {
     let mut guard = SHARED_PLAYER.lock().ok()?;
     if guard.is_none() {
-        *guard = AudioPlayer::new().ok();
+        *guard = AudioPlayer::new_with_ducking(false).ok();
     }
     guard.clone()
 }

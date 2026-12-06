@@ -2572,12 +2572,16 @@ unsafe extern "system" fn switch_keyboard_hook_proc(
             || (key_select == 0x20 && active_mods == 0 && (vk == 0x0D || vk == 0x20))
         {
             Some(SwitchKeyEvent::Select)
+        } else if is_switch_hook_on && active_mods == 0 && (vk == 0x28 || vk == 0x22) {
+            Some(SwitchKeyEvent::ScrollDown)
+        } else if is_switch_hook_on && active_mods == 0 && (vk == 0x26 || vk == 0x21) {
+            Some(SwitchKeyEvent::ScrollUp)
         } else if matches_binding(key_next, vk, active_mods)
-            || (key_next == 0x27 && (active_mods == 0 && (vk == 0x27 || vk == 0x28 || vk == 0x22 || vk == 0x09)))
+            || (key_next == 0x27 && (active_mods == 0 && (vk == 0x27 || vk == 0x09)))
         {
             Some(SwitchKeyEvent::Next)
         } else if matches_binding(key_prev, vk, active_mods)
-            || (key_prev == 0x25 && ((active_mods == 0 && (vk == 0x25 || vk == 0x26 || vk == 0x21)) || (active_mods == MOD_SHIFT && vk == 0x09)))
+            || (key_prev == 0x25 && ((active_mods == 0 && vk == 0x25) || (active_mods == MOD_SHIFT && vk == 0x09)))
         {
             Some(SwitchKeyEvent::Prev)
         } else if matches_binding(key_back, vk, active_mods)
@@ -2590,7 +2594,12 @@ unsafe extern "system" fn switch_keyboard_hook_proc(
 
         if let Some(event) = switch_event {
             let now = Instant::now();
-            let debounce = Duration::from_millis(SWITCH_DEBOUNCE_MS.load(Ordering::Relaxed).max(180));
+            let is_scroll = matches!(event, SwitchKeyEvent::ScrollDown | SwitchKeyEvent::ScrollUp);
+            let debounce = if is_scroll {
+                Duration::from_millis(60)
+            } else {
+                Duration::from_millis(SWITCH_DEBOUNCE_MS.load(Ordering::Relaxed).max(180))
+            };
             if is_down {
                 let mut is_bouncing = false;
                 if let Ok(times) = HOOK_KEYS_DOWN_TIME.lock() {
@@ -2609,7 +2618,7 @@ unsafe extern "system" fn switch_keyboard_hook_proc(
                     already_down = keys[vk_idx] != HookCaptureKind::None;
                     keys[vk_idx] = HookCaptureKind::SwitchNav(event);
                 }
-                if !already_down {
+                if !already_down || is_scroll {
                     if let Ok(mut times) = HOOK_KEYS_DOWN_TIME.lock() {
                         times[vk_idx] = Some(now);
                     }
@@ -3243,15 +3252,27 @@ pub fn install_switch_keyboard_hook() {
                                     }
                                     trigger_repaint();
                                 }
-                                rdev::Key::RightArrow | rdev::Key::DownArrow | rdev::Key::PageDown => {
+                                rdev::Key::RightArrow => {
                                     if let Ok(mut q) = SWITCH_KEY_QUEUE.lock() {
                                         q.push(SwitchKeyEvent::Next);
                                     }
                                     trigger_repaint();
                                 }
-                                rdev::Key::LeftArrow | rdev::Key::UpArrow | rdev::Key::PageUp => {
+                                rdev::Key::LeftArrow => {
                                     if let Ok(mut q) = SWITCH_KEY_QUEUE.lock() {
                                         q.push(SwitchKeyEvent::Prev);
+                                    }
+                                    trigger_repaint();
+                                }
+                                rdev::Key::DownArrow | rdev::Key::PageDown => {
+                                    if let Ok(mut q) = SWITCH_KEY_QUEUE.lock() {
+                                        q.push(SwitchKeyEvent::ScrollDown);
+                                    }
+                                    trigger_repaint();
+                                }
+                                rdev::Key::UpArrow | rdev::Key::PageUp => {
+                                    if let Ok(mut q) = SWITCH_KEY_QUEUE.lock() {
+                                        q.push(SwitchKeyEvent::ScrollUp);
                                     }
                                     trigger_repaint();
                                 }
@@ -3399,4 +3420,3 @@ mod tests {
         assert!(rms_50 < rms_150 * 0.25, "Le bruit secteur 50 Hz n'a pas été suffisamment atténué : rms_50={}, rms_150={}", rms_50, rms_150);
     }
 }
-

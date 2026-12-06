@@ -296,6 +296,67 @@ impl OverlayApp {
         }
     }
 
+    /// Fait défiler le plus grand contenu principal scrollable (dans la fenêtre active ou Libertide),
+    /// qu'il possède le focus ou non.
+    pub fn scroll_main_content(&mut self, scroll_down: bool) {
+        self.stop_speaking();
+
+        let target_wid = self.switch_active_window_id
+            .or(self.numbered_last_hwnd)
+            .unwrap_or_else(|| self.get_libertide_window_id());
+
+        let is_libertide = self.is_libertide_window_id(target_wid);
+        let floating_card_match = self.find_floating_card_by_window_id(target_wid).cloned();
+
+        if is_libertide {
+            if let Some(ctx) = crate::automation::get_egui_context() {
+                let delta_y = if scroll_down { -120.0 } else { 120.0 };
+                ctx.input_mut(|i| {
+                    i.events.push(eframe::egui::Event::MouseWheel {
+                        unit: eframe::egui::MouseWheelUnit::Line,
+                        delta: eframe::egui::vec2(0.0, delta_y),
+                        modifiers: eframe::egui::Modifiers::NONE,
+                        phase: eframe::egui::TouchPhase::Move,
+                        source: eframe::egui::MouseWheelSource::Wheel,
+                    });
+                });
+                ctx.request_repaint();
+            }
+        } else if let Some(ref card) = floating_card_match {
+            if let Some(ctx) = crate::automation::get_egui_context() {
+                let vp_id = eframe::egui::ViewportId::from_hash_of(&card.id);
+                let delta_y = if scroll_down { -120.0 } else { 120.0 };
+                ctx.input_mut_for(vp_id, |i| {
+                    i.events.push(eframe::egui::Event::MouseWheel {
+                        unit: eframe::egui::MouseWheelUnit::Line,
+                        delta: eframe::egui::vec2(0.0, delta_y),
+                        modifiers: eframe::egui::Modifiers::NONE,
+                        phase: eframe::egui::TouchPhase::Move,
+                        source: eframe::egui::MouseWheelSource::Wheel,
+                    });
+                });
+                ctx.request_repaint_of(vp_id);
+            }
+        } else {
+            #[cfg(windows)]
+            {
+                let hwnd = windows::Win32::Foundation::HWND(target_wid as _);
+                if !hwnd.0.is_null() && !is_window_hung(hwnd) {
+                    crate::ui::scroll_largest_content_in_window(hwnd, scroll_down);
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                crate::ui::scroll_largest_content_in_window(target_wid, scroll_down);
+            }
+        }
+
+        clear_screen_numbered_badges();
+        self.numbered_last_refresh = Instant::now() - Duration::from_millis(2200);
+
+        play_earcon(Earcon::Navigation);
+    }
+
     pub fn click_numbered_target_by_index(&mut self, idx: usize) {
         self.stop_speaking();
 
@@ -1170,7 +1231,7 @@ impl OverlayApp {
             (p.x as i32, p.y as i32, self.current_win_w as i32, self.current_win_h as i32)
         };
 
-        let control_h: i32 = if !self.input_suggestions.is_empty() { 174 } else { 148 };
+        let control_h: i32 = if !self.input_suggestions.is_empty() { 186 } else { 160 };
         let control_top = win_y + win_h - control_h;
 
         // Zone 1 : Commandes & Actions (Dock)
@@ -1187,6 +1248,7 @@ impl OverlayApp {
         btn_labels.extend_from_slice(&[
             ("Sous-titres en direct (💬)", "bouton"),
             ("Joindre un fichier (📎)", "bouton"),
+            ("Joindre un dossier (📁)", "bouton"),
             ("Mode Survol (🎯)", "bouton"),
             ("Réglages (⚙)", "bouton"),
             ("Effacer le contexte (🗑)", "bouton"),
@@ -1369,6 +1431,16 @@ impl OverlayApp {
             } else {
                 self.start_live_subtitles(None);
             }
+        } else if lower.contains("dossier") {
+            if self.file_picker_rx.is_none() {
+                let (tx, rx) = std::sync::mpsc::channel();
+                self.file_picker_rx = Some(rx);
+                std::thread::spawn(move || {
+                    let res = crate::fs_util::pick_folder_dialog();
+                    let _ = tx.send(res);
+                });
+                play_earcon(Earcon::Navigation);
+            }
         } else if lower.contains("fichier") {
             if self.file_picker_rx.is_none() {
                 let (tx, rx) = std::sync::mpsc::channel();
@@ -1410,7 +1482,6 @@ impl OverlayApp {
             self.open_keyboard_card();
         } else if lower.contains("caa") || lower.contains("pictogramme") {
             if self.is_aac_open() {
-                let vp_id = eframe::egui::ViewportId::from_hash_of("caa_board");
                 if let Some(card) = self.floating_cards.iter_mut().find(|c| c.id == "caa_board") {
                     card.open = false;
                 }
@@ -1435,7 +1506,6 @@ impl OverlayApp {
     }
 
     fn close_floating_card_by_id(&mut self, id: &str) {
-        let vp_id = eframe::egui::ViewportId::from_hash_of(id);
         if let Some(card) = self.floating_cards.iter_mut().find(|c| c.id == id) {
             card.open = false;
             if matches!(card.content, crate::floating_window::FloatingContentType::Subtitles { .. }) {

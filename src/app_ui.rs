@@ -140,14 +140,18 @@ pub fn render_attached_image_preview(ui: &mut egui::Ui, path: &std::path::Path, 
 }
 
 pub fn render_attached_file_chip(ui: &mut egui::Ui, path: &std::path::Path, theme: &ThemeColors) {
-    let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("fichier");
-    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
-    let icon = match ext.as_str() {
-        "pdf" => "📕",
-        "rs" | "py" | "js" | "ts" | "c" | "cpp" | "json" | "toml" => "💻",
-        "mp3" | "wav" | "ogg" | "flac" => "🎵",
-        "mp4" | "mkv" | "avi" => "🎬",
-        _ => "📄",
+    let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or_else(|| if path.is_dir() { "dossier" } else { "fichier" });
+    let icon = if path.is_dir() {
+        "📁"
+    } else {
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+        match ext.as_str() {
+            "pdf" => "📕",
+            "rs" | "py" | "js" | "ts" | "c" | "cpp" | "json" | "toml" => "💻",
+            "mp3" | "wav" | "ogg" | "flac" => "🎵",
+            "mp4" | "mkv" | "avi" => "🎬",
+            _ => "📄",
+        }
     };
     let btn = egui::Button::new(
         egui::RichText::new(format!("{icon} {fname}"))
@@ -160,7 +164,12 @@ pub fn render_attached_file_chip(ui: &mut egui::Ui, path: &std::path::Path, them
     .corner_radius(egui::CornerRadius::same(6))
     .small();
 
-    if ui.add(btn).on_hover_text(format!("Fichier joint : {}\nCliquer pour ouvrir", path.display())).clicked() {
+    let tip = if path.is_dir() {
+        format!("Dossier joint (code / recherche) : {}\nCliquer pour ouvrir", path.display())
+    } else {
+        format!("Fichier joint : {}\nCliquer pour ouvrir", path.display())
+    };
+    if ui.add(btn).on_hover_text(tip).clicked() {
         let _ = crate::fs_util::open_path_with_default_app(&path.to_string_lossy());
     }
 }
@@ -353,7 +362,10 @@ impl OverlayApp {
                 }
                 AgentEvent::NarrationStart => {
                     self.is_streaming_narration = true;
-                    self.auto_scroll_to_bottom = true;
+                    crate::ui::request_audio_duck();
+                    if !self.user_scrolled_up {
+                        self.auto_scroll_to_bottom = true;
+                    }
                     self.chat_history.push(ChatEntry {
                         role: ChatRole::Agent,
                         text: String::new(),
@@ -364,7 +376,9 @@ impl OverlayApp {
                     });
                 }
                 AgentEvent::NarrationChunk(chunk) => {
-                    self.auto_scroll_to_bottom = true;
+                    if !self.user_scrolled_up {
+                        self.auto_scroll_to_bottom = true;
+                    }
                     if self.is_streaming_narration {
                         if let Some(last) = self.chat_history.last_mut() {
                             if matches!(last.role, ChatRole::Agent) {
@@ -397,7 +411,9 @@ impl OverlayApp {
                 }
                 AgentEvent::ReplaceNarration { text, quick_suggestions } => {
                     let was_streaming = self.is_streaming_narration;
-                    self.auto_scroll_to_bottom = true;
+                    if !self.user_scrolled_up {
+                        self.auto_scroll_to_bottom = true;
+                    }
                     self.is_streaming_narration = false;
 
                     if text.trim().is_empty() && quick_suggestions.is_empty() {
@@ -479,14 +495,38 @@ impl OverlayApp {
                 AgentEvent::ReminderTriggered { label, prompt: _ } => {
                     self.is_hidden = false;
                     self.restore_window_if_minimized(ctx);
-                    let reminder_display = format!("⏰ **Rappel :** {label}");
+                    let reminder_label = {
+                        let tr = t!("reminders.reminder_label").to_string();
+                        if tr.is_empty() || tr == "reminders.reminder_label" {
+                            "Rappel".to_string()
+                        } else {
+                            tr
+                        }
+                    };
+                    let reminder_display = format!("⏰ **{reminder_label} :** {label}");
+                    let thanks_text = {
+                        let tr = t!("reminders.thanks").to_string();
+                        if tr.is_empty() || tr == "reminders.thanks" {
+                            "Merci !".to_string()
+                        } else {
+                            tr
+                        }
+                    };
+                    let remind_5m_text = {
+                        let tr = t!("reminders.remind_5m").to_string();
+                        if tr.is_empty() || tr == "reminders.remind_5m" {
+                            "Rappelle-moi dans 5 minutes".to_string()
+                        } else {
+                            tr
+                        }
+                    };
                     self.chat_history.push(ChatEntry {
                         role: ChatRole::Agent,
                         text: reminder_display,
                         timestamp: current_time_str(),
                         quick_suggestions: vec![
-                            QuickSuggestionItem::Text("Merci !".to_string()),
-                            QuickSuggestionItem::Text("Rappelle-moi dans 5 minutes".to_string()),
+                            QuickSuggestionItem::Text(thanks_text),
+                            QuickSuggestionItem::Text(remind_5m_text),
                         ],
                         screen_size_kb: None,
                         attached_file: None,
@@ -560,7 +600,9 @@ impl OverlayApp {
                     ctx.request_repaint();
                 }
                 AgentEvent::TwitchChatReceived(twitch_msg) => {
-                    self.auto_scroll_to_bottom = true;
+                    if !self.user_scrolled_up {
+                        self.auto_scroll_to_bottom = true;
+                    }
                     if self.active_tab == ActiveTab::Chat {
                         let speech = format!("{} : {}", twitch_msg.author, twitch_msg.text);
                         if self.status == AgentStatus::Speaking || !self.pending_twitch_speech.is_empty() {
@@ -786,12 +828,19 @@ impl OverlayApp {
         self.stop_speaking();
 
         let attached_opt = self.attached_file_path.take();
+        crate::overlay::set_ui_has_attached_file(attached_opt.is_some());
         let mut display_prompt = prompt.trim().to_string();
         let mut prompt = prompt;
         if let Some(ref attached) = attached_opt {
             let path_str = attached.to_string_lossy();
-            if display_prompt.is_empty() {
-                display_prompt = if is_image_path(attached) {
+            let is_default_screen = display_prompt == t!("commands.analyze_screen_prompt").to_string()
+                || display_prompt.eq_ignore_ascii_case("analyse l'écran")
+                || display_prompt.eq_ignore_ascii_case("analyze the screen");
+            if display_prompt.is_empty() || is_default_screen {
+                display_prompt = if attached.is_dir() {
+                    let dname = attached.file_name().and_then(|n| n.to_str()).unwrap_or("dossier");
+                    format!("Analyse et explore le dossier « {dname} »")
+                } else if is_image_path(attached) {
                     "Analyse et décris cette image".to_string()
                 } else {
                     format!("Analyse et décris ce fichier joint ({})", attached.file_name().and_then(|n| n.to_str()).unwrap_or("document"))
@@ -1539,6 +1588,8 @@ impl OverlayApp {
         if (egui_f4 || hook_events.contains(&SwitchKeyEvent::Clear))
             && self.last_switch_input.elapsed() >= Duration::from_millis(200)
         {
+            self.attached_file_path = None;
+            crate::overlay::set_ui_has_attached_file(false);
             self.last_switch_input = Instant::now();
             self.last_trackball_input = Instant::now();
             let _ = self.command_sender.send(AgentCommand::ClearHistory);
@@ -1984,6 +2035,48 @@ impl OverlayApp {
                 (enter, space, next, prev)
             });
 
+        // Défilement par flèches Haut et Bas pour le plus grand contenu principal scrollable
+        if self.switch_access_mode && !is_typing {
+            let (egui_scroll_down, egui_scroll_up) = ctx.input(|i| {
+                let mut down = false;
+                let mut up = false;
+                for ev in &i.events {
+                    if let egui::Event::Key { key, pressed: true, .. } = ev {
+                        match key {
+                            egui::Key::ArrowDown | egui::Key::PageDown => down = true,
+                            egui::Key::ArrowUp | egui::Key::PageUp => up = true,
+                            _ => {}
+                        }
+                    }
+                }
+                (down, up)
+            });
+
+            if egui_scroll_down || egui_scroll_up {
+                ctx.input_mut(|i| {
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown);
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp);
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::PageDown);
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::PageUp);
+                });
+            }
+
+            let do_scroll_down = egui_scroll_down || hook_events.contains(&SwitchKeyEvent::ScrollDown);
+            let do_scroll_up = egui_scroll_up || hook_events.contains(&SwitchKeyEvent::ScrollUp);
+
+            if do_scroll_down {
+                self.last_switch_input = Instant::now();
+                self.switch_last_tick = Instant::now();
+                self.scroll_main_content(true);
+                ctx.request_repaint();
+            } else if do_scroll_up {
+                self.last_switch_input = Instant::now();
+                self.switch_last_tick = Instant::now();
+                self.scroll_main_content(false);
+                ctx.request_repaint();
+            }
+        }
+
             let hook_nav_next = hook_events.contains(&SwitchKeyEvent::Next);
             let hook_nav_prev = hook_events.contains(&SwitchKeyEvent::Prev);
             let hook_select = hook_events.contains(&SwitchKeyEvent::Select);
@@ -2121,8 +2214,8 @@ impl OverlayApp {
                             egui::Key::Enter => enter = true,
                             egui::Key::Space => space = true,
                             egui::Key::Tab => tab = true,
-                            egui::Key::ArrowRight | egui::Key::ArrowDown => next = true,
-                            egui::Key::ArrowLeft | egui::Key::ArrowUp => prev = true,
+                            egui::Key::ArrowRight => next = true,
+                            egui::Key::ArrowLeft => prev = true,
                             _ => {}
                         },
                         egui::Event::Text(ref text) => {
@@ -2191,9 +2284,7 @@ impl OverlayApp {
                     i.consume_key(egui::Modifiers::NONE, egui::Key::Tab);
                     i.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab);
                     i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight);
-                    i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown);
                     i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft);
-                    i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp);
                 });
             }
 
@@ -2601,6 +2692,7 @@ impl OverlayApp {
                 Ok(res) => {
                     if let Some(path) = res {
                         self.attached_file_path = Some(path);
+                        crate::overlay::set_ui_has_attached_file(true);
                         play_earcon(Earcon::Success);
                     }
                     self.file_picker_rx = None;
@@ -2620,54 +2712,8 @@ impl OverlayApp {
                 .corner_radius(egui::CornerRadius::same(12))
                 .inner_margin(egui::Margin::symmetric(10, 8))
                 .show(ui, |ui| {
-                    let inner_rect = ui.available_rect_before_wrap();
-                    let avatar_pos = egui::pos2(inner_rect.max.x - 20.0, inner_rect.center().y);
-                    self.draw_avatar(ui, avatar_pos, 14.0, time);
-
-                    let avatar_rect = egui::Rect::from_center_size(avatar_pos, egui::vec2(32.0, 32.0));
-                    let avatar_resp = ui.interact(avatar_rect, ui.scope_id().with("avatar_interact"), egui::Sense::click());
-                    let layer_id = ui.layer_id();
+                    let content_area = ui.available_rect_before_wrap();
                     let stop_speech_key = crate::keyboard_hook::vk_to_label(crate::keyboard_hook::KEY_BIND_STOP_SPEECH.load(Ordering::Relaxed));
-                    let avatar_label = if self.status == AgentStatus::Speaking {
-                        format!("{} [{}]", t!("ui.avatar_mute_tooltip"), stop_speech_key)
-                    } else {
-                        format!("Avatar Libertide ({:?})", self.status)
-                    };
-                    avatar_resp.widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), avatar_label.clone())
-                    });
-                    ui.memory_mut(|m| m.interested_in_focus(avatar_resp.id, layer_id));
-                    if avatar_resp.has_focus() {
-                        self.narrate_focused_widget(avatar_resp.id, &avatar_label, Some(&t!("roles.button")));
-                    }
-                    if avatar_resp.has_focus() {
-                        ui.painter().rect_stroke(
-                            avatar_rect.expand(3.0),
-                            egui::CornerRadius::same(16),
-                            egui::Stroke::new(2.0, theme.accent),
-                            egui::StrokeKind::Outside,
-                        );
-                    }
-                    let is_avatar_key_hit = avatar_resp.has_focus() && ui.input(|i| {
-                        i.events.iter().any(|ev| match ev {
-                            egui::Event::Key { key, pressed: true, repeat: false, .. } => *key == egui::Key::Space || *key == egui::Key::Enter,
-                            egui::Event::Text(t) => t == " " || t == "\n" || t == "\r",
-                            _ => false,
-                        })
-                    });
-                    if self.status == AgentStatus::Speaking {
-                        if avatar_resp.hovered() {
-                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                        }
-                        if avatar_resp.on_hover_text(format!("{} [{}]", t!("ui.avatar_mute_tooltip"), stop_speech_key)).clicked() || is_avatar_key_hit {
-                            self.stop_speaking();
-                        }
-                    }
-
-                    let content_area = egui::Rect::from_min_max(
-                        inner_rect.min,
-                        egui::pos2(inner_rect.max.x - 48.0, inner_rect.max.y),
-                    );
 
                     ui.scope_builder(egui::UiBuilder::new().max_rect(content_area), |ui| {
                         ui.vertical(|ui| {
@@ -2779,13 +2825,17 @@ impl OverlayApp {
                             if let Some(ref attached) = self.attached_file_path {
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing.x = 4.0;
-                                    let fname = attached.file_name().and_then(|n| n.to_str()).unwrap_or("fichier");
-                                    let ext = attached.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
-                                    let icon = match ext.as_str() {
-                                        "png" | "jpg" | "jpeg" | "webp" | "bmp" | "svg" => "🖼️",
-                                        "pdf" => "📕",
-                                        "rs" | "py" | "js" | "ts" | "c" | "cpp" | "json" | "toml" => "💻",
-                                        _ => "📄",
+                                    let fname = attached.file_name().and_then(|n| n.to_str()).unwrap_or_else(|| if attached.is_dir() { "dossier" } else { "fichier" });
+                                    let icon = if attached.is_dir() {
+                                        "📁"
+                                    } else {
+                                        let ext = attached.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+                                        match ext.as_str() {
+                                            "png" | "jpg" | "jpeg" | "webp" | "bmp" | "svg" => "🖼️",
+                                            "pdf" => "📕",
+                                            "rs" | "py" | "js" | "ts" | "c" | "cpp" | "json" | "toml" => "💻",
+                                            _ => "📄",
+                                        }
                                     };
                                     let chip_btn = egui::Button::new(
                                         egui::RichText::new(format!("{icon} {fname} ✕"))
@@ -2798,7 +2848,12 @@ impl OverlayApp {
                                     .corner_radius(egui::CornerRadius::same(6))
                                     .small();
 
-                                    if ui.add(chip_btn).on_hover_text("Fichier joint pour l'analyse multimodale. Cliquer pour détacher.").clicked() {
+                                    let tip = if attached.is_dir() {
+                                        "Dossier joint pour l'analyse (code / documents de recherche). Cliquer pour détacher."
+                                    } else {
+                                        "Fichier joint pour l'analyse multimodale. Cliquer pour détacher."
+                                    };
+                                    if ui.add(chip_btn).on_hover_text(tip).clicked() {
                                         detach_file = true;
                                     }
                                 });
@@ -2806,6 +2861,7 @@ impl OverlayApp {
                             }
                             if detach_file {
                                 self.attached_file_path = None;
+                                crate::overlay::set_ui_has_attached_file(false);
                                 play_earcon(Earcon::MicClose);
                             }
 
@@ -2911,6 +2967,56 @@ impl OverlayApp {
                                     false,
                                     theme,
                                 );
+
+                                // Point rouge / Avatar décoratif intégré dans le coin supérieur de la zone de saisie
+                                let avatar_pos = egui::pos2(response.rect.max.x - 14.0, response.rect.min.y + 14.0);
+                                self.draw_avatar(ui, avatar_pos, 8.0, time);
+
+                                // Spectre sonore (mini equalizer) placé juste en dessous du point rouge
+                                let eq_rect = egui::Rect::from_center_size(
+                                    egui::pos2(avatar_pos.x, avatar_pos.y + 22.0),
+                                    egui::vec2(22.0, 16.0),
+                                );
+                                let audio_level = get_tts_audio_level().max(get_mic_audio_level());
+                                draw_mini_equalizer_at(ui.painter(), eq_rect, time, self.status, audio_level, theme);
+
+                                let avatar_rect = egui::Rect::from_center_size(avatar_pos, egui::vec2(22.0, 22.0));
+                                let avatar_resp = ui.interact(avatar_rect, ui.scope_id().with("avatar_interact"), egui::Sense::click());
+                                let layer_id = ui.layer_id();
+                                let avatar_label = if self.status == AgentStatus::Speaking {
+                                    format!("{} [{}]", t!("ui.avatar_mute_tooltip"), stop_speech_key)
+                                } else {
+                                    format!("Avatar Libertide ({:?})", self.status)
+                                };
+                                avatar_resp.widget_info(|| {
+                                    egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), avatar_label.clone())
+                                });
+                                ui.memory_mut(|m| m.interested_in_focus(avatar_resp.id, layer_id));
+                                if avatar_resp.has_focus() {
+                                    self.narrate_focused_widget(avatar_resp.id, &avatar_label, Some(&t!("roles.button")));
+                                    ui.painter().rect_stroke(
+                                        avatar_rect.expand(2.0),
+                                        egui::CornerRadius::same(11),
+                                        egui::Stroke::new(1.8, theme.accent),
+                                        egui::StrokeKind::Outside,
+                                    );
+                                }
+                                let is_avatar_key_hit = avatar_resp.has_focus() && ui.input(|i| {
+                                    i.events.iter().any(|ev| match ev {
+                                        egui::Event::Key { key, pressed: true, repeat: false, .. } => *key == egui::Key::Space || *key == egui::Key::Enter,
+                                        egui::Event::Text(t) => t == " " || t == "\n" || t == "\r",
+                                        _ => false,
+                                    })
+                                });
+                                if self.status == AgentStatus::Speaking {
+                                    if avatar_resp.hovered() {
+                                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                    }
+                                    if avatar_resp.on_hover_text(format!("{} [{}]", t!("ui.avatar_mute_tooltip"), stop_speech_key)).clicked() || is_avatar_key_hit {
+                                        self.stop_speaking();
+                                    }
+                                }
+
                                 if response.has_focus() {
                                     self.narrate_focused_widget(input_id, &hint, Some(&t!("roles.input")));
                                 }
@@ -2960,9 +3066,18 @@ impl OverlayApp {
 
                             ui.add_space(3.0);
 
-                            // 2e rangée : Les 7 boutons d'action ergonomiques (WCAG 2.2 AAA)
+                            // 2e rangée : Boutons d'action avec scroll horizontal automatique si débordement
                             ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 4.0;
+                                ui.spacing_mut().item_spacing.x = 6.0;
+
+                                let avail_for_buttons = ui.available_width().max(40.0);
+                                egui::ScrollArea::horizontal()
+                                    .id_salt("bottom_action_buttons_scroll")
+                                    .max_width(avail_for_buttons)
+                                    .auto_shrink([true, true])
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 4.0;
 
                                 // 1. Analyser
                                 let analyze_id = ui.make_persistent_id("dwell_btn_analyze");
@@ -2980,6 +3095,7 @@ impl OverlayApp {
                                 );
                                 let (analyze_dwell, _) = self.dwell_state.update(analyze_id, analyze_resp.hovered());
                                 if analyze_resp.has_focus() {
+                                    analyze_resp.scroll_to_me(Some(egui::Align::Center));
                                     self.narrate_focused_widget(analyze_resp.id, &t!("ui.btn_analyze"), Some(&t!("roles.button")));
                                 }
                                 let is_analyze_key = analyze_resp.has_focus() && ui.input(|i| {
@@ -2995,7 +3111,11 @@ impl OverlayApp {
                                 if analyze_btn_hit || enter_with_text {
                                     let typed_raw = std::mem::take(&mut self.input_text).trim().to_string();
                                     let prompt_raw = if analyze_btn_hit && typed_raw.is_empty() {
-                                        t!("commands.analyze_screen_prompt").to_string()
+                                        if self.attached_file_path.is_some() {
+                                            String::new()
+                                        } else {
+                                            t!("commands.analyze_screen_prompt").to_string()
+                                        }
                                     } else {
                                         typed_raw
                                     };
@@ -3028,6 +3148,7 @@ impl OverlayApp {
                                 );
                                 let (mic_dwell, _) = self.dwell_state.update(mic_id, mic_resp.hovered());
                                 if mic_resp.has_focus() {
+                                    mic_resp.scroll_to_me(Some(egui::Align::Center));
                                     self.narrate_focused_widget(mic_resp.id, &mic_sub, Some(&t!("roles.button")));
                                 }
                                 let is_mic_key = mic_resp.has_focus() && ui.input(|i| {
@@ -3069,6 +3190,7 @@ impl OverlayApp {
                                     );
                                     let (sub_dwell, _) = self.dwell_state.update(sub_id, sub_resp.hovered());
                                     if sub_resp.has_focus() {
+                                        sub_resp.scroll_to_me(Some(egui::Align::Center));
                                         self.narrate_focused_widget(sub_resp.id, &sub_sub, Some(&t!("roles.button")));
                                     }
                                     let is_sub_key = sub_resp.has_focus() && ui.input(|i| {
@@ -3087,10 +3209,10 @@ impl OverlayApp {
                                     }
                                 }
 
-                                // 2c. Joindre un fichier / Image (Multimodalité VLM)
+                                // 2c. Joindre un fichier ou une Image (Multimodalité VLM)
                                 let file_btn_id = ui.make_persistent_id("dwell_btn_attach_file");
                                 let file_prog = self.dwell_state.get_progress(file_btn_id);
-                                let is_file_attached = self.attached_file_path.is_some();
+                                let is_file_attached = self.attached_file_path.as_ref().map_or(false, |p| p.is_file());
                                 let file_sub = if is_file_attached { t!("ui.btn_file_attached").to_string() } else { t!("ui.btn_file").to_string() };
                                 let file_tooltip = t!("ui.btn_file_tooltip").to_string();
                                 let file_resp = render_accessible_icon_button(
@@ -3105,6 +3227,7 @@ impl OverlayApp {
                                 );
                                 let (file_dwell, _) = self.dwell_state.update(file_btn_id, file_resp.hovered());
                                 if file_resp.has_focus() {
+                                    file_resp.scroll_to_me(Some(egui::Align::Center));
                                     self.narrate_focused_widget(file_resp.id, &file_sub, Some(&t!("roles.button")));
                                 }
                                 let is_file_key = file_resp.has_focus() && ui.input(|i| {
@@ -3120,6 +3243,72 @@ impl OverlayApp {
                                         self.file_picker_rx = Some(rx);
                                         std::thread::spawn(move || {
                                             let res = crate::fs_util::pick_file_dialog();
+                                            let _ = tx.send(res);
+                                        });
+                                        play_earcon(Earcon::Navigation);
+                                    }
+                                }
+                                file_resp.context_menu(|ui| {
+                                    if ui.button("📄 Choisir un fichier ou une image...").clicked() {
+                                        if self.file_picker_rx.is_none() {
+                                            let (tx, rx) = std::sync::mpsc::channel();
+                                            self.file_picker_rx = Some(rx);
+                                            std::thread::spawn(move || {
+                                                let res = crate::fs_util::pick_file_dialog();
+                                                let _ = tx.send(res);
+                                            });
+                                            play_earcon(Earcon::Navigation);
+                                        }
+                                        ui.close();
+                                    }
+                                    if ui.button("📁 Choisir un dossier (code, docs de recherche)...").clicked() {
+                                        if self.file_picker_rx.is_none() {
+                                            let (tx, rx) = std::sync::mpsc::channel();
+                                            self.file_picker_rx = Some(rx);
+                                            std::thread::spawn(move || {
+                                                let res = crate::fs_util::pick_folder_dialog();
+                                                let _ = tx.send(res);
+                                            });
+                                            play_earcon(Earcon::Navigation);
+                                        }
+                                        ui.close();
+                                    }
+                                });
+
+                                // 2d. Joindre un dossier (Code source / Documents de recherche)
+                                let folder_btn_id = ui.make_persistent_id("dwell_btn_attach_folder");
+                                let folder_prog = self.dwell_state.get_progress(folder_btn_id);
+                                let is_folder_attached = self.attached_file_path.as_ref().map_or(false, |p| p.is_dir());
+                                let folder_sub = if is_folder_attached { "Dossier joint".to_string() } else { "Dossier".to_string() };
+                                let folder_tooltip = "Sélectionner un dossier complet (code source, documents de recherche, projets)...".to_string();
+                                let folder_resp = render_accessible_icon_button(
+                                    ui,
+                                    "📁",
+                                    &folder_sub,
+                                    &folder_tooltip,
+                                    is_folder_attached,
+                                    folder_prog,
+                                    Some(egui::Color32::from_rgb(255, 170, 0)),
+                                    Some(egui::Color32::from_rgb(255, 195, 40)),
+                                );
+                                let (folder_dwell, _) = self.dwell_state.update(folder_btn_id, folder_resp.hovered());
+                                if folder_resp.has_focus() {
+                                    folder_resp.scroll_to_me(Some(egui::Align::Center));
+                                    self.narrate_focused_widget(folder_resp.id, &folder_sub, Some(&t!("roles.button")));
+                                }
+                                let is_folder_key = folder_resp.has_focus() && ui.input(|i| {
+                                    i.events.iter().any(|ev| match ev {
+                                        egui::Event::Key { key, pressed: true, repeat: false, .. } => *key == egui::Key::Space || *key == egui::Key::Enter,
+                                        egui::Event::Text(t) => t == " " || t == "\n" || t == "\r",
+                                        _ => false,
+                                    })
+                                });
+                                if folder_resp.clicked() || folder_dwell || is_folder_key {
+                                    if self.file_picker_rx.is_none() {
+                                        let (tx, rx) = std::sync::mpsc::channel();
+                                        self.file_picker_rx = Some(rx);
+                                        std::thread::spawn(move || {
+                                            let res = crate::fs_util::pick_folder_dialog();
                                             let _ = tx.send(res);
                                         });
                                         play_earcon(Earcon::Navigation);
@@ -3146,6 +3335,7 @@ impl OverlayApp {
                                     );
                                     let (eye_dwell, _) = self.dwell_state.update(eye_id, eye_resp.hovered());
                                     if eye_resp.has_focus() {
+                                        eye_resp.scroll_to_me(Some(egui::Align::Center));
                                         self.narrate_focused_widget(eye_resp.id, &eye_sub, Some(&t!("roles.button")));
                                     }
                                     let is_eye_key = eye_resp.has_focus() && ui.input(|i| {
@@ -3188,6 +3378,7 @@ impl OverlayApp {
                                     );
                                     let (kbd_dwell, _) = self.dwell_state.update(kbd_id, kbd_resp.hovered());
                                     if kbd_resp.has_focus() {
+                                        kbd_resp.scroll_to_me(Some(egui::Align::Center));
                                         self.narrate_focused_widget(kbd_resp.id, &kbd_sub, Some(&t!("roles.button")));
                                     }
                                     let is_kbd_key = kbd_resp.has_focus() && ui.input(|i| {
@@ -3245,6 +3436,7 @@ impl OverlayApp {
                                     );
                                     let (aac_dwell, _) = self.dwell_state.update(aac_id, aac_resp.hovered());
                                     if aac_resp.has_focus() {
+                                        aac_resp.scroll_to_me(Some(egui::Align::Center));
                                         self.narrate_focused_widget(aac_resp.id, &aac_sub, Some(&t!("roles.button")));
                                     }
                                     let is_aac_key = aac_resp.has_focus() && ui.input(|i| {
@@ -3292,6 +3484,7 @@ impl OverlayApp {
                                     );
                                     let (rhythm_dwell, _) = self.dwell_state.update(rhythm_id, rhythm_resp.hovered());
                                     if rhythm_resp.has_focus() {
+                                        rhythm_resp.scroll_to_me(Some(egui::Align::Center));
                                         self.narrate_focused_widget(rhythm_resp.id, &t!("instrument.btn_rhythm"), Some(&t!("roles.button")));
                                     }
                                     let is_rhythm_key = rhythm_resp.has_focus() && ui.input(|i| {
@@ -3336,6 +3529,7 @@ impl OverlayApp {
                                     );
                                     let (switch_dwell, _) = self.dwell_state.update(switch_id, switch_resp.hovered());
                                     if switch_resp.has_focus() {
+                                        switch_resp.scroll_to_me(Some(egui::Align::Center));
                                         self.narrate_focused_widget(switch_resp.id, &switch_sub, Some(&t!("roles.button")));
                                     }
                                     let is_switch_key = switch_resp.has_focus() && ui.input(|i| {
@@ -3370,6 +3564,7 @@ impl OverlayApp {
                                 );
                                 let (settings_dwell, _) = self.dwell_state.update(settings_id, settings_resp.hovered());
                                 if settings_resp.has_focus() {
+                                    settings_resp.scroll_to_me(Some(egui::Align::Center));
                                     self.narrate_focused_widget(settings_resp.id, &t!("ui.btn_settings"), Some(&t!("roles.button")));
                                 }
                                 let is_settings_key = settings_resp.has_focus() && ui.input(|i| {
@@ -3407,6 +3602,7 @@ impl OverlayApp {
                                 );
                                 let (clear_dwell, _) = self.dwell_state.update(clear_id, clear_resp.hovered());
                                 if clear_resp.has_focus() {
+                                    clear_resp.scroll_to_me(Some(egui::Align::Center));
                                     self.narrate_focused_widget(clear_resp.id, &t!("ui.btn_clear"), Some(&t!("roles.button")));
                                 }
                                 let is_clear_key = clear_resp.has_focus() && ui.input(|i| {
@@ -3418,6 +3614,8 @@ impl OverlayApp {
                                 });
                                 if clear_resp.clicked() || clear_dwell || is_clear_key {
                                     let _ = self.command_sender.send(AgentCommand::ClearHistory);
+                                    self.attached_file_path = None;
+                                    crate::overlay::set_ui_has_attached_file(false);
                                     self.chat_history.clear();
                                     self.window_analysis_cache.clear();
                                     self.chat_history.push(ChatEntry {
@@ -3431,10 +3629,9 @@ impl OverlayApp {
                                     self.live_transcript.clear();
                                     self.stop_speaking();
                                 }
+                                        });
+                                    });
 
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    self.draw_mini_equalizer(ui, time);
-                                });
                             });
                         });
                     });
@@ -3450,21 +3647,33 @@ impl OverlayApp {
         self.continuous_mode = !self.mic_manually_disabled;
         self.input_suggestions.clear();
         self.last_suggestion_query.clear();
+        self.user_scrolled_up = false;
         self.auto_scroll_to_bottom = true;
 
         let attached_opt = self.attached_file_path.take();
+        crate::overlay::set_ui_has_attached_file(attached_opt.is_some());
         let mut display_text = prompt_raw.trim().to_string();
         let mut prompt_raw = prompt_raw;
 
         if let Some(ref attached) = attached_opt {
             let path_str = attached.to_string_lossy();
-            if display_text.is_empty() {
-                display_text = if is_image_path(attached) {
+            let is_default_screen = display_text == t!("commands.analyze_screen_prompt").to_string()
+                || display_text.eq_ignore_ascii_case("analyse l'écran")
+                || display_text.eq_ignore_ascii_case("analyze the screen");
+            if display_text.is_empty() || is_default_screen {
+                display_text = if attached.is_dir() {
+                    let dname = attached.file_name().and_then(|n| n.to_str()).unwrap_or("dossier");
+                    format!("Analyse et explore le dossier de code/recherche « {dname} »")
+                } else if is_image_path(attached) {
                     "Analyse et décris cette image".to_string()
                 } else {
                     format!("Analyse et décris ce fichier joint ({})", attached.file_name().and_then(|n| n.to_str()).unwrap_or("document"))
                 };
-                prompt_raw = format!("Analyse et décris ce fichier joint : \"{path_str}\"");
+                prompt_raw = if attached.is_dir() {
+                    format!("Analyse et explore le contenu de ce dossier : \"{path_str}\"")
+                } else {
+                    format!("Analyse et décris ce fichier joint : \"{path_str}\"")
+                };
             } else if !prompt_raw.contains(&*path_str) {
                 prompt_raw = format!("{} \"{}\"", prompt_raw.trim(), path_str);
             }
@@ -3728,10 +3937,25 @@ impl OverlayApp {
                     }
                     ui.add_space(2.0);
 
+                    // Détection du scroll manuel de l'utilisateur vers le haut
+                    let is_mouse_over_chat = ui.rect_contains_pointer(messages_rect);
+                    if is_mouse_over_chat {
+                        let scrolled_up = ui.input(|i| {
+                           i.smooth_scroll_delta.y > 0.0 || i.events.iter().any(|e| match e {
+                                egui::Event::MouseWheel { delta, .. } => delta.y > 0.0,
+                                _ => false,
+                            })
+                        });
+                        if scrolled_up {
+                            self.user_scrolled_up = true;
+                            self.auto_scroll_to_bottom = false;
+                        }
+                    }
+
                     let max_scroll_h = (messages_rect.height()).max(30.0);
                     let scroll_out = egui::ScrollArea::vertical()
                         .id_salt("assistance_chat_scroll")
-                        .stick_to_bottom(true)
+                        .stick_to_bottom(!self.user_scrolled_up)
                         .max_height(max_scroll_h)
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
@@ -3977,10 +4201,36 @@ impl OverlayApp {
                                 self.stop_speaking();
                             }
 
-                            if self.auto_scroll_to_bottom || self.is_streaming_narration || is_speaking {
+                            if self.auto_scroll_to_bottom && !self.user_scrolled_up {
                                 ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
                             }
                         });
+
+                    // Détection du retour en bas pour réactiver le suivi automatique
+                    let max_offset = (scroll_out.content_size.y - scroll_out.inner_rect.height()).max(0.0);
+                    if scroll_out.state.offset().y >= (max_offset - 15.0) {
+                        self.user_scrolled_up = false;
+                    }
+
+                    // Bouton discret pour redescendre rapidement d'un clic
+                    if self.user_scrolled_up {
+                        let btn_rect = egui::Rect::from_min_size(
+                            egui::pos2(messages_rect.max.x - 30.0, messages_rect.max.y - 26.0),
+                            egui::vec2(22.0, 20.0),
+                        );
+                        let down_btn = ui.put(
+                            btn_rect,
+                            egui::Button::new(egui::RichText::new("↓").size(11.0).color(theme.accent).strong())
+                                .fill(theme.control_bg)
+                                .stroke(egui::Stroke::new(1.0, theme.border))
+                                .corner_radius(egui::CornerRadius::same(5)),
+                        ).on_hover_text("Revenir en bas");
+                        if down_btn.clicked() {
+                            self.user_scrolled_up = false;
+                            self.auto_scroll_to_bottom = true;
+                        }
+                    }
+
                     if self.auto_scroll_to_bottom {
                         self.auto_scroll_to_bottom = false;
                     }

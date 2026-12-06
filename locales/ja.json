@@ -1,4 +1,17 @@
 {
+  "reminders": {
+    "active_title": "⏰ 有効なリマインダー＆タイマー",
+    "cancel_all": "すべてキャンセル",
+    "cancel_all_tooltip": "すべてのリマインダーとタイマーをキャンセル",
+    "activate_all": "すべて有効化",
+    "activate_all_tooltip": "すべてのリマインダーとタイマーを有効化",
+    "cancel_task_tooltip": "このリマインダーをキャンセル",
+    "task_cancelled": "リマインダー「%{name}」をキャンセルしました。",
+    "all_cancelled": "%{count} 件のリマインダーをキャンセルしました。",
+    "reminder_label": "リマインダー",
+    "thanks": "ありがとうございます！",
+    "remind_5m": "5分後に再通知"
+  },
   "a11y": {
     "preset_visual": "👁️ 視覚障がい / ロービジョン",
     "preset_motor_switch": "🎯 運動機能障がい / ワンボタンスイッチ",
