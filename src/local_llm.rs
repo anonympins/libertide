@@ -1832,6 +1832,29 @@ pub fn fast_classify_intent(query: &str, screen_hint: Option<&str>) -> Vec<Comma
         return vec![CommandTag::CrisisSupportAndSafety];
     }
 
+    // Détection immédiate d'URL explicite ou d'ordre de navigation web direct
+    let has_explicit_url = lower.contains("http://")
+        || lower.contains("https://")
+        || lower.contains("www.")
+        || lower.split_whitespace().any(|w| {
+            (w.ends_with(".com") || w.ends_with(".fr") || w.ends_with(".org") || w.ends_with(".net") || w.ends_with(".io") || w.ends_with(".html"))
+                && (w.contains('/') || w.contains('.'))
+        });
+
+    let is_web_nav_command = lower.starts_with("navigue")
+        || lower.starts_with("naviguer")
+        || lower.starts_with("va sur")
+        || lower.starts_with("aller sur")
+        || lower.starts_with("ouvre le site")
+        || lower.starts_with("ouvre l'url")
+        || lower.starts_with("ouvre l url")
+        || lower.contains("recherche google")
+        || lower.contains("cherche sur google");
+
+    if has_explicit_url || is_web_nav_command {
+        return vec![CommandTag::WebNavigateOrSearch];
+    }
+
     // Bruit de micro et onomatopées isolées
     let trimmed_words: Vec<&str> = lower.split_whitespace().collect();
     if trimmed_words.is_empty()
@@ -2154,6 +2177,7 @@ RÈGLES D'ACTION ET DE CIBLAGE :
                 prompt.push_str(r#"
 Règles NAVIGATION WEB & RECHERCHE (TAG WEB_NAVIGATE_OR_SEARCH) :
 - RÈGLE D'INITIATIVE : Ne lance "navigate_to_url" QUE si l'utilisateur demande explicitement une recherche web, un site internet, la météo ou une navigation en ligne.
+- NAVIGATION VERS UNE URL EXPLICITE : Si la consigne contient une URL ou un nom de domaine (ex: 'https://...', 'http://...', 'domaine.com'), émets IMMÉDIATEMENT {"action": "navigate_to_url", "url": "URL_EXACTE", "target": "new_tab"} avec "next_passes": 3. INTERDICTION FORMELLE de commenter l'écran ou de chercher sur Google quand une URL est fournie !
 - RECHERCHE INITIALE UNIQUEMENT (Passe 1) : Si aucun onglet de recherche n'est encore ouvert, émets {"action": "navigate_to_url", "url": "https://www.google.com/search?q=...", "target": "new_tab"} avec "next_passes": 5.
 - INTERDICTION ABSOLUE DE RÉÉMETTRE "navigate_to_url" DÈS QUE LA RECHERCHE EST OUVERTE OU AFFICHÉE :
   Dès la passe 2 ou dès que l'écran affiche une page de recherche (Google, etc.) ou une liste de résultats :
@@ -3623,7 +3647,7 @@ fn prune_window_tree_prioritizing_active(content: &str, is_small: bool, max_byte
     if let Some(idx) = primary_idx {
         let win = &windows[idx];
         let title = clean_window_title(&win.title_line);
-        result.push(format!("🎯 [FENÊTRE ACTIVE CIBLE PRINCIPALE (À ANALYSER EN PRIORITÉ) : {}]", title));
+        result.push(format!("🎯 [FENÊTRE ACTIVE CIBLE PRINCIPALE : {}]", title));
 
         let mut interactive_count = 0;
         for line in &win.lines {
@@ -5409,7 +5433,9 @@ pub fn run_local_llama_completion(
     };
 
     let is_document_analysis = tags.contains(&CommandTag::DocumentAndFileAnalysis);
-    let needs_screen = tags_require_screen(&tags) && !is_document_analysis;
+    let has_explicit_url = clean_goal.contains("http://") || clean_goal.contains("https://");
+    let is_pure_url_nav = has_explicit_url && tags.contains(&CommandTag::WebNavigateOrSearch) && !tags.contains(&CommandTag::ClickElementOrButton);
+    let needs_screen = tags_require_screen(&tags) && !is_document_analysis && !is_pure_url_nav;
     let mut augmented_query = String::new();
     let clean_query = if is_document_analysis {
         augmented_query = filter_document_analysis_query(last_user_msg, clean_goal);
