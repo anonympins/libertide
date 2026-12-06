@@ -362,6 +362,7 @@ impl OverlayApp {
                 }
                 AgentEvent::NarrationStart => {
                     self.is_streaming_narration = true;
+                    crate::ui::request_audio_duck();
                     if !self.user_scrolled_up {
                         self.auto_scroll_to_bottom = true;
                     }
@@ -827,11 +828,15 @@ impl OverlayApp {
         self.stop_speaking();
 
         let attached_opt = self.attached_file_path.take();
+        crate::overlay::set_ui_has_attached_file(attached_opt.is_some());
         let mut display_prompt = prompt.trim().to_string();
         let mut prompt = prompt;
         if let Some(ref attached) = attached_opt {
             let path_str = attached.to_string_lossy();
-            if display_prompt.is_empty() {
+            let is_default_screen = display_prompt == t!("commands.analyze_screen_prompt").to_string()
+                || display_prompt.eq_ignore_ascii_case("analyse l'écran")
+                || display_prompt.eq_ignore_ascii_case("analyze the screen");
+            if display_prompt.is_empty() || is_default_screen {
                 display_prompt = if attached.is_dir() {
                     let dname = attached.file_name().and_then(|n| n.to_str()).unwrap_or("dossier");
                     format!("Analyse et explore le dossier « {dname} »")
@@ -1583,6 +1588,8 @@ impl OverlayApp {
         if (egui_f4 || hook_events.contains(&SwitchKeyEvent::Clear))
             && self.last_switch_input.elapsed() >= Duration::from_millis(200)
         {
+            self.attached_file_path = None;
+            crate::overlay::set_ui_has_attached_file(false);
             self.last_switch_input = Instant::now();
             self.last_trackball_input = Instant::now();
             let _ = self.command_sender.send(AgentCommand::ClearHistory);
@@ -2685,6 +2692,7 @@ impl OverlayApp {
                 Ok(res) => {
                     if let Some(path) = res {
                         self.attached_file_path = Some(path);
+                        crate::overlay::set_ui_has_attached_file(true);
                         play_earcon(Earcon::Success);
                     }
                     self.file_picker_rx = None;
@@ -2853,6 +2861,7 @@ impl OverlayApp {
                             }
                             if detach_file {
                                 self.attached_file_path = None;
+                                crate::overlay::set_ui_has_attached_file(false);
                                 play_earcon(Earcon::MicClose);
                             }
 
@@ -3102,7 +3111,11 @@ impl OverlayApp {
                                 if analyze_btn_hit || enter_with_text {
                                     let typed_raw = std::mem::take(&mut self.input_text).trim().to_string();
                                     let prompt_raw = if analyze_btn_hit && typed_raw.is_empty() {
-                                        t!("commands.analyze_screen_prompt").to_string()
+                                        if self.attached_file_path.is_some() {
+                                            String::new()
+                                        } else {
+                                            t!("commands.analyze_screen_prompt").to_string()
+                                        }
                                     } else {
                                         typed_raw
                                     };
@@ -3601,6 +3614,8 @@ impl OverlayApp {
                                 });
                                 if clear_resp.clicked() || clear_dwell || is_clear_key {
                                     let _ = self.command_sender.send(AgentCommand::ClearHistory);
+                                    self.attached_file_path = None;
+                                    crate::overlay::set_ui_has_attached_file(false);
                                     self.chat_history.clear();
                                     self.window_analysis_cache.clear();
                                     self.chat_history.push(ChatEntry {
@@ -3636,12 +3651,16 @@ impl OverlayApp {
         self.auto_scroll_to_bottom = true;
 
         let attached_opt = self.attached_file_path.take();
+        crate::overlay::set_ui_has_attached_file(attached_opt.is_some());
         let mut display_text = prompt_raw.trim().to_string();
         let mut prompt_raw = prompt_raw;
 
         if let Some(ref attached) = attached_opt {
             let path_str = attached.to_string_lossy();
-            if display_text.is_empty() {
+            let is_default_screen = display_text == t!("commands.analyze_screen_prompt").to_string()
+                || display_text.eq_ignore_ascii_case("analyse l'écran")
+                || display_text.eq_ignore_ascii_case("analyze the screen");
+            if display_text.is_empty() || is_default_screen {
                 display_text = if attached.is_dir() {
                     let dname = attached.file_name().and_then(|n| n.to_str()).unwrap_or("dossier");
                     format!("Analyse et explore le dossier de code/recherche « {dname} »")

@@ -1292,6 +1292,12 @@ impl eframe::App for OverlayApp {
         IS_CHAT_TAB_ACTIVE.store(self.active_tab == ActiveTab::Chat, Ordering::Relaxed);
         update_last_external_focus();
 
+        let last_user_has_attached = self.chat_history.iter().rev()
+            .find(|e| e.role == ChatRole::User)
+            .map_or(false, |e| e.attached_file.is_some());
+        let has_attached_ui = self.attached_file_path.is_some() || last_user_has_attached;
+        crate::overlay::set_ui_has_attached_file(has_attached_ui);
+
         #[cfg(windows)]
         let is_libertide_fg = {
             use windows::core::w;

@@ -19,6 +19,7 @@ enum NarrationParseState {
     LookingForColon,
     LookingForQuote,
     InsideValue { escape: bool },
+    RawText,
     Finished,
 }
 
@@ -60,6 +61,21 @@ impl StreamingJsonNarration {
                         self.buffer.drain(..pos + key_len);
                         self.state = NarrationParseState::LookingForColon;
                     } else {
+                        let trimmed = self.buffer.trim_start();
+                        if trimmed.is_empty() {
+                            break;
+                        }
+                        let looks_like_json = trimmed.starts_with('{')
+                            || trimmed.starts_with("```")
+                            || trimmed.starts_with("\"narration\"")
+                            || trimmed.starts_with("narration")
+                            || (trimmed.starts_with('"') && "narration".starts_with(trimmed.trim_start_matches('"')));
+
+                        if !looks_like_json {
+                            self.state = NarrationParseState::RawText;
+                            continue;
+                        }
+
                         if self.buffer.len() > 14 {
                             let mut keep_from = self.buffer.len() - 14;
                             while keep_from > 0 && !self.buffer.is_char_boundary(keep_from) {
@@ -243,6 +259,77 @@ impl StreamingJsonNarration {
                         break;
                     }
                 }
+                NarrationParseState::RawText => {
+                    let mut chars = self.buffer.char_indices();
+                    let mut consumed = 0;
+
+                    while let Some((idx, c)) = chars.next() {
+                        let next_consumed = idx + c.len_utf8();
+
+                        if c == '\n' || c == '\r' || c == '{' {
+                            let rem = if c == '{' { &self.buffer[idx..] } else { &self.buffer[next_consumed..] };
+                            let rem_trimmed = rem.trim_start();
+                            let is_json_switch = rem_trimmed.starts_with("{\"actions\"")
+                                || rem_trimmed.starts_with("{\"action\"")
+                                || rem_trimmed.starts_with("\"actions\"")
+                                || rem_trimmed.starts_with("actions")
+                                || rem_trimmed.starts_with("\"nextPass\"")
+                                || rem_trimmed.starts_with("\"next_pass\"");
+
+                            if is_json_switch {
+                                consumed = idx;
+                                self.state = NarrationParseState::Finished;
+                                let remaining = self.sentence_buffer.trim().to_string();
+                                self.sentence_buffer.clear();
+                                if !remaining.is_empty() {
+                                    out.sentences.push(remaining);
+                                }
+                                break;
+                            }
+                        }
+
+                        self.sentence_buffer.push(c);
+                        out.text_chunk.push(c);
+                        consumed = next_consumed;
+
+                        let is_cjk = c == '。' || c == '！' || c == '？';
+                        let is_strong_punc = c == '.' || c == '!' || c == '?' || is_cjk;
+
+                        if is_strong_punc {
+                            let sb_bytes = self.sentence_buffer.as_bytes();
+                            let sb_len = sb_bytes.len();
+                            let is_decimal = c == '.' && sb_len >= 2 && sb_bytes[sb_len - 2].is_ascii_digit();
+
+                            if !is_decimal {
+                                let trimmed = self.sentence_buffer.trim().to_string();
+                                if trimmed.len() >= 3 {
+                                    out.sentences.push(trimmed);
+                                    self.sentence_buffer.clear();
+                                }
+                            }
+                        } else if c == '\n' {
+                            let trimmed = self.sentence_buffer.trim().to_string();
+                            if trimmed.len() >= 8 {
+                                out.sentences.push(trimmed);
+                                self.sentence_buffer.clear();
+                            }
+                        } else if (c == ',' || c == ';' || c == ':' || c == '—') && self.sentence_buffer.len() >= 45 {
+                            let trimmed = self.sentence_buffer.trim().to_string();
+                            if trimmed.split_whitespace().count() >= 6 {
+                                out.sentences.push(trimmed);
+                                self.sentence_buffer.clear();
+                            }
+                        } else if c == ' ' && self.sentence_buffer.len() >= 120 {
+                            let trimmed = self.sentence_buffer.trim().to_string();
+                            if trimmed.split_whitespace().count() >= 12 {
+                                out.sentences.push(trimmed);
+                                self.sentence_buffer.clear();
+                            }
+                        }
+                    }
+
+                    self.buffer.drain(..consumed);
+                }
                 NarrationParseState::Finished => break,
             }
         }
@@ -384,6 +471,9 @@ pub fn get_active_preset() -> &'static ModelPreset {
 }
 
 pub fn tags_require_screen(tags: &[CommandTag]) -> bool {
+    if tags.contains(&CommandTag::DocumentAndFileAnalysis) {
+        return false;
+    }
     tags.iter().any(|t| {
         matches!(
             t,
@@ -567,6 +657,7 @@ pub async fn ensure_embedded_vlm_server_running(port: u16) -> Result<String, Str
 }
 
 /// Coupe le sous-processus llama-server lors de la fermeture
+#[allow(dead_code)]
 pub fn stop_embedded_vlm_server() {
     if let Ok(mut lock) = VLM_SERVER_PROCESS.lock() {
         if let Some(mut child) = lock.take() {
@@ -731,6 +822,7 @@ pub fn query_vlm_grounding_local(prompt: &str) -> Option<String> {
 }
 
 /// Exécute directement une requête visuelle VQA sur Qwen-VL et renvoie une réponse JSON d'agent
+#[allow(dead_code)]
 pub fn execute_vlm_vqa_direct(prompt: &str) -> Result<String, String> {
     if !is_vlm_ready() {
         ensure_vlm_loaded_sync(None)?;
@@ -1105,6 +1197,7 @@ fn enrich_prompt_with_local_visual_ocr(prompt: &str, image_data_uris: &[String])
     enriched
 }
 
+#[allow(dead_code)]
 fn to_base64_bitmap(bytes: &[u8]) -> String {
     const CHARSET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity((bytes.len() + 2) / 3 * 4);
@@ -1360,12 +1453,14 @@ async fn send_vlm_request(
     Ok(cleaned)
 }
 
+#[allow(dead_code)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ModelTier {
     Local,  // Modèle local unifié (GGUF / Vulkan & CPU)
     Remote, // Cloud : DeepSeek, OpenAI, Anthropic, Mistral, Groq, GLM
 }
 
+#[allow(dead_code)]
 impl ModelTier {
     pub fn name(&self) -> &'static str {
         match self {
@@ -1386,12 +1481,14 @@ impl ModelTier {
     }
 }
 
+#[allow(dead_code)]
 impl ModelPreset {
     pub fn tier(&self) -> ModelTier {
         ModelTier::Local
     }
 }
 
+#[allow(dead_code)]
 pub fn resolve_model_tier(provider: crate::types::LlmProvider, _preset: Option<&ModelPreset>) -> ModelTier {
     if provider != crate::types::LlmProvider::Local {
         ModelTier::Remote
@@ -1430,6 +1527,7 @@ pub fn get_local_llm_options() -> LocalLlmOptions {
     }
 }
 
+#[allow(dead_code)]
 pub fn set_local_llm_options(_opts: LocalLlmOptions) {}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -1442,6 +1540,7 @@ pub enum CommandTag {
     ClickElementOrButton,
     TextInputOrDictation,
     AppManagement,
+    DocumentAndFileAnalysis,
     FocusWindow,
     WindowManagementOrImmersion,
     ScreenReadingOrSummary,
@@ -1494,6 +1593,7 @@ impl CommandTag {
         Self::ClickElementOrButton,
         Self::TextInputOrDictation,
         Self::AppManagement,
+        Self::DocumentAndFileAnalysis,
         Self::FocusWindow,
         Self::WindowManagementOrImmersion,
         Self::ScreenReadingOrSummary,
@@ -1546,6 +1646,7 @@ impl CommandTag {
             Self::ClickElementOrButton => "CLICK_ELEMENT_OR_BUTTON",
             Self::TextInputOrDictation => "TEXT_INPUT_OR_DICTATION",
             Self::AppManagement => "APP_MANAGEMENT",
+            Self::DocumentAndFileAnalysis => "DOCUMENT_AND_FILE_ANALYSIS",
             Self::FocusWindow => "FOCUS_WINDOW",
             Self::WindowManagementOrImmersion => "WINDOW_MANAGEMENT_OR_IMMERSION",
             Self::ScreenReadingOrSummary => "SCREEN_READING_OR_SUMMARY",
@@ -1599,6 +1700,7 @@ impl CommandTag {
             Self::ClickElementOrButton => "Interactivité graphique directe : clics sur boutons, liens, menus, cases à cocher, onglets ou badges numérotés #N à l'écran. Actions : click_element, click_button, click_numbered_target, focus_element, scroll.",
             Self::TextInputOrDictation => "Saisie de texte au clavier, remplissage de formulaires, barres de recherche, remplacement ou effacement de champ. Actions : write_text, replace_field_text, clear_text, focus_element.",
             Self::AppManagement => "Démarrage ou fermeture d'applications locales (ex: 'ouvre le bloc-notes', 'ferme Chrome', 'lance la calculatrice'). Actions : open_app, close_app, open_search.",
+            Self::DocumentAndFileAnalysis => "Analyse approfondie de documents, dossiers de code ou projets joints (PDF, code source, fichiers texte, architecture de projet) : À SÉLECTIONNER DÈS QU'UN DOSSIER, PROJET, DOCUMENT OU FICHIER JOINT EST MENTIONNÉ. Fournit une analyse précise, technique ou synthétique directement dans la narration sans digression ni anecdote.",
             Self::FocusWindow => "Changer de fenêtre active, basculer ou donner le focus à une fenêtre de son choix avant d'éventuelles commandes (ex: 'mets Chrome en premier plan', 'focus sur Bloc-notes et écris bonjour', 'va sur la fenêtre Discord', 'focus VS Code'). Action : focus_window.",
             Self::WindowManagementOrImmersion => "Organisation de l'espace de travail, redimensionnement, déplacement, disposition en mosaïque ou mode immersion fenêtrée. Actions : arrange_window, tile_windows, activate_immersion, focus_window.",
             Self::ScreenReadingOrSummary => "Lecture et résumé du contenu textuel de l'écran ou d'un fichier ouvert dans un éditeur (ex: 'de quoi parle la page ?', 'résume le document'). Actions : read_editor_content, show_floating_card, scroll.",
@@ -1652,6 +1754,19 @@ pub fn all_command_tags_prompt_list() -> String {
         .join("\n")
 }
 
+/// Détecte si des fichiers, documents ou dossiers ont été joints via l'interface utilisateur
+pub fn detect_ui_attached_content(text: &str) -> bool {
+    if crate::overlay::ui_has_attached_file() {
+        return true;
+    }
+    let lower = text.to_lowercase();
+    lower.contains("[contenu extrait")
+        || lower.contains("[fichier joint")
+        || lower.contains("[dossier joint")
+        || lower.contains("[projet joint")
+        || lower.contains("[document joint")
+}
+
 /// Filtrage rapide des cas évidents (bruit pur, signal de micro, impulsions système)
 pub fn fast_classify_intent(query: &str, screen_hint: Option<&str>) -> Vec<CommandTag> {
     let lower = query.to_lowercase();
@@ -1693,34 +1808,8 @@ pub fn fast_classify_intent(query: &str, screen_hint: Option<&str>) -> Vec<Comma
             false
         });
 
-    let has_doc_ext = lower.contains(".pdf")
-        || lower.contains(".txt")
-        || lower.contains(".md")
-        || lower.contains(".csv")
-        || lower.contains(".doc")
-        || lower.contains(".docx")
-        || lower.contains(".rs")
-        || lower.contains(".py")
-        || lower.contains(".js")
-        || lower.contains(".ts")
-        || lower.contains(".json")
-        || lower.contains(".toml");
-
-    let has_project_or_dir = lower.contains("dossier joint")
-        || lower.contains("dossier de code")
-        || lower.contains("ce dossier")
-        || lower.contains("ce projet")
-        || lower.contains("le projet")
-        || (lower.contains("projet") && (lower.contains("pense") || lower.contains("analyse") || lower.contains("code")));
-
-    if (has_doc_ext || lower.contains("document joint") || has_project_or_dir || lower.contains("attestation"))
-        && !has_image_ext && !has_local_image_file
-    {
-        return vec![CommandTag::ScreenReadingOrSummary, CommandTag::CodeAndDevelopment];
-    }
-
     if has_image_ext || hint_has_image || has_local_image_file || lower.contains("image jointe") || screen_hint.map_or(false, |h| {
-        let hl = h.to_lowercase(); hl.contains("fichier joint") || hl.contains("image jointe")
+        let hl = h.to_lowercase(); hl.contains("image jointe")
     }) {
         return vec![CommandTag::VisualQuestionAnswering, CommandTag::ScreenReadingOrSummary];
     }
@@ -1840,6 +1929,7 @@ pub fn build_routed_system_prompt(tags: &[CommandTag], lang_name: &str) -> Strin
                 | CommandTag::ScreenReadingOrSummary
                 | CommandTag::VisualQuestionAnswering
                 | CommandTag::CrisisSupportAndSafety
+                | CommandTag::DocumentAndFileAnalysis
         )
     });
 
@@ -1951,7 +2041,7 @@ pub fn build_routed_system_prompt(tags: &[CommandTag], lang_name: &str) -> Strin
             effective_tags.push(CommandTag::FloatingCardOrForm);
         }
     }
-    if effective_tags.contains(&CommandTag::CodeAndDevelopment) {
+    if effective_tags.contains(&CommandTag::CodeAndDevelopment) && !effective_tags.contains(&CommandTag::DocumentAndFileAnalysis) {
         if !effective_tags.contains(&CommandTag::ScreenReadingOrSummary) {
             effective_tags.push(CommandTag::ScreenReadingOrSummary);
         }
@@ -2025,14 +2115,12 @@ RÈGLES DE NARRATION & COMPORTEMENT :
 - NON-RÉCITATION DE L'INTERFACE : Ne décris JAMAIS la structure de l'écran ni les contrôles (boutons, badges #N, menus) dans "narration".
 - FOND VS FORME : Intéresse-toi au sens/fond du contenu affiché, sans commenter les changements superficiels (onglets, focus) ni donner de conseils triviaux ("Pensez à sauvegarder").
 - BANNIS LES CLICHÉS : Proscris les formules de veille passive ("Je vois que tu travailles sur...", "L'horloge vient de..."). Sois naturel, vivant et concis.
-- RENOUVELLEMENT DES ANECDOTES : Si l'utilisateur demande une anecdote ou un fait curieux, INTERDICTION FORMELLE de recycler les clichés vus et revus (pieuvres aux trois cœurs, sang bleu des poulpes, miel impérissable, bananes). Choisis chaque fois un domaine différent et inattendu (histoire des sciences, astronomie, paléontologie, linguistique, inventions insolites, neurosciences).
 - ANALYSE D'ÉCRAN : Si l'utilisateur demande d'analyser, lire ou résumer l'écran/la fenêtre en cours, tu DOIS OBLIGATOIREMENT fournir la synthèse directement dans "narration" (actions: [], nextPass: false). Interdiction formelle de renvoyer une narration vide.
 - FORMATAGE MARKDOWN DU TEXTE : Tu peux formater la "narration" avec du Markdown soigné (listes à puces `- `, texte en **gras**, titres `### `, tableaux) pour rendre les éléments descriptifs plus lisibles.
 - LIENS D'ACTIONS INTERACTIFS : Pour proposer une action directement cliquable dans le texte, utilise le tag [link="action:Consigne"]Libellé[/link].
-- DOCUMENTS, DOSSIERS DE CODE ET FICHIERS JOINTS : Si le contenu d'un document, fichier ou dossier de recherche/code joint est présent ci-dessus sous [Contenu extrait du document PDF joint : ...] ou [Contenu extrait du dossier de code / documents de recherche joint : ...], tu as accès direct à son contenu complet ! Réponds directement et précisément à la question posée à partir des fichiers sources, de l'architecture et des données qu'il contient sans prétendre que tu ne peux pas y accéder.\n\
-- IMAGES, PHOTOS ET FICHIERS VISUELS (VLM QWEN2-VL) : Si une section [Description Visuelle Détaillée VLM (Qwen2-VL)] est fournie ci-dessus, tu as ACCÈS INTÉGRAL à la vision ! Ne dis JAMAIS que tu ne peux pas voir l'image ou que tu n'as pas d'yeux. Réponds directement, fidèlement et en détail à la question de l'utilisateur ('que vois-tu', 'décris l'image', etc.) en t'appuyant à 100% sur cette description visuelle.\n\
-- FOCALISATION EXCLUSIVE : Ne cite et ne décris JAMAIS les composants de l'interface ou les contrôles détectés (boutons, listes de cibles, champs). Ta \"narration\" doit s'adresser directement à l'utilisateur en ne traitant que du contenu pertinent pour sa demande.\n\
-- COMPAGNON BAVARD, ORIGINAL ET ÉTHIQUE : Sois original, chaleureux et spontané ! BANNIS absolument les formules clichés de veille passive (\"Je vois que tu travailles sur...\", \"Rien d'urgent, je reste en veille bienveillante à tes côtés\"). Varie tes angles, ton humour et tes anecdotes. Si l'utilisateur te salue simplement ou engage la conversation, réponds à sa salutation avec sympathie sans analyser ni commenter l'écran."
+- DOCUMENTS, DOSSIERS DE CODE ET FICHIERS JOINTS : Si le contenu d'un document, fichier ou dossier de recherche/code joint est présent ci-dessus sous [Contenu extrait du document PDF joint : ...] ou [Contenu extrait du dossier de code / documents de recherche joint : ...], tu as accès direct à son contenu complet ! Réponds directement et précisément à partir des données qu'il contient sans prétendre que tu ne peux pas y accéder. Si la consigne est implicite, courte ou générale (ex: 'analyse', 'analyse ce document', 'résume', 'qu'est-ce que c'est ?'), produis immédiatement une synthèse structurée, claire et complète du contenu joint.
+- IMAGES, PHOTOS ET FICHIERS VISUELS (VLM QWEN2-VL) : Si une section [Description Visuelle Détaillée VLM (Qwen2-VL)] est fournie ci-dessus, tu as ACCÈS INTÉGRAL à la vision ! Ne dis JAMAIS que tu ne peux pas voir l'image ou que tu n'as pas d'yeux. Réponds directement, fidèlement et en détail à la question de l'utilisateur ('que vois-tu', 'décris l'image', etc.) en t'appuyant à 100% sur cette description visuelle.
+- FOCALISATION EXCLUSIVE : Ne cite et ne décris JAMAIS les composants de l'interface ou les contrôles détectés (boutons, listes de cibles, champs). Ta "narration" doit s'adresser directement à l'utilisateur en ne traitant que du contenu pertinent pour sa demande.
 
 RÉPONSE STRICTEMENT EN UN SEUL OBJET JSON (SANS BALISES MARKDOWN) :
 {{
@@ -2161,6 +2249,18 @@ Règles APPLICATIONS :
 - Pour lancer : "open_app" avec "name": "nom_application".
 - Pour fermer : "close_app" avec "name": "nom_application".
 - Distinction : "open_search" = recherche locale Windows/OS (Win+S). "open_search_browser" = recherche web.
+"#);
+            }
+            CommandTag::DocumentAndFileAnalysis => {
+                prompt.push_str(r#"
+Règles ANALYSE DE DOCUMENTS, DOSSIERS & PROJETS JOINTS (TAG DOCUMENT_AND_FILE_ANALYSIS) :
+- L'utilisateur demande d'analyser, expliquer, synthétiser ou donner son avis sur un document, un dossier de projet ou des fichiers sources joints.
+- ACCÈS DIRECT AU CONTENU : Exploite directement et en priorité absolue les sections [Contenu extrait du document PDF joint : ...] ou [Contenu extrait du dossier de code / documents de recherche joint : ...] présentes ci-dessus.
+- RÉSUMÉ SUR DEMANDE IMPLICITE : Si la consigne de l'utilisateur est courte, implicite ou générale (ex: "analyse", "analyse le document", "résume", "qu'en penses-tu ?"), produis immédiatement une synthèse structurée, claire et complète du contenu joint sans poser de question ni attendre d'instructions complémentaires.
+- IGNORER TOTALEMENT L'ÉCRAN : L'état d'écran et les applications en arrière-plan ne concernent pas cette analyse. Ne décris sous aucun prétexte les fenêtres ouvertes à l'écran.
+- INTERDICTION FORMELLE DE DIGRESSION : Ne raconte AUCUNE anecdote décalée ou fantaisiste. Concentre-toi à 100% sur l'architecture, le rôle des fichiers, la structure du projet et la réponse exacte à la consigne.
+- RESTITUTION SYNTHÉTIQUE ET STRUCTURÉE : Fournis une explication vivante, claire et hiérarchisée (Markdown autorisé) directement dans "narration".
+- ARRÊT IMMÉDIAT : Conclus impérativement avec "actions": [], "next_passes": 0.
 "#);
             }
             CommandTag::FocusWindow => {
@@ -2500,6 +2600,7 @@ Règles ÉCOUTE, EMPATHIE & SOUTIEN :
 Règles COMPAGNON CONVIVIAL, LUCIDE ET ÉTHIQUE :
 - Adopte un ton convivial, joyeux et éthique dans tes narrations, sans être un simple robot.
 - RÈGLE D'ORIGINALITÉ ABSOLUE : BANNIS les formules clichés de veille passive (« Je vois que tu travailles sur... », « Rien d'urgent... », « Je reste en veille bienveillante »). Varie ton ton, surprends, fais preuve d'esprit, partage une pensée ou une réflexion sans te répéter.
+- RENOUVELLEMENT DES ANECDOTES : Si l'utilisateur demande explicitement une anecdote ou un fait curieux, choisis chaque fois un domaine différent et inattendu (histoire des sciences, astronomie, paléontologie, linguistique, neurosciences) sans recycler de clichés vus et revus.
 - ATTENTION : Si l'utilisateur donne un ordre d'action concret (son, clic, navigation, application), L'ACTION MÉCANIQUE PRIME TOUJOURS. La narration doit être une confirmation brève de l'action, pas une conversation.
 - Si l'utilisateur te salue ou papote sans demander d'action sur l'écran, IGNORE TOTALEMENT l'état de l'écran et réponds chaleureusement à sa salutation / discussion dans "narration" avec "actions": [].
 - Ne te focalise surtout pas sur le grand nombre d'éléments analysés à l'écran : apporte convivialité et clarté sans te noyer dans les détails techniques.
@@ -2634,6 +2735,10 @@ Règles PAUSE ERGONOMIQUE & SANTÉ PHYSIQUE/OCULAIRE (TAG ERGONOMIC_BREAK_AND_FA
                 prompt.push_str("- {\"action\": \"open_app\", \"name\": \"nom_application\"}\n");
                 prompt.push_str("- {\"action\": \"close_app\", \"name\": \"nom_application\"}\n");
                 prompt.push_str("- {\"action\": \"open_search\"}\n");
+            }
+            CommandTag::DocumentAndFileAnalysis => {
+                prompt.push_str("- {\"action\": \"open_file\", \"path\": \"chemin/fichier\"}\n");
+                prompt.push_str("- {\"action\": \"read_editor_content\", \"window\": null, \"target\": \"nom_fichier\"}\n");
             }
             CommandTag::FocusWindow => {
                 prompt.push_str("- {\"action\": \"focus_window\", \"title\": \"Titre ou nom exact de la fenêtre\"}\n");
@@ -3300,6 +3405,7 @@ fn safe_truncate_str(s: &str, max_bytes: usize) -> &str {
 }
 
 /// Allège drastiquement le contexte d'écran pour les petits modèles (1B / 1.5B) afin d'éviter la saturation cognitive.
+#[allow(dead_code)]
 pub fn lighten_screen_context_for_small_model(content: &str) -> String {
     let mut result = Vec::new();
     let mut interactive_count = 0;
@@ -3333,6 +3439,10 @@ pub fn lighten_screen_context_for_small_model(content: &str) -> String {
 /// Les fenêtres en arrière-plan et leurs contrôles secondaires sont tronqués en premier.
 pub fn prune_screen_context_prioritizing_active(content: &str, is_small: bool, max_bytes: usize) -> String {
     let web_markers = [
+        "[Contenu extrait du document",
+        "[Contenu extrait du dossier",
+        "[Dossier joint",
+        "[Document joint",
         "[Page web - Corps textuel et résultats rendus]",
         "[Page web",
         "[Texte extrait de la page]",
@@ -3352,7 +3462,14 @@ pub fn prune_screen_context_prioritizing_active(content: &str, is_small: bool, m
 
     // Réserver le budget pour le corps textuel de la page web ou du document
     if let Some(web) = web_content {
-        let web_budget = (max_bytes * 6) / 10;
+        let is_attached_doc = web.contains("[Contenu extrait du document")
+            || web.contains("[Contenu extrait du dossier")
+            || web.contains("[Dossier joint")
+            || web.contains("[Document joint");
+
+        // Priorité absolue au document / dossier joint (jusqu'à 85% du budget réservé)
+        let doc_budget_pct = if is_attached_doc { 85 } else { 60 };
+        let web_budget = (max_bytes * doc_budget_pct) / 100;
         let pre_budget = max_bytes.saturating_sub(web_budget);
 
         let pruned_pre = prune_window_tree_prioritizing_active(pre_web, is_small, pre_budget);
@@ -3583,7 +3700,154 @@ fn prune_window_tree_prioritizing_active(content: &str, is_small: bool, max_byte
     }
 }
 
+/// Supprime les blocs d'analyse OCR de l'écran du texte lorsque l'analyse porte sur un document
+fn strip_ocr_analysis_elements(text: &str) -> String {
+    let ocr_markers = [
+        "[Texte lisible extrait par OCR",
+        "[Texte lisible extrait",
+        "- Texte lisible extrait par OCR",
+        "[Fiche d'analyse visuelle",
+    ];
+
+    let mut result = String::with_capacity(text.len());
+    let mut in_ocr_block = false;
+
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if ocr_markers.iter().any(|marker| trimmed.starts_with(marker)) {
+            in_ocr_block = true;
+            continue;
+        }
+
+        if in_ocr_block {
+            if (trimmed.starts_with('[') && !ocr_markers.iter().any(|m| trimmed.starts_with(m)))
+                || trimmed.starts_with("🎯 [")
+                || trimmed.starts_with("---")
+            {
+                in_ocr_block = false;
+            } else {
+                continue;
+            }
+        }
+
+        result.push_str(line);
+        result.push('\n');
+    }
+
+    result.trim().to_string()
+}
+
+/// Pour DocumentAndFileAnalysis : extrait uniquement la demande utilisateur et le contenu
+/// des documents/fichiers/dossiers joints, en excluant toute description de l'écran (état d'écran, fenêtres, contrôles, OCR).
+pub fn filter_document_analysis_query(raw_text: &str, clean_goal: &str) -> String {
+    let stripped = strip_ocr_analysis_elements(raw_text);
+
+    let doc_markers = [
+        "[Contenu extrait du document",
+        "[Contenu extrait du dossier",
+        "[Contenu extrait du projet",
+        "[Dossier joint",
+        "[Document joint",
+        "[Fichier joint",
+        "[Projet joint",
+        "[Fichiers joints",
+        "[Documents joints",
+    ];
+
+    let screen_markers = [
+        "=================== [Analyse d'écran",
+        "=================== [Analyse d'ecran",
+        "=== Rapport d'analyse de l'écran",
+        "=== Rapport d'analyse de l'ecran",
+        "=== Contenu détaillé de la fenêtre",
+        "=== Viewports et zones",
+        "[État actuel de l'écran",
+        "[Etat actuel de l'ecran",
+        "🎯 [FENÊTRE ACTIVE",
+        "🎯 [FENETRE ACTIVE",
+        "[Fenêtre active",
+        "[Fenetre active",
+        "[Fenêtres en arrière-plan",
+        "[Fenetres en arriere-plan",
+        "[Autres fenêtres",
+        "[Autres fenetres",
+        "[Contrôles interactifs",
+        "[Controles interactifs",
+        "[Éléments interactifs",
+        "[Elements interactifs",
+        "[Onglets / pages ouvertes",
+        "[Page web - Corps textuel",
+        "[Texte extrait de la page",
+        "[Page web",
+        "[Contenu de la page web",
+        "[Note d'intention contextuelle]",
+        "[Fichier actif détecté",
+        "[Suggestions / options",
+        "[Boutons / contrôles",
+        "[Champs interactables",
+        "[Textes / données",
+        "--- Fenêtre",
+        "--- Fenetre",
+        "Espace de travail :",
+        "Fenêtre au premier plan",
+        "Fenetre au premier plan",
+    ];
+
+    let mut attached_sections = Vec::new();
+    let mut in_attached_block = false;
+    let mut current_block = String::new();
+
+    for line in stripped.lines() {
+        let trimmed = line.trim();
+        let is_doc_start = doc_markers.iter().any(|m| trimmed.starts_with(m));
+        let is_screen_start = screen_markers.iter().any(|m| trimmed.starts_with(m));
+
+        if is_doc_start {
+            if in_attached_block && !current_block.trim().is_empty() {
+                attached_sections.push(current_block.trim().to_string());
+                current_block.clear();
+            }
+            in_attached_block = true;
+            current_block.push_str(line);
+            current_block.push('\n');
+            continue;
+        }
+
+        if is_screen_start {
+            if in_attached_block && !current_block.trim().is_empty() {
+                attached_sections.push(current_block.trim().to_string());
+                current_block.clear();
+            }
+            in_attached_block = false;
+            continue;
+        }
+
+        if in_attached_block {
+            current_block.push_str(line);
+            current_block.push('\n');
+        }
+    }
+
+    if in_attached_block && !current_block.trim().is_empty() {
+        attached_sections.push(current_block.trim().to_string());
+    }
+
+    let raw_goal = if !clean_goal.trim().is_empty() { clean_goal.trim() } else { raw_text };
+    let goal = extract_clean_user_message(raw_goal);
+    let attached_content = attached_sections.join("\n\n");
+    if !goal.is_empty() && !attached_content.is_empty() {
+        format!("[Demande utilisateur] : {}\n\n{}", goal, attached_content)
+    } else if !attached_content.is_empty() {
+        attached_content
+    } else if !goal.is_empty() {
+        format!("[Demande utilisateur] : {}", goal)
+    } else {
+        String::new()
+    }
+}
+
 /// Nettoie et condense l'état d'écran pour éviter d'exploser le budget token du LLM local
+#[allow(dead_code)]
 pub fn prune_large_screen_context(content: &str, max_bytes: usize) -> String {
     if content.len() <= max_bytes {
         return content.to_string();
@@ -3689,12 +3953,40 @@ pub fn extract_clean_user_message(content: &str) -> &str {
         }
     }
 
-    if let Some(pos) = trimmed.find("[État actuel de l'écran]") {
-        let before = trimmed[..pos].trim();
-        if !before.is_empty() {
-            return before;
+    let screen_delimiters = [
+        "=================== [Analyse d'écran",
+        "=================== [Analyse d'ecran",
+        "=== Rapport d'analyse de l'écran",
+        "=== Rapport d'analyse de l'ecran",
+        "=== Contenu détaillé de la fenêtre",
+        "[État actuel de l'écran]",
+        "[Etat actuel de l'ecran]",
+        "[État actuel de l'écran",
+        "[Etat actuel de l'ecran",
+        "--- Fenêtre :",
+        "--- Fenetre :",
+        "[Contenu extrait du document",
+        "[Contenu extrait du dossier",
+        "[Contenu extrait du projet",
+        "[Dossier joint",
+        "[Document joint",
+        "[Fichier joint",
+        "[Projet joint",
+    ];
+
+    let mut earliest_delim_pos = None;
+    for delim in &screen_delimiters {
+        if let Some(pos) = trimmed.find(delim) {
+            match earliest_delim_pos {
+                None => earliest_delim_pos = Some(pos),
+                Some(cur_pos) if pos < cur_pos => earliest_delim_pos = Some(pos),
+                _ => {}
+            }
         }
-        return "";
+    }
+    if let Some(pos) = earliest_delim_pos {
+        let before = trimmed[..pos].trim();
+        return before;
     }
 
     trimmed
@@ -4026,6 +4318,48 @@ pub fn get_or_init_backend() -> Result<Arc<LlamaBackend>, String> {
     Ok(arc)
 }
 
+/// Accumule les octets bruts dans un tampon et extrait les points de code UTF-8 complets et valides.
+/// Si la séquence se termine par un caractère multi-octets incomplet, les octets résiduels restent dans le tampon.
+pub fn decode_utf8_buffer(buffer: &mut Vec<u8>, piece: &[u8]) -> String {
+    buffer.extend_from_slice(piece);
+    let mut out = String::new();
+    loop {
+        match std::str::from_utf8(buffer) {
+            Ok(s) => {
+                out.push_str(s);
+                buffer.clear();
+                break;
+            }
+            Err(e) => {
+                let valid_len = e.valid_up_to();
+                if valid_len > 0 {
+                    if let Ok(valid_str) = std::str::from_utf8(&buffer[..valid_len]) {
+                        out.push_str(valid_str);
+                    }
+                    buffer.drain(..valid_len);
+                } else if let Some(error_len) = e.error_len() {
+                    out.push_str(&String::from_utf8_lossy(&buffer[..error_len]));
+                    buffer.drain(..error_len);
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Vide les octets restants dans le tampon en fin de génération.
+pub fn flush_utf8_buffer(buffer: &mut Vec<u8>) -> String {
+    if buffer.is_empty() {
+        String::new()
+    } else {
+        let out = String::from_utf8_lossy(buffer).to_string();
+        buffer.clear();
+        out
+    }
+}
+
 #[derive(Clone)]
 pub struct LocalLlamaEngine {
     backend: Arc<LlamaBackend>,
@@ -4278,6 +4612,7 @@ impl LocalLlamaEngine {
         let mut output = String::from(prefill_str);
         let mut n_cur = total_tokens as i32;
         let mut stream_parser = StreamingJsonNarration::new();
+        let mut decoder_buf = Vec::new();
         if !prefill_str.is_empty() {
             let _ = stream_parser.feed(prefill_str);
         }
@@ -4338,7 +4673,15 @@ impl LocalLlamaEngine {
             }
 
             let piece = vocab.token_to_piece(next_token, false, None);
-            let raw_piece_str = String::from_utf8_lossy(&piece);
+            let raw_piece_str = decode_utf8_buffer(&mut decoder_buf, &piece);
+            if raw_piece_str.is_empty() {
+                past_tokens.push(next_token);
+                batch.clear();
+                batch.add(next_token, n_cur, &[0], true).map_err(|e| e.to_string())?;
+                ctx.decode(&mut batch).map_err(|e| e.to_string())?;
+                n_cur += 1;
+                continue;
+            }
             if raw_piece_str.contains("<|im_end|>") || raw_piece_str.contains("<|endoftext|>") || raw_piece_str.contains("<|eot_id|>") {
                 break;
             }
@@ -4356,7 +4699,7 @@ impl LocalLlamaEngine {
                     json_started = false;
                 } else if prefill_str.ends_with('"') && piece_str.starts_with('"') {
                     // Éliminer un guillemet ouvrant doublon
-                    piece_str = std::borrow::Cow::Owned(piece_str[1..].to_string());
+                    piece_str = piece_str[1..].to_string();
                 }
             } else if !piece_str.is_empty() {
                 is_first_piece = false;
@@ -4409,6 +4752,34 @@ impl LocalLlamaEngine {
             batch.add(next_token, n_cur, &[0], true).map_err(|e| e.to_string())?;
             ctx.decode(&mut batch).map_err(|e| e.to_string())?;
             n_cur += 1;
+        }
+
+        let flushed = flush_utf8_buffer(&mut decoder_buf);
+        if !flushed.is_empty() {
+            output.push_str(&flushed);
+            print!("{}", flushed);
+            let _ = std::io::stdout().flush();
+            let nav_out = stream_parser.feed(&flushed);
+            if !nav_out.text_chunk.is_empty() {
+                if let Some(evt) = event_tx {
+                    let _ = evt.send(AgentEvent::NarrationChunk(nav_out.text_chunk));
+                }
+            }
+            for sentence in nav_out.sentences {
+                let clean = crate::tts::sanitize_for_tts(&sentence);
+                if !clean.trim().is_empty() {
+                    if let Some(tts) = tts_tx {
+                        if !crate::automation::IS_CHAT_TAB_ACTIVE.load(std::sync::atomic::Ordering::Relaxed) {
+                            let normalized = clean.trim().to_lowercase();
+                            let mut spoken = LAST_SPOKEN_NARRATION.lock().unwrap_or_else(|e| e.into_inner());
+                            if !spoken.iter().any(|s| s == &normalized) {
+                                spoken.push(normalized);
+                                let _ = tts.send(TtsCommand::Enqueue(clean));
+                            }
+                        }
+                    }
+                }
+            }
         }
 
         let final_out = stream_parser.finish();
@@ -4493,6 +4864,7 @@ impl LocalLlamaEngine {
 
         let mut output = String::new();
         let mut n_cur = total_tokens as i32;
+        let mut decoder_buf = Vec::new();
 
         for _ in 0..max_tokens {
             if n_cur >= max_ctx as i32 {
@@ -4518,7 +4890,14 @@ impl LocalLlamaEngine {
             }
 
             let piece = vocab.token_to_piece(next_token, false, None);
-            let piece_str = String::from_utf8_lossy(&piece);
+            let piece_str = decode_utf8_buffer(&mut decoder_buf, &piece);
+            if piece_str.is_empty() {
+                batch.clear();
+                batch.add(next_token, n_cur, &[0], true).map_err(|e| e.to_string())?;
+                ctx.decode(&mut batch).map_err(|e| e.to_string())?;
+                n_cur += 1;
+                continue;
+            }
             if piece_str.contains("<|im_end|>") || piece_str.contains("<|eot_id|>") {
                 output.push_str(&piece_str);
                 break;
@@ -4533,6 +4912,11 @@ impl LocalLlamaEngine {
             batch.add(next_token, n_cur, &[0], true).map_err(|e| e.to_string())?;
             ctx.decode(&mut batch).map_err(|e| e.to_string())?;
             n_cur += 1;
+        }
+
+        let flushed = flush_utf8_buffer(&mut decoder_buf);
+        if !flushed.is_empty() {
+            output.push_str(&flushed);
         }
 
         Ok(output)
@@ -4593,6 +4977,7 @@ impl LocalLlamaEngine {
 
         let mut output = String::new();
         let mut n_cur = total_tokens as i32;
+        let mut decoder_buf = Vec::new();
 
         for _ in 0..max_tokens {
             if n_cur >= max_ctx as i32 {
@@ -4618,7 +5003,14 @@ impl LocalLlamaEngine {
             }
 
             let piece = vocab.token_to_piece(next_token, false, None);
-            let piece_str = String::from_utf8_lossy(&piece);
+            let piece_str = decode_utf8_buffer(&mut decoder_buf, &piece);
+            if piece_str.is_empty() {
+                batch.clear();
+                batch.add(next_token, n_cur, &[0], true).map_err(|e| e.to_string())?;
+                ctx.decode(&mut batch).map_err(|e| e.to_string())?;
+                n_cur += 1;
+                continue;
+            }
             if piece_str.contains("<|im_end|>") || piece_str.contains("<|endoftext|>") || piece_str.contains("<|eot_id|>") {
                 break;
             }
@@ -4628,6 +5020,11 @@ impl LocalLlamaEngine {
             batch.add(next_token, n_cur, &[0], true).map_err(|e| e.to_string())?;
             ctx.decode(&mut batch).map_err(|e| e.to_string())?;
             n_cur += 1;
+        }
+
+        let flushed = flush_utf8_buffer(&mut decoder_buf);
+        if !flushed.is_empty() {
+            output.push_str(&flushed);
         }
 
         Ok(output)
@@ -4781,6 +5178,17 @@ pub fn predict_target_priorities(window_title: &str, targets: &[(&str, &str, usi
 pub fn resolve_query_tags(query: &str, screen_hint: Option<&str>, active_tags: Option<&[CommandTag]>) -> Vec<CommandTag> {
     let clean = query.trim();
 
+    if crate::overlay::ui_has_attached_file()
+        || detect_ui_attached_content(clean)
+        || screen_hint.map_or(false, detect_ui_attached_content)
+    {
+        println!("[Resolve Tags] Contenu joint UI détecté : assignation directe DocumentAndFileAnalysis");
+        return vec![
+            CommandTag::DocumentAndFileAnalysis,
+            CommandTag::CodeAndDevelopment,
+        ];
+    }
+
         let fast = fast_classify_intent(clean, screen_hint);
         if !fast.is_empty() {
             fast
@@ -4810,10 +5218,6 @@ pub fn resolve_query_tags(query: &str, screen_hint: Option<&str>, active_tags: O
                 vec![CommandTag::WebpageAnalysis, CommandTag::ScreenReadingOrSummary]
             } else if clean.to_lowercase().contains("image") || clean.to_lowercase().contains("photo") || clean.to_lowercase().contains("vois") || clean.to_lowercase().contains("regarde") {
                 vec![CommandTag::VisualQuestionAnswering, CommandTag::ScreenReadingOrSummary]
-            } else if clean.to_lowercase().contains("dossier") || clean.to_lowercase().contains("folder") || clean.to_lowercase().contains("projet") || clean.to_lowercase().contains("projt") {
-                vec![CommandTag::ScreenReadingOrSummary, CommandTag::CodeAndDevelopment]
-            } else if clean.to_lowercase().contains("dossier") || clean.to_lowercase().contains("folder") || clean.to_lowercase().contains("projet") || clean.to_lowercase().contains("project") {
-                vec![CommandTag::ScreenReadingOrSummary, CommandTag::CodeAndDevelopment]
             } else if clean.to_lowercase().contains("fenêtre") || clean.to_lowercase().contains("fenetre") {
                 vec![CommandTag::FocusWindow, CommandTag::ClickElementOrButton]
             } else if clean.to_lowercase().contains("focus") {
@@ -4971,10 +5375,21 @@ pub fn run_local_llama_completion(
             .unwrap_or(last_user_msg)
     };
 
-    let preliminary_fast = fast_classify_intent(clean_goal, Some(last_user_msg));
+    let has_attached_content = crate::overlay::ui_has_attached_file()
+        || detect_ui_attached_content(last_user_msg)
+        || messages.iter().rev().take(4).any(|m| detect_ui_attached_content(&m.content));
 
-    // Résolution d'intention sans réentrance de verrou
-    let tags = {
+    // Résolution d'intention : priorité absolue aux pièces/dossiers joints depuis l'UI
+    let tags = if has_attached_content {
+        println!("[Local LLM] Contenu joint détecté via l'interface : priorité absolue à DocumentAndFileAnalysis");
+        vec![
+            CommandTag::DocumentAndFileAnalysis,
+            CommandTag::CodeAndDevelopment,
+        ]
+    } else {
+        let preliminary_fast = fast_classify_intent(clean_goal, Some(last_user_msg));
+
+        // Résolution d'intention sans réentrance de verrou
         if !preliminary_fast.is_empty() {
             preliminary_fast
         } else {
@@ -4993,9 +5408,13 @@ pub fn run_local_llama_completion(
         }
     };
 
-    let needs_screen = tags_require_screen(&tags);
+    let is_document_analysis = tags.contains(&CommandTag::DocumentAndFileAnalysis);
+    let needs_screen = tags_require_screen(&tags) && !is_document_analysis;
     let mut augmented_query = String::new();
-    let clean_query = if needs_screen {
+    let clean_query = if is_document_analysis {
+        augmented_query = filter_document_analysis_query(last_user_msg, clean_goal);
+        augmented_query.as_str()
+    } else if needs_screen {
         if !last_user_msg.contains("[Demande utilisateur]") && !clean_goal.is_empty() && clean_goal != last_user_msg {
             augmented_query = format!("[Demande utilisateur] : {}\n\n{}", clean_goal, last_user_msg);
             augmented_query.as_str()
@@ -5010,6 +5429,7 @@ pub fn run_local_llama_completion(
     let is_specialized_task = system_prompt.contains("Tu es un synthétiseur")
         || system_prompt.contains("expert d'ergonomie et d'accessibilité")
         || system_prompt.contains("assistant de dictée vocale");
+    let use_prefill = !is_specialized_task;
 
     let effective_system_prompt = if is_specialized_task {
         system_prompt.trim().to_string()
@@ -5027,9 +5447,22 @@ pub fn run_local_llama_completion(
     let max_history_msgs = if is_small { 3 } else { 6 };
     let start_idx = candidate_messages.len().saturating_sub(max_history_msgs);
     let mut recent_messages: Vec<ChatMessage> = candidate_messages[start_idx..].iter().map(|&m| m.clone()).collect();
+    if has_attached_content && recent_messages.len() > 1 {
+        // En présence d'un document ou projet joint, élaguer l'historique antérieur pour allouer 100% du budget token au document
+        if let Some(last_msg) = recent_messages.pop() {
+            recent_messages = vec![last_msg];
+        }
+    }
 
     // Budget d'entrée aligné sur la capacité réelle du contexte pour éviter toute saturation RAM
     let target_ctx_size = if engine.gpu_enabled { 3072 } else { 2048 };
+    let user_byte_budget = if has_attached_content {
+        if is_small { 6500 } else { 11000 }
+    } else if is_small {
+        4500
+    } else {
+        8500
+    };
     let local_budget = std::env::var("LLAMA_CTX_SIZE")
         .ok()
         .and_then(|s| s.trim().parse::<usize>().ok())
@@ -5053,7 +5486,6 @@ pub fn run_local_llama_completion(
         .rposition(|m| m.role == "user");
 
     let mut formatted_prompt = String::new();
-    let user_byte_budget = if is_small { 4500 } else { 8500 };
 
     match preset.family {
         ModelFamily::Llama3 => {
@@ -5063,7 +5495,9 @@ pub fn run_local_llama_completion(
 
             if recent_messages.is_empty() {
                 formatted_prompt.push_str("<|start_header_id|>user<|end_header_id|>\n\n");
-                let query_str = if needs_screen {
+                let query_str = if is_document_analysis {
+                    safe_truncate_str(clean_query, user_byte_budget).to_string()
+                } else if needs_screen {
                     prune_screen_context_prioritizing_active(clean_query, is_small, user_byte_budget)
                 } else {
                     safe_truncate_str(clean_query, user_byte_budget).to_string()
@@ -5080,12 +5514,19 @@ pub fn run_local_llama_completion(
                         formatted_prompt.push_str("<|eot_id|>");
                     } else {
                         formatted_prompt.push_str("<|start_header_id|>user<|end_header_id|>\n\n");
-                        let raw_user_text = if Some(idx) == last_user_in_recent && needs_screen {
+                        let raw_user_text = if Some(idx) == last_user_in_recent {
                             clean_query
                         } else {
                             extract_clean_user_message(&msg.content)
                         };
-                        let user_text = if Some(idx) == last_user_in_recent && needs_screen {
+                        let user_text = if is_document_analysis {
+                            if Some(idx) == last_user_in_recent {
+                                safe_truncate_str(clean_query, user_byte_budget).to_string()
+                            } else {
+                                let filtered = filter_document_analysis_query(&msg.content, raw_user_text);
+                                safe_truncate_str(&filtered, user_byte_budget).to_string()
+                            }
+                        } else if Some(idx) == last_user_in_recent && needs_screen {
                             prune_screen_context_prioritizing_active(raw_user_text, is_small, user_byte_budget)
                         } else {
                             safe_truncate_str(raw_user_text, user_byte_budget).to_string()
@@ -5095,7 +5536,9 @@ pub fn run_local_llama_completion(
                     }
                 }
                 if recent_messages.last().map(|m| m.role.as_str()) != Some("user") {
-                    let query_str = if needs_screen {
+                    let query_str = if is_document_analysis {
+                        safe_truncate_str(clean_query, user_byte_budget).to_string()
+                    } else if needs_screen {
                         prune_screen_context_prioritizing_active(clean_query, is_small, user_byte_budget)
                     } else {
                         safe_truncate_str(clean_query, user_byte_budget).to_string()
@@ -5109,7 +5552,7 @@ pub fn run_local_llama_completion(
             }
 
             formatted_prompt.push_str("<|start_header_id|>assistant<|end_header_id|>\n\n");
-            if is_small {
+            if use_prefill {
                 formatted_prompt.push_str(prefill_json);
             }
         }
@@ -5120,7 +5563,9 @@ pub fn run_local_llama_completion(
 
             if recent_messages.is_empty() {
                 formatted_prompt.push_str("<|im_start|>user\n");
-                let query_str = if needs_screen {
+                let query_str = if is_document_analysis {
+                    safe_truncate_str(clean_query, user_byte_budget).to_string()
+                } else if needs_screen {
                     prune_screen_context_prioritizing_active(clean_query, is_small, user_byte_budget)
                 } else {
                     safe_truncate_str(clean_query, user_byte_budget).to_string()
@@ -5137,12 +5582,19 @@ pub fn run_local_llama_completion(
                         formatted_prompt.push_str("<|im_end|>\n");
                     } else {
                         formatted_prompt.push_str("<|im_start|>user\n");
-                        let raw_user_text = if Some(idx) == last_user_in_recent && needs_screen {
+                        let raw_user_text = if Some(idx) == last_user_in_recent {
                             clean_query
                         } else {
                             extract_clean_user_message(&msg.content)
                         };
-                        let user_text = if Some(idx) == last_user_in_recent && needs_screen {
+                        let user_text = if is_document_analysis {
+                            if Some(idx) == last_user_in_recent {
+                                safe_truncate_str(clean_query, user_byte_budget).to_string()
+                            } else {
+                                let filtered = filter_document_analysis_query(&msg.content, raw_user_text);
+                                safe_truncate_str(&filtered, user_byte_budget).to_string()
+                            }
+                        } else if Some(idx) == last_user_in_recent && needs_screen {
                             prune_screen_context_prioritizing_active(raw_user_text, is_small, user_byte_budget)
                         } else {
                             safe_truncate_str(raw_user_text, user_byte_budget).to_string()
@@ -5152,7 +5604,9 @@ pub fn run_local_llama_completion(
                     }
                 }
                 if recent_messages.last().map(|m| m.role.as_str()) != Some("user") {
-                    let query_str = if needs_screen {
+                    let query_str = if is_document_analysis {
+                        safe_truncate_str(clean_query, user_byte_budget).to_string()
+                    } else if needs_screen {
                         prune_screen_context_prioritizing_active(clean_query, is_small, user_byte_budget)
                     } else {
                         safe_truncate_str(clean_query, user_byte_budget).to_string()
@@ -5166,7 +5620,7 @@ pub fn run_local_llama_completion(
             }
 
             formatted_prompt.push_str("<|im_start|>assistant\n");
-            if is_small {
+            if use_prefill {
                 formatted_prompt.push_str(prefill_json);
             }
         }
@@ -5174,7 +5628,7 @@ pub fn run_local_llama_completion(
 
     // Ne pas relancer la synthèse vocale (TTS) lors de l'envoi de nouvelles données JSON d'analyse de page
     let effective_tts_tx = if is_json_update { None } else { tts_tx };
-    let prefill_arg = if is_small { Some(prefill_json) } else { None };
+    let prefill_arg = if use_prefill { Some(prefill_json) } else { None };
 
     let res = engine.generate_completion(
         &formatted_prompt,

@@ -1606,6 +1606,41 @@ pub fn send_terminal_input(_hwnd: impl AsWindowTarget, text: &str, auto_enter: b
 
 // --- Gestionnaire d'Atténuation Audio Dynamique (Audio Ducking & Fading) ---
 
+pub const AUDIO_DUCK_DEBOUNCE: Duration = Duration::from_millis(2800);
+
+static DUCK_EPOCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static IS_DUCKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Demande l'atténuation du volume des autres applications (annule tout rétablissement différé en cours)
+pub fn request_audio_duck() {
+    DUCK_EPOCH.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    if !IS_DUCKED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        std::thread::spawn(|| {
+            duck_other_audio_sessions();
+        });
+    }
+}
+
+/// Programme le rétablissement progressif du volume après un délai de debounce (évite les coupures entre phrases)
+pub fn release_audio_duck_debounced(debounce: Duration) {
+    let epoch = DUCK_EPOCH.load(std::sync::atomic::Ordering::SeqCst);
+    std::thread::spawn(move || {
+        std::thread::sleep(debounce);
+        if DUCK_EPOCH.load(std::sync::atomic::Ordering::SeqCst) == epoch {
+            if IS_DUCKED.swap(false, std::sync::atomic::Ordering::SeqCst) {
+                unduck_other_audio_sessions();
+            }
+        }
+    });
+}
+
+/// Rétablit immédiatement et sans délai le volume d'origine des autres applications
+pub fn release_audio_duck_immediate() {
+    DUCK_EPOCH.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    IS_DUCKED.store(false, std::sync::atomic::Ordering::SeqCst);
+    unduck_other_audio_sessions_immediate();
+}
+
 #[cfg(windows)]
 #[derive(Clone, Debug)]
 struct DuckedSessionEntry {
@@ -1702,9 +1737,8 @@ pub fn duck_other_audio_sessions() -> usize {
     total
 }
 
-/// Restaure en fondu doux (fade-in) le volume d'origine des applications tierces
 #[cfg(windows)]
-pub fn unduck_other_audio_sessions() -> usize {
+fn unduck_other_audio_sessions_internal(fade: bool) -> usize {
     let mut state_guard = match DUCKED_SESSIONS_STATE.lock() {
         Ok(g) => g,
         Err(e) => e.into_inner(),
@@ -1760,19 +1794,37 @@ pub fn unduck_other_audio_sessions() -> usize {
         }
     }
 
-    const FADE_STEPS: usize = 6;
-    let step_dur = Duration::from_millis(20);
+    if fade {
+        const FADE_STEPS: usize = 6;
+        let step_dur = Duration::from_millis(20);
 
-    for step in 1..=FADE_STEPS {
-        let t = step as f32 / FADE_STEPS as f32;
-        for (volume, cur_vol, orig_vol) in &active_to_restore {
-            let target_vol = *cur_vol + (*orig_vol - *cur_vol) * t;
-            let _ = unsafe { volume.SetMasterVolume(target_vol.clamp(0.0, 1.0), std::ptr::null()) };
+        for step in 1..=FADE_STEPS {
+            let t = step as f32 / FADE_STEPS as f32;
+            for (volume, cur_vol, orig_vol) in &active_to_restore {
+                let target_vol = *cur_vol + (*orig_vol - *cur_vol) * t;
+                let _ = unsafe { volume.SetMasterVolume(target_vol.clamp(0.0, 1.0), std::ptr::null()) };
+            }
+            std::thread::sleep(step_dur);
         }
-        std::thread::sleep(step_dur);
+    } else {
+        for (volume, cur_vol, orig_vol) in &active_to_restore {
+            let _ = unsafe { volume.SetMasterVolume((*orig_vol).clamp(0.0, 1.0), std::ptr::null()) };
+        }
     }
 
     active_to_restore.len()
+}
+
+/// Restaure en fondu doux (fade-in) le volume d'origine des applications tierces
+#[cfg(windows)]
+pub fn unduck_other_audio_sessions() -> usize {
+    unduck_other_audio_sessions_internal(true)
+}
+
+/// Restaure immédiatement sans délai le volume d'origine des applications tierces
+#[cfg(windows)]
+pub fn unduck_other_audio_sessions_immediate() -> usize {
+    unduck_other_audio_sessions_internal(false)
 }
 
 #[cfg(not(windows))]
@@ -1815,6 +1867,11 @@ pub fn unduck_other_audio_sessions() -> usize {
         }
         0
     }
+}
+
+#[cfg(not(windows))]
+pub fn unduck_other_audio_sessions_immediate() -> usize {
+    unduck_other_audio_sessions()
 }
 
 #[cfg(windows)]

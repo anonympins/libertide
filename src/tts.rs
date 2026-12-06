@@ -1152,7 +1152,7 @@ impl NativeVoiceCloneBackend {
     }
 
     pub fn new_with_gender(gender: &str) -> Option<Self> {
-        let player = AudioPlayer::new().ok()?;
+        let player = AudioPlayer::new_with_ducking(true).ok()?;
         let clean_gender = match gender.to_lowercase().as_str() {
             "ru" | "russian" | "russe" => "ru".to_string(),
             "zh" | "chinese" | "chinois" => "zh".to_string(),
@@ -1346,6 +1346,7 @@ impl NativeVoiceCloneBackend {
 
     pub fn stop(&self) {
         self.player.stop();
+        crate::ui::release_audio_duck_immediate();
     }
 
     pub fn speak_sentence(
@@ -1395,8 +1396,10 @@ impl NativeVoiceCloneBackend {
             }
         }
 
+        crate::ui::request_audio_duck();
         let (samples, rate) = self.synthesize(sentence)?;
         if samples.is_empty() {
+            crate::ui::release_audio_duck_debounced(crate::ui::AUDIO_DUCK_DEBOUNCE);
             return Err("Aucun échantillon audio à jouer".to_string());
         }
         let dur = samples.len() as f32 / rate as f32;
@@ -1466,6 +1469,7 @@ impl NativeVoiceCloneBackend {
         // Pause de purge pour laisser le DAC matériel vider ses derniers tampons
         std::thread::sleep(Duration::from_millis(45));
         set_tts_audio_level(0.0);
+        crate::ui::release_audio_duck_debounced(crate::ui::AUDIO_DUCK_DEBOUNCE);
         Ok(false)
     }
 }
@@ -1481,7 +1485,7 @@ pub struct HttpVoiceCloneBackend {
 
 impl HttpVoiceCloneBackend {
     pub fn new() -> Option<Self> {
-        let player = AudioPlayer::new().ok()?;
+        let player = AudioPlayer::new_with_ducking(true).ok()?;
         let endpoint = std::env::var("VOICE_CLONE_URL")
             .ok()
             .or_else(|| read_env_var_from_file(".env", "VOICE_CLONE_URL"))
@@ -1535,14 +1539,6 @@ impl HttpVoiceCloneBackend {
     }
 
     pub fn synthesize(&self, text: &str) -> Result<(Vec<f32>, u32), String> {
-        let endpoint = std::env::var("VOICE_CLONE_URL")
-            .ok()
-            .or_else(|| read_env_var_from_file(".env", "VOICE_CLONE_URL"))
-            .or_else(|| std::env::var("TTS_CLONE_URL").ok())
-            .or_else(|| read_env_var_from_file(".env", "TTS_CLONE_URL"))
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
-            .unwrap_or_else(|| self.endpoint.clone());
 
         let cur_speaker_wav = std::env::var("VOICE_REFERENCE_WAV")
             .ok()
@@ -1631,6 +1627,7 @@ impl HttpVoiceCloneBackend {
 
     pub fn stop(&self) {
         self.player.stop();
+        crate::ui::release_audio_duck_immediate();
     }
 
     pub fn speak_sentence(
@@ -1680,6 +1677,7 @@ impl HttpVoiceCloneBackend {
             }
         }
 
+        crate::ui::request_audio_duck();
         let (samples, rate) = self.synthesize(sentence)?;
         self.player.play_samples(samples, rate);
 
@@ -1733,6 +1731,7 @@ impl HttpVoiceCloneBackend {
         }
         std::thread::sleep(Duration::from_millis(45));
         set_tts_audio_level(0.0);
+        crate::ui::release_audio_duck_debounced(crate::ui::AUDIO_DUCK_DEBOUNCE);
         Ok(false)
     }
 }
@@ -1809,6 +1808,7 @@ impl SystemTtsBackend for SapiBackend {
             let _ = self.voice.Speak(PCWSTR::null(), self.base_flags, None);
         }
         set_tts_audio_level(0.0);
+        crate::ui::release_audio_duck_immediate();
     }
 
     fn speak_sentence(
@@ -1861,6 +1861,7 @@ impl SystemTtsBackend for SapiBackend {
             }
         }
 
+        crate::ui::request_audio_duck();
         let active_wide_buf: Vec<u16> = sentence.encode_utf16().chain(std::iter::once(0)).collect();
 
         unsafe {
@@ -1975,6 +1976,7 @@ impl SystemTtsBackend for SapiBackend {
                 }
             }
         }
+        crate::ui::release_audio_duck_debounced(crate::ui::AUDIO_DUCK_DEBOUNCE);
         false
     }
 }
@@ -2001,6 +2003,7 @@ impl SystemTtsBackend for UnixTtsBackend {
 
     fn stop(&mut self) {
         set_tts_audio_level(0.0);
+        crate::ui::release_audio_duck_immediate();
     }
 
     fn speak_sentence(
@@ -2050,6 +2053,7 @@ impl SystemTtsBackend for UnixTtsBackend {
             }
         }
 
+        crate::ui::request_audio_duck();
         let is_clone_male = self.current_gender == VoiceGender::Clone && get_voice_clone_gender() == "male";
 
         #[cfg(target_os = "macos")]
@@ -2147,6 +2151,7 @@ impl SystemTtsBackend for UnixTtsBackend {
         }
 
         set_tts_audio_level(0.0);
+        crate::ui::release_audio_duck_debounced(crate::ui::AUDIO_DUCK_DEBOUNCE);
         false
     }
 }
@@ -2188,6 +2193,7 @@ impl SystemTtsBackend for CompositeTtsBackend {
             sys.stop();
         }
         set_tts_audio_level(0.0);
+        crate::ui::release_audio_duck_immediate();
     }
 
     fn speak_sentence(
@@ -2334,6 +2340,7 @@ pub fn spawn_tts_worker(event_tx: StdSender<AgentEvent>, initial_voice: VoiceGen
                     TtsCommand::Stop => {
                         composite_backend.stop();
                         set_tts_audio_level(0.0);
+                        crate::ui::release_audio_duck_immediate();
                         cmd = TtsCommand::Stop;
                     }
                     TtsCommand::Speak(text) => {
@@ -2364,6 +2371,7 @@ pub fn spawn_tts_worker(event_tx: StdSender<AgentEvent>, initial_voice: VoiceGen
                 TtsCommand::Stop => {
                     composite_backend.stop();
                     set_tts_audio_level(0.0);
+                    crate::ui::release_audio_duck_immediate();
                 }
                 TtsCommand::Speak(raw_text) => {
                     composite_backend.stop();
@@ -2372,6 +2380,7 @@ pub fn spawn_tts_worker(event_tx: StdSender<AgentEvent>, initial_voice: VoiceGen
                     if clean_text.trim().is_empty() {
                         let _ = event_tx_ref.send(AgentEvent::StatusChanged(AgentStatus::Idle));
                         let _ = event_tx_ref.send(AgentEvent::TtsFinished);
+                        crate::ui::release_audio_duck_immediate();
                         continue;
                     }
                     if clean_text == last_spoken_text && last_spoken_time.elapsed() < Duration::from_millis(400) {
@@ -2383,9 +2392,11 @@ pub fn spawn_tts_worker(event_tx: StdSender<AgentEvent>, initial_voice: VoiceGen
                     if sentence_queue.is_empty() {
                         let _ = event_tx_ref.send(AgentEvent::StatusChanged(AgentStatus::Idle));
                         let _ = event_tx_ref.send(AgentEvent::TtsFinished);
+                        crate::ui::release_audio_duck_immediate();
                         continue;
                     }
 
+                    crate::ui::request_audio_duck();
                     let _ = event_tx_ref.send(AgentEvent::StatusChanged(AgentStatus::Speaking));
                     let mut was_interrupted = false;
 
@@ -2456,6 +2467,9 @@ pub fn spawn_tts_worker(event_tx: StdSender<AgentEvent>, initial_voice: VoiceGen
                         set_tts_audio_level(0.0);
                         let _ = event_tx_ref.send(AgentEvent::StatusChanged(AgentStatus::Idle));
                         let _ = event_tx_ref.send(AgentEvent::TtsFinished);
+                        crate::ui::release_audio_duck_debounced(crate::ui::AUDIO_DUCK_DEBOUNCE);
+                    } else {
+                        crate::ui::release_audio_duck_immediate();
                     }
                 }
                 TtsCommand::Enqueue(raw_text) => {
@@ -2465,6 +2479,7 @@ pub fn spawn_tts_worker(event_tx: StdSender<AgentEvent>, initial_voice: VoiceGen
                         continue;
                     }
 
+                    crate::ui::request_audio_duck();
                     let _ = event_tx_ref.send(AgentEvent::StatusChanged(AgentStatus::Speaking));
                     let mut was_interrupted = false;
 
@@ -2535,6 +2550,9 @@ pub fn spawn_tts_worker(event_tx: StdSender<AgentEvent>, initial_voice: VoiceGen
                         set_tts_audio_level(0.0);
                         let _ = event_tx_ref.send(AgentEvent::StatusChanged(AgentStatus::Idle));
                         let _ = event_tx_ref.send(AgentEvent::TtsFinished);
+                        crate::ui::release_audio_duck_debounced(crate::ui::AUDIO_DUCK_DEBOUNCE);
+                    } else {
+                        crate::ui::release_audio_duck_immediate();
                     }
                 }
             }
@@ -2544,6 +2562,7 @@ pub fn spawn_tts_worker(event_tx: StdSender<AgentEvent>, initial_voice: VoiceGen
         if let Err(panic_err) = worker_res {
             eprintln!("[TTS Worker] Récupération suite à une erreur critique : {:?}", panic_err);
             set_tts_audio_level(0.0);
+            crate::ui::release_audio_duck_immediate();
             let _ = event_tx.send(AgentEvent::StatusChanged(AgentStatus::Idle));
             let _ = event_tx.send(AgentEvent::TtsFinished);
             std::thread::sleep(Duration::from_millis(100));

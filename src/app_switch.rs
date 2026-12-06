@@ -1482,7 +1482,6 @@ impl OverlayApp {
             self.open_keyboard_card();
         } else if lower.contains("caa") || lower.contains("pictogramme") {
             if self.is_aac_open() {
-                let vp_id = eframe::egui::ViewportId::from_hash_of("caa_board");
                 if let Some(card) = self.floating_cards.iter_mut().find(|c| c.id == "caa_board") {
                     card.open = false;
                 }
@@ -1507,7 +1506,6 @@ impl OverlayApp {
     }
 
     fn close_floating_card_by_id(&mut self, id: &str) {
-        let vp_id = eframe::egui::ViewportId::from_hash_of(id);
         if let Some(card) = self.floating_cards.iter_mut().find(|c| c.id == id) {
             card.open = false;
             if matches!(card.content, crate::floating_window::FloatingContentType::Subtitles { .. }) {
