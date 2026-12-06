@@ -296,6 +296,67 @@ impl OverlayApp {
         }
     }
 
+    /// Fait défiler le plus grand contenu principal scrollable (dans la fenêtre active ou Libertide),
+    /// qu'il possède le focus ou non.
+    pub fn scroll_main_content(&mut self, scroll_down: bool) {
+        self.stop_speaking();
+
+        let target_wid = self.switch_active_window_id
+            .or(self.numbered_last_hwnd)
+            .unwrap_or_else(|| self.get_libertide_window_id());
+
+        let is_libertide = self.is_libertide_window_id(target_wid);
+        let floating_card_match = self.find_floating_card_by_window_id(target_wid).cloned();
+
+        if is_libertide {
+            if let Some(ctx) = crate::automation::get_egui_context() {
+                let delta_y = if scroll_down { -120.0 } else { 120.0 };
+                ctx.input_mut(|i| {
+                    i.events.push(eframe::egui::Event::MouseWheel {
+                        unit: eframe::egui::MouseWheelUnit::Line,
+                        delta: eframe::egui::vec2(0.0, delta_y),
+                        modifiers: eframe::egui::Modifiers::NONE,
+                        phase: eframe::egui::TouchPhase::Move,
+                        source: eframe::egui::MouseWheelSource::Wheel,
+                    });
+                });
+                ctx.request_repaint();
+            }
+        } else if let Some(ref card) = floating_card_match {
+            if let Some(ctx) = crate::automation::get_egui_context() {
+                let vp_id = eframe::egui::ViewportId::from_hash_of(&card.id);
+                let delta_y = if scroll_down { -120.0 } else { 120.0 };
+                ctx.input_mut_for(vp_id, |i| {
+                    i.events.push(eframe::egui::Event::MouseWheel {
+                        unit: eframe::egui::MouseWheelUnit::Line,
+                        delta: eframe::egui::vec2(0.0, delta_y),
+                        modifiers: eframe::egui::Modifiers::NONE,
+                        phase: eframe::egui::TouchPhase::Move,
+                        source: eframe::egui::MouseWheelSource::Wheel,
+                    });
+                });
+                ctx.request_repaint_of(vp_id);
+            }
+        } else {
+            #[cfg(windows)]
+            {
+                let hwnd = windows::Win32::Foundation::HWND(target_wid as _);
+                if !hwnd.0.is_null() && !is_window_hung(hwnd) {
+                    crate::ui::scroll_largest_content_in_window(hwnd, scroll_down);
+                }
+            }
+            #[cfg(not(windows))]
+            {
+                crate::ui::scroll_largest_content_in_window(target_wid, scroll_down);
+            }
+        }
+
+        clear_screen_numbered_badges();
+        self.numbered_last_refresh = Instant::now() - Duration::from_millis(2200);
+
+        play_earcon(Earcon::Navigation);
+    }
+
     pub fn click_numbered_target_by_index(&mut self, idx: usize) {
         self.stop_speaking();
 

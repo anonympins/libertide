@@ -163,6 +163,8 @@ pub enum SwitchKeyEvent {
     ToggleVoice,
     Clear,
     Scroll,
+    ScrollUp,
+    ScrollDown,
     StopSpeech,
 }
 

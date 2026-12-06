@@ -6,7 +6,6 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 use std::sync::atomic::{AtomicBool, Ordering as AtomicOrdering};
 use std::sync::mpsc::Sender;
-use egui::TextBuffer;
 use serde::{Deserialize, Serialize};
 use llama_cpp_2::context::params::LlamaContextParams;
 use llama_cpp_2::llama_backend::LlamaBackend;
@@ -1608,8 +1607,6 @@ pub fn all_command_tags_prompt_list() -> String {
 
 /// Filtrage rapide des cas évidents (bruit pur, signal de micro, impulsions système)
 pub fn fast_classify_intent(query: &str, screen_hint: Option<&str>) -> Vec<CommandTag> {
-    let clean_query = query.trim();
-
     let lower = query.to_lowercase();
 
     let is_img_ext = |s: &str| -> bool {
@@ -2404,6 +2401,7 @@ RÈGLES DE NARRATION & COMPORTEMENT :
 - NON-RÉCITATION DE L'INTERFACE : Ne décris JAMAIS la structure de l'écran ni les contrôles (boutons, badges #N, menus) dans "narration".
 - FOND VS FORME : Intéresse-toi au sens/fond du contenu affiché, sans commenter les changements superficiels (onglets, focus) ni donner de conseils triviaux ("Pensez à sauvegarder").
 - BANNIS LES CLICHÉS : Proscris les formules de veille passive ("Je vois que tu travailles sur...", "L'horloge vient de..."). Sois naturel, vivant et concis.
+- RENOUVELLEMENT DES ANECDOTES : Si l'utilisateur demande une anecdote ou un fait curieux, INTERDICTION FORMELLE de recycler les clichés vus et revus (pieuvres aux trois cœurs, sang bleu des poulpes, miel impérissable, bananes). Choisis chaque fois un domaine différent et inattendu (histoire des sciences, astronomie, paléontologie, linguistique, inventions insolites, neurosciences).
 - ANALYSE D'ÉCRAN : Si l'utilisateur demande d'analyser, lire ou résumer l'écran/la fenêtre en cours, tu DOIS OBLIGATOIREMENT fournir la synthèse directement dans "narration" (actions: [], nextPass: false). Interdiction formelle de renvoyer une narration vide.
 - FORMATAGE MARKDOWN DU TEXTE : Tu peux formater la "narration" avec du Markdown soigné (listes à puces `- `, texte en **gras**, titres `### `, tableaux) pour rendre les éléments descriptifs plus lisibles.
 - LIENS D'ACTIONS INTERACTIFS : Pour proposer une action directement cliquable dans le texte, utilise le tag [link="action:Consigne"]Libellé[/link].
@@ -2820,6 +2818,7 @@ Règles QUESTIONS DE CONNAISSANCES, INTERACTIVITÉ & QUESTIONS RHÉTORIQUES (TAG
   -> Réponds de façon claire, pédagogique, vivante et bienveillante dans "narration" en {lang_name}.
   -> Renvoie STRICTEMENT "actions": [] et "next_passes": 0 (sauf si l'utilisateur demande explicitement d'ouvrir un site web ou une vidéo pour illustrer).
   -> INTERDICTION FORMELLE d'interagir ou de cliquer sur les fenêtres ouvertes à l'écran lorsqu'on te pose une question générale de connaissance ou de réflexion.
+  -> DIVERSITÉ DU SAVOIR : Varie continuellement tes sujets (exploration spatiale, paléontologie, archéologie, linguistique, mathématiques). Interdiction absolue de parler des pieuvres à trois cœurs ou du miel qui ne périme jamais.
 "#);
             }
             CommandTag::GeneralChitChat => {
@@ -4442,7 +4441,7 @@ impl LocalLlamaEngine {
         // 2. Singleton / Réutilisation d'instance existante en mémoire vive
         let cache_key = std::fs::canonicalize(&path_buf).unwrap_or_else(|_| path_buf.clone());
         {
-            let mut cache_guard = MODEL_CACHE.lock().unwrap_or_else(|e| e.into_inner());
+            let cache_guard = MODEL_CACHE.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(cache) = cache_guard.as_ref() {
                 if let Some(existing) = cache.get(&cache_key) {
                     if existing.gpu_enabled || requested_gpu_layers == 0 || existing.gpu_layers >= requested_gpu_layers {

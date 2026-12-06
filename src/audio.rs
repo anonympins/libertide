@@ -1034,7 +1034,6 @@ impl SpeakerDiarizer {
             return self.profiles.first().map(|p| p.id).unwrap_or(1);
         };
 
-        let mut best_id = None;
         let mut best_sim = -1.0f32;
         let mut second_best_sim = -1.0f32;
         let mut best_idx = 0;
@@ -1061,7 +1060,6 @@ impl SpeakerDiarizer {
                 second_best_sim = best_sim;
                 best_sim = sim;
                 best_idx = idx;
-                best_id = Some(p.id);
             } else if sim > second_best_sim {
                 second_best_sim = sim;
             }

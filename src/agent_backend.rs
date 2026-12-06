@@ -1511,7 +1511,7 @@ pub fn spawn_agent_backend(
                                                 start_idx = i + 1;
                                                 break;
                                             }
-                                            if (c == ':' && i >= 1 && slice_before.as_bytes()[i - 1].is_ascii_alphabetic()) {
+                                            if c == ':' && i >= 1 && slice_before.as_bytes()[i - 1].is_ascii_alphabetic() {
                                                 // Début de lecteur Windows type C:\
                                                 start_idx = i - 1;
                                                 break;

@@ -298,7 +298,6 @@ pub fn expand_aac_symbols_with_llm(symbols: &[AacPictogram], lang: &str, clear_a
     let sequence_str = symbol_labels.join(" + ");
     let fallback_phrase = format!("{}. S'il vous plaît.", symbol_labels.join(" "));
     let lang_str = lang.to_string();
-    let keys: Vec<&'static str> = symbols.iter().map(|s| s.key).collect();
 
     std::thread::spawn(move || {
 

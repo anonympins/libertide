@@ -3,7 +3,7 @@ use std::time::Duration;
 #[cfg(windows)]
 use windows::core::{w, Interface};
 #[cfg(windows)]
-use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
 #[cfg(windows)]
 use windows::Win32::Media::Audio::{
     eMultimedia, eRender, IAudioSessionControl2, IAudioSessionManager2,
@@ -42,12 +42,12 @@ use windows::Win32::UI::Accessibility::{
 #[cfg(windows)]
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     mouse_event, SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS,
-    KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, VIRTUAL_KEY,
+    KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP, MOUSEEVENTF_WHEEL, VIRTUAL_KEY,
 };
 #[cfg(not(windows))]
 pub use crate::automation::{AsWindowTarget, NumberedElementTarget, VIRTUAL_KEY};
 #[cfg(windows)]
-use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetClassNameW, GetWindowRect, GetWindowTextW, SetCursorPos};
+use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetClassNameW, GetWindowRect, GetWindowTextW, PostMessageW, SetCursorPos, WindowFromPoint, WM_MOUSEWHEEL};
 
 use crate::automation::{
     focus_browser_address_bar, force_foreground_window, format_url_for_navigation,
@@ -2445,6 +2445,164 @@ pub fn extract_scrollable_viewports_content(uia: &IUIAutomation, hwnd: HWND) -> 
         }
     }
     output
+}
+
+/// Trouve le plus grand contenu principal scrollable dans la fenêtre (même non focalisé)
+/// et le fait défiler vers le bas ou le haut de manière universelle.
+#[cfg(windows)]
+pub fn scroll_largest_content_in_window(hwnd: HWND, scroll_down: bool) -> bool {
+    if hwnd.0.is_null() || is_window_hung(hwnd) {
+        return false;
+    }
+
+    let mut r_win = RECT::default();
+    let has_win_rect = unsafe { GetWindowRect(hwnd, &mut r_win).is_ok() };
+    if !has_win_rect {
+        return false;
+    }
+
+    let mut best_area: i64 = 0;
+    let mut best_rect: Option<RECT> = None;
+    let mut best_pattern: Option<IUIAutomationScrollPattern> = None;
+
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        if let Ok(uia) = CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER) {
+            if let Ok(uia2) = uia.cast::<IUIAutomation2>() {
+                let _ = uia2.SetTransactionTimeout(200);
+                let _ = uia2.SetConnectionTimeout(200);
+            }
+
+            if let Ok(window_elem) = uia.ElementFromHandle(hwnd) {
+                // 1. Tester la fenêtre racine elle-même
+                if let Ok(p_unk) = window_elem.GetCurrentPattern(UIA_ScrollPatternId) {
+                    if let Ok(sp) = p_unk.cast::<IUIAutomationScrollPattern>() {
+                        let is_v = sp.CurrentVerticallyScrollable().map(|b| b.as_bool()).unwrap_or(false);
+                        let v_sz = sp.CurrentVerticalViewSize().unwrap_or(100.0);
+                        if is_v || v_sz < 100.0 {
+                            if let Ok(r) = window_elem.CurrentBoundingRectangle() {
+                                let w = (r.right - r.left).max(0) as i64;
+                                let h = (r.bottom - r.top).max(0) as i64;
+                                best_area = w * h;
+                                best_rect = Some(r);
+                                best_pattern = Some(sp);
+                            }
+                        }
+                    }
+                }
+
+                // 2. Parcourir les descendants pour identifier le conteneur scrollable le plus vaste
+                if let Ok(cond) = uia.ControlViewCondition() {
+                    if let Ok(elements) = window_elem.FindAll(TreeScope_Descendants, &cond) {
+                        let count = elements.Length().unwrap_or(0).clamp(0, 180);
+                        for i in 0..count {
+                            if let Ok(item) = elements.GetElement(i) {
+                                let ctype = item.CurrentControlType().unwrap_or_default();
+                                if ctype == UIA_ScrollBarControlTypeId {
+                                    continue;
+                                }
+
+                                let mut is_scrollable = false;
+                                let mut sp_opt = None;
+
+                                if let Ok(p_unk) = item.GetCurrentPattern(UIA_ScrollPatternId) {
+                                    if let Ok(sp) = p_unk.cast::<IUIAutomationScrollPattern>() {
+                                        let is_v = sp.CurrentVerticallyScrollable().map(|b| b.as_bool()).unwrap_or(false);
+                                        let v_sz = sp.CurrentVerticalViewSize().unwrap_or(100.0);
+                                        if is_v || v_sz < 100.0 {
+                                            is_scrollable = true;
+                                            sp_opt = Some(sp);
+                                        }
+                                    }
+                                }
+
+                                let is_doc_type = ctype == UIA_DocumentControlTypeId
+                                    || ctype == UIA_ListControlTypeId
+                                    || ctype == UIA_DataGridControlTypeId;
+
+                                if is_scrollable || is_doc_type {
+                                    if let Ok(r) = item.CurrentBoundingRectangle() {
+                                        let w = (r.right - r.left).max(0) as i64;
+                                        let h = (r.bottom - r.top).max(0) as i64;
+                                        let area = w * h;
+                                        if area > best_area && w > 80 && h > 80 {
+                                            best_area = area;
+                                            best_rect = Some(r);
+                                            best_pattern = sp_opt;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    let (cx, cy) = if let Some(r) = best_rect {
+        ((r.left + r.right) / 2, (r.top + r.bottom) / 2)
+    } else {
+        ((r_win.left + r_win.right) / 2, (r_win.top + r_win.bottom) / 2)
+    };
+
+    // 1. Défilement programmatique UIA (fonctionne même sans le focus)
+    let mut uia_scrolled = false;
+    if let Some(ref sp) = best_pattern {
+        let v_amount = if scroll_down {
+            windows::Win32::UI::Accessibility::ScrollAmount(4) // SmallIncrement
+        } else {
+            windows::Win32::UI::Accessibility::ScrollAmount(1) // SmallDecrement
+        };
+        let no_amount = windows::Win32::UI::Accessibility::ScrollAmount(2); // NoAmount
+        unsafe {
+            if sp.Scroll(no_amount, v_amount).is_ok() {
+                uia_scrolled = true;
+            }
+        }
+    }
+
+    // 2. Envoi du message WM_MOUSEWHEEL directement au contrôle sous (cx, cy)
+    let delta: i16 = if scroll_down { -240 } else { 240 };
+    let wparam = WPARAM(((delta as u16 as u32) << 16) as usize);
+    let lparam = LPARAM(((cy as u16 as u32) << 16 | (cx as u16 as u32)) as i32 as isize);
+    let pt = POINT { x: cx, y: cy };
+    let child_hwnd = unsafe { WindowFromPoint(pt) };
+    let target_w = if !child_hwnd.is_invalid() { child_hwnd } else { hwnd };
+
+    unsafe {
+        let _ = PostMessageW(target_w, WM_MOUSEWHEEL, wparam, lparam);
+    }
+
+    // 3. Repli physique si nécessaire
+    if !uia_scrolled {
+        unsafe {
+            mouse_event(MOUSEEVENTF_WHEEL, 0, 0, delta as i32, 0);
+        }
+    }
+
+    true
+}
+
+#[cfg(not(windows))]
+pub fn scroll_largest_content_in_window(_target: impl AsWindowTarget, scroll_down: bool) -> bool {
+    let rect = get_active_window_rect().unwrap_or([100, 100, 1200, 800]);
+    let cx = (rect[0] + rect[2]) / 2;
+    let cy = (rect[1] + rect[3]) / 2;
+    set_global_cursor_pos(cx, cy);
+
+    #[cfg(target_os = "macos")]
+    {
+        let key_code = if scroll_down { "121" } else { "116" };
+        let script = format!("tell application \"System Events\" to key code {key_code}");
+        let _ = std::process::Command::new("osascript").args(["-e", &script]).status();
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        let btn = if scroll_down { "5" } else { "4" };
+        let _ = std::process::Command::new("xdotool").args(["click", btn]).status();
+    }
+    true
 }
 
 #[cfg(windows)]

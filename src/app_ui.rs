@@ -2008,6 +2008,48 @@ impl OverlayApp {
                 (enter, space, next, prev)
             });
 
+        // Défilement par flèches Haut et Bas pour le plus grand contenu principal scrollable
+        if self.switch_access_mode && !is_typing {
+            let (egui_scroll_down, egui_scroll_up) = ctx.input(|i| {
+                let mut down = false;
+                let mut up = false;
+                for ev in &i.events {
+                    if let egui::Event::Key { key, pressed: true, .. } = ev {
+                        match key {
+                            egui::Key::ArrowDown | egui::Key::PageDown => down = true,
+                            egui::Key::ArrowUp | egui::Key::PageUp => up = true,
+                            _ => {}
+                        }
+                    }
+                }
+                (down, up)
+            });
+
+            if egui_scroll_down || egui_scroll_up {
+                ctx.input_mut(|i| {
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown);
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp);
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::PageDown);
+                    i.consume_key(egui::Modifiers::NONE, egui::Key::PageUp);
+                });
+            }
+
+            let do_scroll_down = egui_scroll_down || hook_events.contains(&SwitchKeyEvent::ScrollDown);
+            let do_scroll_up = egui_scroll_up || hook_events.contains(&SwitchKeyEvent::ScrollUp);
+
+            if do_scroll_down {
+                self.last_switch_input = Instant::now();
+                self.switch_last_tick = Instant::now();
+                self.scroll_main_content(true);
+                ctx.request_repaint();
+            } else if do_scroll_up {
+                self.last_switch_input = Instant::now();
+                self.switch_last_tick = Instant::now();
+                self.scroll_main_content(false);
+                ctx.request_repaint();
+            }
+        }
+
             let hook_nav_next = hook_events.contains(&SwitchKeyEvent::Next);
             let hook_nav_prev = hook_events.contains(&SwitchKeyEvent::Prev);
             let hook_select = hook_events.contains(&SwitchKeyEvent::Select);
@@ -2145,8 +2187,8 @@ impl OverlayApp {
                             egui::Key::Enter => enter = true,
                             egui::Key::Space => space = true,
                             egui::Key::Tab => tab = true,
-                            egui::Key::ArrowRight | egui::Key::ArrowDown => next = true,
-                            egui::Key::ArrowLeft | egui::Key::ArrowUp => prev = true,
+                            egui::Key::ArrowRight => next = true,
+                            egui::Key::ArrowLeft => prev = true,
                             _ => {}
                         },
                         egui::Event::Text(ref text) => {
@@ -2215,9 +2257,7 @@ impl OverlayApp {
                     i.consume_key(egui::Modifiers::NONE, egui::Key::Tab);
                     i.consume_key(egui::Modifiers::SHIFT, egui::Key::Tab);
                     i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowRight);
-                    i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowDown);
                     i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowLeft);
-                    i.consume_key(egui::Modifiers::NONE, egui::Key::ArrowUp);
                 });
             }
 
@@ -2644,54 +2684,8 @@ impl OverlayApp {
                 .corner_radius(egui::CornerRadius::same(12))
                 .inner_margin(egui::Margin::symmetric(10, 8))
                 .show(ui, |ui| {
-                    let inner_rect = ui.available_rect_before_wrap();
-                    let avatar_pos = egui::pos2(inner_rect.max.x - 20.0, inner_rect.center().y);
-                    self.draw_avatar(ui, avatar_pos, 14.0, time);
-
-                    let avatar_rect = egui::Rect::from_center_size(avatar_pos, egui::vec2(32.0, 32.0));
-                    let avatar_resp = ui.interact(avatar_rect, ui.scope_id().with("avatar_interact"), egui::Sense::click());
-                    let layer_id = ui.layer_id();
+                    let content_area = ui.available_rect_before_wrap();
                     let stop_speech_key = crate::keyboard_hook::vk_to_label(crate::keyboard_hook::KEY_BIND_STOP_SPEECH.load(Ordering::Relaxed));
-                    let avatar_label = if self.status == AgentStatus::Speaking {
-                        format!("{} [{}]", t!("ui.avatar_mute_tooltip"), stop_speech_key)
-                    } else {
-                        format!("Avatar Libertide ({:?})", self.status)
-                    };
-                    avatar_resp.widget_info(|| {
-                        egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), avatar_label.clone())
-                    });
-                    ui.memory_mut(|m| m.interested_in_focus(avatar_resp.id, layer_id));
-                    if avatar_resp.has_focus() {
-                        self.narrate_focused_widget(avatar_resp.id, &avatar_label, Some(&t!("roles.button")));
-                    }
-                    if avatar_resp.has_focus() {
-                        ui.painter().rect_stroke(
-                            avatar_rect.expand(3.0),
-                            egui::CornerRadius::same(16),
-                            egui::Stroke::new(2.0, theme.accent),
-                            egui::StrokeKind::Outside,
-                        );
-                    }
-                    let is_avatar_key_hit = avatar_resp.has_focus() && ui.input(|i| {
-                        i.events.iter().any(|ev| match ev {
-                            egui::Event::Key { key, pressed: true, repeat: false, .. } => *key == egui::Key::Space || *key == egui::Key::Enter,
-                            egui::Event::Text(t) => t == " " || t == "\n" || t == "\r",
-                            _ => false,
-                        })
-                    });
-                    if self.status == AgentStatus::Speaking {
-                        if avatar_resp.hovered() {
-                            ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
-                        }
-                        if avatar_resp.on_hover_text(format!("{} [{}]", t!("ui.avatar_mute_tooltip"), stop_speech_key)).clicked() || is_avatar_key_hit {
-                            self.stop_speaking();
-                        }
-                    }
-
-                    let content_area = egui::Rect::from_min_max(
-                        inner_rect.min,
-                        egui::pos2(inner_rect.max.x - 48.0, inner_rect.max.y),
-                    );
 
                     ui.scope_builder(egui::UiBuilder::new().max_rect(content_area), |ui| {
                         ui.vertical(|ui| {
@@ -2935,6 +2929,56 @@ impl OverlayApp {
                                     false,
                                     theme,
                                 );
+
+                                // Point rouge / Avatar décoratif intégré dans le coin supérieur de la zone de saisie
+                                let avatar_pos = egui::pos2(response.rect.max.x - 14.0, response.rect.min.y + 14.0);
+                                self.draw_avatar(ui, avatar_pos, 8.0, time);
+
+                                // Spectre sonore (mini equalizer) placé juste en dessous du point rouge
+                                let eq_rect = egui::Rect::from_center_size(
+                                    egui::pos2(avatar_pos.x, avatar_pos.y + 22.0),
+                                    egui::vec2(22.0, 16.0),
+                                );
+                                let audio_level = get_tts_audio_level().max(get_mic_audio_level());
+                                draw_mini_equalizer_at(ui.painter(), eq_rect, time, self.status, audio_level, theme);
+
+                                let avatar_rect = egui::Rect::from_center_size(avatar_pos, egui::vec2(22.0, 22.0));
+                                let avatar_resp = ui.interact(avatar_rect, ui.scope_id().with("avatar_interact"), egui::Sense::click());
+                                let layer_id = ui.layer_id();
+                                let avatar_label = if self.status == AgentStatus::Speaking {
+                                    format!("{} [{}]", t!("ui.avatar_mute_tooltip"), stop_speech_key)
+                                } else {
+                                    format!("Avatar Libertide ({:?})", self.status)
+                                };
+                                avatar_resp.widget_info(|| {
+                                    egui::WidgetInfo::labeled(egui::Role::Button, ui.is_enabled(), avatar_label.clone())
+                                });
+                                ui.memory_mut(|m| m.interested_in_focus(avatar_resp.id, layer_id));
+                                if avatar_resp.has_focus() {
+                                    self.narrate_focused_widget(avatar_resp.id, &avatar_label, Some(&t!("roles.button")));
+                                    ui.painter().rect_stroke(
+                                        avatar_rect.expand(2.0),
+                                        egui::CornerRadius::same(11),
+                                        egui::Stroke::new(1.8, theme.accent),
+                                        egui::StrokeKind::Outside,
+                                    );
+                                }
+                                let is_avatar_key_hit = avatar_resp.has_focus() && ui.input(|i| {
+                                    i.events.iter().any(|ev| match ev {
+                                        egui::Event::Key { key, pressed: true, repeat: false, .. } => *key == egui::Key::Space || *key == egui::Key::Enter,
+                                        egui::Event::Text(t) => t == " " || t == "\n" || t == "\r",
+                                        _ => false,
+                                    })
+                                });
+                                if self.status == AgentStatus::Speaking {
+                                    if avatar_resp.hovered() {
+                                        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                    }
+                                    if avatar_resp.on_hover_text(format!("{} [{}]", t!("ui.avatar_mute_tooltip"), stop_speech_key)).clicked() || is_avatar_key_hit {
+                                        self.stop_speaking();
+                                    }
+                                }
+
                                 if response.has_focus() {
                                     self.narrate_focused_widget(input_id, &hint, Some(&t!("roles.input")));
                                 }
@@ -2986,9 +3030,9 @@ impl OverlayApp {
 
                             // 2e rangée : Boutons d'action avec scroll horizontal automatique si débordement
                             ui.horizontal(|ui| {
-                                ui.spacing_mut().item_spacing.x = 4.0;
+                                ui.spacing_mut().item_spacing.x = 6.0;
 
-                                let avail_for_buttons = (ui.available_width() - 36.0).max(40.0);
+                                let avail_for_buttons = ui.available_width().max(40.0);
                                 egui::ScrollArea::horizontal()
                                     .id_salt("bottom_action_buttons_scroll")
                                     .max_width(avail_for_buttons)
@@ -3478,9 +3522,6 @@ impl OverlayApp {
                                         });
                                     });
 
-                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                    self.draw_mini_equalizer(ui, time);
-                                });
                             });
                         });
                     });

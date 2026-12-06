@@ -849,17 +849,19 @@ pub fn draw_avatar(
         AgentStatus::EmergencyStopped => 0.0f32,
     };
 
+    let scale = (base_radius / 14.0).clamp(0.4, 1.5);
+
     for i in 0..num_bars {
         let angle = (i as f32 / num_bars as f32) * std::f32::consts::TAU + (time as f32 * 0.7);
         let harmonic1 = ((time * (7.5 + (i % 4) as f64 * 2.0) + (i as f64 * 1.4)).sin() as f32).abs();
         let harmonic2 = ((time * 13.0 + (i as f64 * 2.2)).cos() as f32).abs();
-        let bar_len = (1.5 + (harmonic1 * 5.5 + harmonic2 * 4.0) * activity_level).clamp(1.5, 11.0);
+        let bar_len = (1.5 + (harmonic1 * 5.5 + harmonic2 * 4.0) * activity_level).clamp(1.5, 11.0) * scale;
         let dir = egui::vec2(angle.cos(), angle.sin());
-        let start = center + dir * (base_radius + 3.0);
-        let end = center + dir * (base_radius + 3.0 + bar_len);
+        let start = center + dir * (base_radius + 2.0 * scale);
+        let end = center + dir * (base_radius + 2.0 * scale + bar_len);
         let alpha = ((40.0 + 195.0 * activity_level * (harmonic1 * 0.6 + 0.4)) as u8).min(235);
         let bar_color = egui::Color32::from_rgba_unmultiplied(ring_base_color[0], ring_base_color[1], ring_base_color[2], alpha);
-        painter.line_segment([start, end], egui::Stroke::new(1.3, bar_color));
+        painter.line_segment([start, end], egui::Stroke::new(1.3 * scale, bar_color));
     }
 
     let ring_alpha_mult = if status == AgentStatus::Speaking || status == AgentStatus::Listening {
@@ -869,10 +871,10 @@ pub fn draw_avatar(
     };
 
     let rings = [
-        (base_radius + 26.0 + (wave * 6.0), egui::Color32::from_rgba_unmultiplied(ring_base_color[0], ring_base_color[1], ring_base_color[2], (35.0 * ring_alpha_mult) as u8), 1.5),
-        (base_radius + 18.0 + (wave * 4.0), egui::Color32::from_rgba_unmultiplied(ring_base_color[0], ring_base_color[1], ring_base_color[2], (60.0 * ring_alpha_mult) as u8), 1.8),
-        (base_radius + 10.0 + (wave * 2.5), egui::Color32::from_rgba_unmultiplied(ring_base_color[0], ring_base_color[1], ring_base_color[2], (110.0 * ring_alpha_mult) as u8), 2.0),
-        (base_radius + 2.0, egui::Color32::from_rgba_unmultiplied(ring_base_color[0].saturating_add(30), ring_base_color[1].saturating_add(30), ring_base_color[2], (180.0 * ring_alpha_mult) as u8), 2.2),
+        (base_radius + 16.0 * scale + (wave * 4.0 * scale), egui::Color32::from_rgba_unmultiplied(ring_base_color[0], ring_base_color[1], ring_base_color[2], (35.0 * ring_alpha_mult) as u8), 1.2 * scale),
+        (base_radius + 11.0 * scale + (wave * 2.5 * scale), egui::Color32::from_rgba_unmultiplied(ring_base_color[0], ring_base_color[1], ring_base_color[2], (60.0 * ring_alpha_mult) as u8), 1.4 * scale),
+        (base_radius + 6.0 * scale + (wave * 1.5 * scale), egui::Color32::from_rgba_unmultiplied(ring_base_color[0], ring_base_color[1], ring_base_color[2], (110.0 * ring_alpha_mult) as u8), 1.6 * scale),
+        (base_radius + 1.5 * scale, egui::Color32::from_rgba_unmultiplied(ring_base_color[0].saturating_add(30), ring_base_color[1].saturating_add(30), ring_base_color[2], (180.0 * ring_alpha_mult) as u8), 1.8 * scale),
     ];
 
     for (radius, color, stroke_width) in rings {
@@ -1180,13 +1182,21 @@ pub fn draw_twitch_filter_bar(
     changed
 }
 
-pub fn draw_mini_equalizer(ui: &mut egui::Ui, time: f64, status: AgentStatus, smoothed_audio_level: f32, theme: &ThemeColors) {
-    let (rect, _) = ui.allocate_exact_size(egui::vec2(28.0, 12.0), egui::Sense::hover());
-    let painter = ui.painter();
-
+pub fn draw_mini_equalizer_at(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    time: f64,
+    status: AgentStatus,
+    smoothed_audio_level: f32,
+    theme: &ThemeColors,
+) {
     let num_bars = 5;
     let bar_width = 3.0;
-    let spacing = 2.5;
+    let spacing = 1.5;
+    let height = rect.height();
+
+    let total_w = (num_bars as f32) * bar_width + ((num_bars - 1) as f32) * spacing;
+    let start_x = rect.min.x + ((rect.width() - total_w) / 2.0).max(0.0);
 
     let (base_color, activity_mult) = match status {
         AgentStatus::Speaking => (theme.accent, smoothed_audio_level),
@@ -1197,24 +1207,29 @@ pub fn draw_mini_equalizer(ui: &mut egui::Ui, time: f64, status: AgentStatus, sm
     };
 
     for i in 0..num_bars {
-        let x = rect.min.x + (i as f32) * (bar_width + spacing);
+        let x = start_x + (i as f32) * (bar_width + spacing);
         let h = if status == AgentStatus::EmergencyStopped {
             2.0
         } else if status == AgentStatus::Speaking || status == AgentStatus::Listening {
             let freq_mod = ((time * (9.0 + (i as f64) * 3.2) + (i as f64 * 1.5)).sin() as f32).abs();
             let bar_scale = 0.35 + 0.65 * freq_mod;
-            (2.5 + bar_scale * activity_mult * (rect.height() - 2.5)).clamp(2.5, rect.height())
+            (2.5 + bar_scale * activity_mult * (height - 2.5)).clamp(2.5, height)
         } else {
             let wave1 = ((time * 8.0 + (i as f64 * 1.6)).sin() as f32).abs();
             let wave2 = ((time * 15.0 + (i as f64 * 2.7)).cos() as f32).abs();
             let combined = (wave1 * 0.6 + wave2 * 0.4) * activity_mult;
-            (3.0 + combined * (rect.height() - 3.0)).clamp(2.5, rect.height())
+            (3.0 + combined * (height - 3.0)).clamp(2.5, height)
         };
         let bar_rect = egui::Rect::from_min_size(egui::pos2(x, rect.max.y - h), egui::vec2(bar_width, h));
         painter.rect_filled(bar_rect, egui::CornerRadius::same(1), base_color);
     }
 }
 
+pub fn draw_mini_equalizer(ui: &mut egui::Ui, time: f64, status: AgentStatus, smoothed_audio_level: f32, theme: &ThemeColors) {
+    let height = 18.0;
+    let (rect, _) = ui.allocate_exact_size(egui::vec2(28.0, height), egui::Sense::hover());
+    draw_mini_equalizer_at(ui.painter(), rect, time, status, smoothed_audio_level, theme);
+}
 pub fn normalize_for_command_match(text: &str) -> String {
     text.to_lowercase()
         .chars()
