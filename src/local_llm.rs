@@ -1696,297 +1696,6 @@ pub fn fast_classify_intent(query: &str, screen_hint: Option<&str>) -> Vec<Comma
         return vec![CommandTag::CrisisSupportAndSafety];
     }
 
-    // Détection immédiate sécurité et confidentialité / bouclier données privées
-    if lower.contains("presse-papier")
-        || lower.contains("presse papier")
-        || lower.contains("clipboard")
-        || lower.contains("verrouille l'écran")
-        || lower.contains("verrouille l écran")
-        || lower.contains("verrouille l'ordinateur")
-        || lower.contains("verrouille le pc")
-        || lower.contains("verrouille la session")
-        || lower.contains("verrouiller l'ordinateur")
-        || lower.contains("verrouiller le pc")
-        || lower.contains("verrouiller l'écran")
-        || lower.contains("verrouiller la session")
-        || lower.contains("lock screen")
-        || lower.contains("lock pc")
-        || lower.contains("lock workstation")
-    {
-        return vec![CommandTag::PrivacyAndDataShield];
-    }
-
-    // Détection pause ergonomique, fatigue oculaire ou musculaire
-    if lower.contains("pause ergonomique")
-        || lower.contains("pause écran")
-        || lower.contains("pause ecran")
-        || lower.contains("fatigue des yeux")
-        || lower.contains("yeux fatigués")
-        || lower.contains("yeux fatigues")
-        || lower.contains("mal aux yeux")
-        || lower.contains("mal au dos")
-        || lower.contains("reposer les yeux")
-        || lower.contains("règle 20-20-20")
-        || lower.contains("regle 20-20-20")
-        || lower.contains("ergonomic break")
-        || lower.contains("eye strain")
-    {
-        return vec![CommandTag::ErgonomicBreakAndFatigue, CommandTag::CareAndComfort];
-    }
-
-    // Détection immédiate VLM Visual Question Answering / Capchas / Schémas / Images / Lecture visuelle
-    let is_visual_vlm_query = lower.contains("que vois")
-        || lower.contains("que voi")
-        || lower.contains("tu vois")
-        || lower.contains("tu voi")
-        || lower.contains("qu'est-ce que tu vois")
-        || lower.contains("qu'est ce que tu vois")
-        || lower.contains("qu est ce que tu vois")
-        || lower.contains("qu'y a-t-il sur")
-        || lower.contains("qu est ce qu il y a sur")
-        || lower.contains("décris")
-        || lower.contains("decris")
-        || lower.contains("décrire")
-        || lower.contains("regarde")
-        || lower.contains("lis l'image")
-        || lower.contains("lis cette image")
-        || lower.contains("lis la photo")
-        || lower.contains("lire l'image")
-        || lower.contains("lire la photo")
-        || lower.contains("lis ce fichier")
-        || lower.contains("lire ce fichier")
-        || lower.contains("analyse l'image")
-        || lower.contains("analyse cette image")
-        || lower.contains("analyse la photo")
-        || lower.contains("analyse ce fichier")
-        || lower.contains("analyse le fichier")
-        || lower.contains("captcha")
-        || lower.contains("manuscrit");
-
-    if is_visual_vlm_query {
-        return vec![CommandTag::VisualQuestionAnswering, CommandTag::ScreenReadingOrSummary];
-    }
-
-    // Détection immédiate du démarrage automatique / autostart
-    if lower.contains("démarrage auto")
-        || lower.contains("demarrage auto")
-        || lower.contains("démarrage de windows")
-        || lower.contains("demarrage de windows")
-        || lower.contains("démarrage du pc")
-        || lower.contains("demarrage du pc")
-        || lower.contains("lancer au démarrage")
-        || lower.contains("lancer au demarrage")
-        || lower.contains("lance au démarrage")
-        || lower.contains("lance au demarrage")
-        || lower.contains("lancement au démarrage")
-        || lower.contains("lancement au demarrage")
-        || lower.contains("autostart")
-        || lower.contains("startup")
-        || lower.contains("start with windows")
-    {
-        return vec![CommandTag::AutostartManagement];
-    }
-
-    // Détection domotique multilingue (FR, EN, DE, ES, IT, PT, RU, JA, ZH)
-    const HOME_AUTO_KEYWORDS: &[&str] = &[
-        "lumière", "lumiere", "volet", "chauffage", "climatisation", "ventilateur", "lit médicalisé", "lit medicalise", "domotique", "home assistant", "matter",
-        "knx", "bacnet", "gtb", "gtc", "eib", "adresse de groupe", "télégramme", "consigne gtb",
-        "light", "lights", "lamp", "shutter", "shutters", "blind", "blinds", "thermostat", "heater", "smart home", "turn on", "turn off",
-        "licht", "rollladen", "rolladen", "heizung", "klimaanlage",
-        "luz", "luces", "persiana", "persianas", "calefaccion", "calefacción",
-        "luce", "luci", "tapparella", "tapparelle", "riscaldamento",
-        "ar condicionado", "aquecimento",
-        "свет", "жалюзи", "отопление", "умный дом",
-        "照明", "電気", "エアコン", "シャッター",
-        "灯", "窗帘", "空调", "智能家居",
-    ];
-
-    if lower.contains("mode sommeil")
-        || lower.contains("mode nuit")
-        || lower.contains("bonne nuit")
-        || lower.contains("je vais dormir")
-        || lower.contains("mode repas")
-        || lower.contains("mode travail")
-        || lower.contains("heure de manger")
-        || lower.contains("redresse le lit")
-        || lower.contains("redresser le lit")
-        || lower.contains("lit à plat")
-        || lower.contains("lit a plat")
-    {
-        return vec![CommandTag::HomeAutomation, CommandTag::CareAndComfort];
-    }
-
-    if HOME_AUTO_KEYWORDS.iter().any(|&kw| lower.contains(kw))
-        || (lower.contains("allume ") && (lower.contains("chambre") || lower.contains("salon") || lower.contains("bureau")))
-        || (lower.contains("éteins ") && (lower.contains("chambre") || lower.contains("salon") || lower.contains("bureau")))
-    {
-        return vec![CommandTag::HomeAutomation, CommandTag::CareAndComfort];
-    }
-
-    // Détection immédiate Communication Alternative et Augmentée (CAA) / ARASAAC
-    if lower.contains("caa")
-        || lower.contains("pictogramme")
-        || lower.contains("pictogrammes")
-        || lower.contains("arasaac")
-        || lower.contains("symbolstix")
-        || lower.contains("tableau de communication")
-        || lower.contains("grille de communication")
-        || lower.contains("non verbal")
-        || lower.contains("non-verbal")
-    {
-        return vec![CommandTag::AacSymbolCommunication, CommandTag::FloatingCardOrForm];
-    }
-
-    if lower.contains("twitch")
-        || lower.contains("streamer")
-        || lower.contains("stream twitch")
-        || lower.contains("chat twitch")
-        || lower.contains("live twitch")
-    {
-        return vec![CommandTag::TwitchStreamAndChat];
-    }
-
-    // Détection immédiate boîte à rythme / drum machine / instrument adapté
-    if lower.contains("boite a rythme")
-        || lower.contains("boîte à rythme")
-        || lower.contains("drum machine")
-        || lower.contains("rhythm box")
-        || lower.contains("caja de ritmos")
-        || lower.contains("drumcomputer")
-        || lower.contains("instrument")
-        || lower.contains("mini jeu musical")
-        || lower.contains("minijeu musical")
-        || lower.contains("music toy")
-        || lower.contains("mode musique")
-        || lower.contains("music mode")
-        || lower.contains("joue de la musique")
-        || lower.contains("play music")
-    {
-        return vec![CommandTag::RadioAndMusicStream, CommandTag::GeneralChitChat];
-    }
-
-    // Détection immédiate radio / webradio / stations
-    if lower.contains("station radio")
-        || lower.contains("station de radio")
-        || lower.contains("la radio")
-        || lower.contains("une radio")
-        || lower.contains("mets la radio")
-        || lower.contains("met la radio")
-        || lower.contains("écoute la radio")
-        || lower.contains("ecoute la radio")
-        || lower.contains("écouter la radio")
-        || lower.contains("ecouter la radio")
-        || lower.contains("france inter")
-        || lower.contains("france info")
-        || lower.contains("webradio")
-    {
-        return vec![CommandTag::RadioAndMusicStream, CommandTag::WebNavigateOrSearch];
-    }
-
-    // Détection immédiate des tâches planifiées, rappels, timers et chronomètres
-    if lower.contains("minuteur")
-        || lower.contains("minuterie")
-        || lower.contains("timer")
-        || lower.contains("timers")
-        || lower.contains("rappel")
-        || lower.contains("rappelle-moi")
-        || lower.contains("rappelle moi")
-        || lower.contains("alarme")
-        || lower.contains("alarmes")
-        || lower.contains("compte à rebours")
-        || lower.contains("compte a rebours")
-        || lower.contains("countdown")
-        || lower.contains("remind me")
-        || lower.contains("reminder")
-        || lower.contains("schedule")
-        || lower.contains("cron")
-        || (lower.contains("dans ") && (lower.contains(" minute") || lower.contains(" seconde") || lower.contains(" heure") || lower.contains(" min") || lower.contains(" sec")))
-        || (lower.contains("in ") && (lower.contains(" minute") || lower.contains(" second") || lower.contains(" hour") || lower.contains(" min") || lower.contains(" sec")))
-        || (lower.contains("toutes les ") && (lower.contains(" minute") || lower.contains(" heure")))
-        || (lower.contains("every ") && (lower.contains(" minute") || lower.contains(" hour")))
-    {
-        return vec![CommandTag::ScheduleTask];
-    }
-
-    // Détection immédiate des vols, billets d'avion et voyages (y compris avec coquilles)
-    if lower.contains("billet")
-        || lower.contains("vol ")
-        || lower.contains("vols")
-        || lower.contains(" de vol")
-        || lower.contains("avion")
-        || lower.contains("flight")
-        || lower.contains("voyage")
-        || lower.contains("aeroport")
-        || lower.contains("aéroport")
-        || lower.contains("airline")
-        || ((lower.contains("paeis") || lower.contains("paris")) && (lower.contains("new yoek") || lower.contains("new york")))
-    {
-        return vec![CommandTag::TravelAndFlightBooking, CommandTag::WebNavigateOrSearch];
-    }
-
-    // Détection immédiate d'analyse de page web ou d'écran
-    if lower.contains("analyse la page")
-        || lower.contains("analyse cette page")
-        || lower.contains("analyse ce site")
-        || lower.contains("analyse le site")
-        || lower.contains("analyse du site")
-        || lower.contains("analyse de la page")
-        || lower.contains("analyse l'ecran")
-        || lower.contains("analyse l'écran")
-        || lower.contains("analyse ecran")
-        || lower.contains("analyse écran")
-        || lower.contains("analyse l ecran")
-        || lower.contains("analyse l écran")
-        || lower.contains("analyser la page")
-        || lower.contains("analyser ce site")
-        || lower.contains("analyser l'écran")
-        || lower.contains("analyser l'ecran")
-        || lower.contains("de quoi parle la page")
-        || lower.contains("de quoi parle ce site")
-        || lower.contains("de quoi parle cet article")
-        || lower.contains("de quoi parle l'article")
-        || lower.contains("que dit la page")
-        || lower.contains("que dit le site")
-        || lower.contains("que dit cet article")
-        || lower.contains("résume la page")
-        || lower.contains("resume la page")
-        || lower.contains("résumer la page")
-        || lower.contains("resumer la page")
-        || lower.contains("résumé de la page")
-        || lower.contains("resume de la page")
-        || lower.contains("résume ce site")
-        || lower.contains("resume ce site")
-        || lower.contains("lis la page")
-        || lower.contains("lire la page")
-        || lower.contains("qu'est-ce qu'il y a sur la page")
-        || lower.contains("qu'y a-t-il sur la page")
-        || lower.contains("qu'est-ce qui est écrit")
-        || lower.contains("qu'est-ce qu'il y a d'écrit")
-        || lower.contains("qu'est-ce que tu vois")
-        || lower.contains("que vois-tu")
-        || lower.contains("webpage analysis")
-        || lower.contains("analyze page")
-        || lower.contains("analyze webpage")
-        || lower.contains("read page")
-        || lower.contains("summarize page")
-    {
-        return vec![CommandTag::WebpageAnalysis, CommandTag::ScreenReadingOrSummary];
-    }
-
-    // Si le contexte d'écran montre une page web active et que l'utilisateur pose une question dessus
-    if let Some(hint) = screen_hint {
-        let hint_lower = hint.to_lowercase();
-        let is_web = hint_lower.contains("[page web")
-            || hint_lower.contains("chrome")
-            || hint_lower.contains("firefox")
-            || hint_lower.contains("edge")
-            || hint_lower.contains("brave");
-
-        if is_web && (lower.contains("résume") || lower.contains("resume") || lower.contains("analyse") || lower.contains("explique") || lower.contains("c'est quoi") || lower.contains("qui est") || lower.contains("combien")) {
-            return vec![CommandTag::WebpageAnalysis, CommandTag::ScreenReadingOrSummary];
-        }
-    }
-
     // Bruit de micro et onomatopées isolées
     let trimmed_words: Vec<&str> = lower.split_whitespace().collect();
     if trimmed_words.is_empty()
@@ -2009,132 +1718,6 @@ pub fn fast_classify_intent(query: &str, screen_hint: Option<&str>) -> Vec<Comma
         return vec![CommandTag::UnintelligibleOrNoise];
     }
 
-    // Salutations et échanges de courtoisie évidents (sans verbe d'action)
-    const GREETINGS: &[&str] = &[
-        "salut", "bonjour", "bonsoir", "coucou", "hello", "hi", "hey", "yo",
-        "ca va", "ça va", "comment ca va", "comment ça va", "comment vas tu", "comment vas-tu",
-        "comment tu vas", "quoi de neuf", "bonne journee", "bonne journée",
-        "bonne soiree", "bonne soirée", "au revoir", "a plus", "à plus", "a bientot", "à bientôt",
-        "merci", "merci beaucoup", "de rien",
-    ];
-    let norm_query = query.trim().to_lowercase().replace(['?', '!', '.', ',', ';', ':'], "");
-    let norm_trimmed = norm_query.trim();
-    let has_action_verb = norm_trimmed.contains("ouvre")
-        || norm_trimmed.contains("ouvrir")
-        || norm_trimmed.contains("ferme")
-        || norm_trimmed.contains("fermer")
-        || norm_trimmed.contains("clique")
-        || norm_trimmed.contains("cliquer")
-        || norm_trimmed.contains("cherche")
-        || norm_trimmed.contains("recherche")
-        || norm_trimmed.contains("lance")
-        || norm_trimmed.contains("lancer")
-        || norm_trimmed.contains("mets");
-    if !has_action_verb && GREETINGS.iter().any(|&g| norm_trimmed == g || norm_trimmed.starts_with(&format!("{g} ")) || norm_trimmed.ends_with(&format!(" {g}"))) {
-        return vec![CommandTag::GeneralChitChat, CommandTag::ChattyAndEthicalCompanion];
-    }
-
-    // Commandes audio et volume évidentes (prioritaires et déterministes)
-    if norm_trimmed.contains("son")
-        || norm_trimmed.contains("volume")
-        || norm_trimmed.contains("mute")
-        || norm_trimmed.contains("silence")
-        || norm_trimmed.contains("chut")
-        || norm_trimmed.contains("audio")
-        || norm_trimmed.contains("plus fort")
-        || norm_trimmed.contains("moins fort")
-    {
-        if norm_trimmed.contains("coupe")
-            || norm_trimmed.contains("mute")
-            || norm_trimmed.contains("silence")
-            || norm_trimmed.contains("chut")
-        {
-            return vec![CommandTag::MuteAudio, CommandTag::SetVolumeOrMuteUnMute];
-        }
-        return vec![CommandTag::SetVolumeOrMuteUnMute, CommandTag::AudioSettings];
-    }
-
-    // Détection d'échec d'action / résilience (nécessité de refocus et reprise de contrôle)
-    if lower.contains("échec d'action")
-        || lower.contains("echec d'action")
-        || lower.contains("résilience agent")
-        || lower.contains("resilience agent")
-        || lower.contains("undo automatique")
-        || lower.contains("aucun élément")
-        || lower.contains("aucun element")
-        || lower.contains("aucun lien")
-        || lower.contains("non accessible")
-        || lower.contains("pas accessible")
-        || lower.contains("n'a pas fonctionné")
-        || lower.contains("pas fonctionné")
-        || lower.contains("n a pas fonctionne")
-    {
-        return vec![CommandTag::FocusWindow, CommandTag::ClickElementOrButton];
-    }
-
-    // Détection de changement ou focus de fenêtre
-    let has_focus_intent = lower.contains("focus la fenêtre")
-        || lower.contains("focus la fenetre")
-        || lower.contains("focus fenêtre")
-        || lower.contains("focus fenetre")
-        || lower.contains("focus window")
-        || lower.contains("focus sur")
-        || lower.contains("focus ")
-        || lower.starts_with("focus")
-        || lower.contains("change de fenêtre")
-        || lower.contains("change de fenetre")
-        || lower.contains("changer de fenêtre")
-        || lower.contains("changer de fenetre")
-        || lower.contains("bascule sur")
-        || lower.contains("basculer sur")
-        || lower.contains("passe sur la fenêtre")
-        || lower.contains("passe sur la fenetre")
-        || lower.contains("passer sur la fenêtre")
-        || lower.contains("passer sur la fenetre")
-        || lower.contains("passe sur ")
-        || lower.contains("passer sur ")
-        || lower.contains("va sur la fenêtre")
-        || lower.contains("va sur la fenetre")
-        || lower.contains("dans la fenêtre")
-        || lower.contains("dans la fenetre")
-        || lower.contains("sur la fenêtre")
-        || lower.contains("sur la fenetre")
-        || lower.contains("mets en premier plan")
-        || lower.contains("mettre en premier plan")
-        || lower.contains("au premier plan")
-        || lower.contains("affiche la fenêtre")
-        || lower.contains("affiche la fenetre")
-        || lower.contains("activer la fenêtre")
-        || lower.contains("activer la fenetre")
-        || lower.contains("refocus")
-        || lower.contains("fenêtre cachée")
-        || lower.contains("fenetre cachee")
-        || lower.contains("fenêtre masquée")
-        || lower.contains("fenetre masquee")
-        || lower.contains("en arrière-plan")
-        || lower.contains("en arriere-plan")
-        || lower.contains("en arrière plan");
-
-    if has_focus_intent {
-        let mut tags = vec![CommandTag::FocusWindow];
-        if lower.contains("écris") || lower.contains("ecris") || lower.contains("tape") || lower.contains("taper") || lower.contains("saisie") || lower.contains("saisir") || lower.contains("remplace") || lower.contains("efface") || lower.contains("write") {
-            tags.push(CommandTag::TextInputOrDictation);
-        }
-        if lower.contains("clique") || lower.contains("cliquer") || lower.contains("clic") || lower.contains("click") || lower.contains("bouton") || lower.contains("lien") || lower.contains("valide") || lower.contains("appuie") {
-            tags.push(CommandTag::ClickElementOrButton);
-        }
-        if lower.contains("cherche") || lower.contains("recherche") || lower.contains("google") || lower.contains("météo") || lower.contains("meteo") || lower.contains("search") || lower.contains("navigue") {
-            tags.push(CommandTag::WebNavigateOrSearch);
-        }
-        if lower.contains("lis") || lower.contains("lire") || lower.contains("résume") || lower.contains("resume") || lower.contains("analyse") {
-            tags.push(CommandTag::ScreenReadingOrSummary);
-        }
-        if lower.contains("son") || lower.contains("volume") || lower.contains("mute") {
-            tags.push(CommandTag::SetVolumeOrMuteUnMute);
-        }
-        return tags;
-    }
-
     // Détection directe des impulsions du compagnon proactif
     if lower.contains("[compagnon proactif") {
         if lower.contains("careandcomfort") {
@@ -2148,19 +1731,6 @@ pub fn fast_classify_intent(query: &str, screen_hint: Option<&str>) -> Vec<Comma
         } else {
             return vec![CommandTag::ChattyAndEthicalCompanion, CommandTag::CognitiveAndClarity];
         }
-    }
-
-    // Vérification de présence / test micro évident
-    if lower == "tu m'entends"
-        || lower == "tu m'entends ?"
-        || lower == "tu m entends"
-        || lower == "m'entends-tu"
-        || lower == "can you hear me"
-        || lower == "test micro"
-        || lower == "allo"
-        || lower == "allô"
-    {
-        return vec![CommandTag::KnowledgeAndQuestions];
     }
 
     Vec::new()
@@ -4901,7 +4471,11 @@ impl LocalLlamaEngine {
 
             let piece = vocab.token_to_piece(next_token, false, None);
             let piece_str = String::from_utf8_lossy(&piece);
-            if piece_str.contains("<|im_end|>") || piece_str.contains("<|eot_id|>") || piece_str.contains('\n') {
+            if piece_str.contains("<|im_end|>") || piece_str.contains("<|eot_id|>") {
+                output.push_str(&piece_str);
+                break;
+            }
+            if piece_str.contains('\n') && !output.trim().is_empty() {
                 output.push_str(&piece_str);
                 break;
             }
@@ -5080,7 +4654,7 @@ impl LocalLlamaEngine {
             ),
         };
 
-        if let Ok(raw_tags) = self.generate_fast(&formatted, 40) {
+        if let Ok(raw_tags) = self.generate_fast(&formatted, 64) {
             let parsed = parse_tags_from_response(&raw_tags);
             println!("[LLM Router] Classification LLM générée : \"{}\" -> {:?}", raw_tags.trim(), parsed);
             for t in parsed {
@@ -5163,6 +4737,13 @@ pub fn resolve_query_tags(query: &str, screen_hint: Option<&str>, active_tags: O
         if !fast.is_empty() {
             fast
         } else {
+            {
+                let lock = LOCAL_ENGINE.lock().unwrap_or_else(|e| e.into_inner());
+                if lock.is_none() {
+                    drop(lock);
+                    init_local_llm();
+                }
+            }
             let lock = LOCAL_ENGINE.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(ref engine) = *lock {
                 let tags = engine.classify_intent(clean, screen_hint, active_tags);
