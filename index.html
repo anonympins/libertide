@@ -1680,6 +1680,8 @@
     };
 
     let currentVersion = '0.9.4';
+    let availableDownloads = getDownloadUrls(currentVersion);
+    let assetsChecked = false;
 
     function getDownloadUrls(version) {
         const base = `https://github.com/anonympins/libertide/releases/download/libertide-${version}`;
@@ -1769,23 +1771,47 @@
         const targetLang = lang || document.documentElement.lang || 'fr';
         const labels = downloadLabels[targetLang] || downloadLabels.fr;
         const os = detectOS();
-        const urls = getDownloadUrls(currentVersion);
 
         const mainBtn = document.getElementById('main-download-btn');
         if (mainBtn) {
-            mainBtn.href = urls[os] || urls.windows;
-            const osName = labels[os] || labels.windows;
-            mainBtn.textContent = `${labels.prefix} ${osName}`;
+            let targetOs = os;
+            if (assetsChecked && !availableDownloads[targetOs]) {
+                targetOs = ['windows', 'linux', 'macos'].find(k => Boolean(availableDownloads[k])) || null;
+            }
+
+            if (targetOs && availableDownloads[targetOs]) {
+                mainBtn.href = availableDownloads[targetOs];
+                const osName = labels[targetOs] || labels.windows;
+                mainBtn.textContent = `${labels.prefix} ${osName}`;
+                mainBtn.style.display = 'inline-flex';
+            } else if (assetsChecked) {
+                mainBtn.style.display = 'none';
+            }
         }
 
         const winLink = document.getElementById('dl-link-win');
-        if (winLink) winLink.href = urls.windows;
+        if (winLink) {
+            winLink.style.display = (!assetsChecked || availableDownloads.windows) ? 'inline-flex' : 'none';
+            if (availableDownloads.windows) winLink.href = availableDownloads.windows;
+        }
+
         const macLink = document.getElementById('dl-link-mac');
-        if (macLink) macLink.href = urls.macos;
+        if (macLink) {
+            macLink.style.display = (!assetsChecked || availableDownloads.macos) ? 'inline-flex' : 'none';
+            if (availableDownloads.macos) macLink.href = availableDownloads.macos;
+        }
+
         const linuxLink = document.getElementById('dl-link-linux');
-        if (linuxLink) linuxLink.href = urls.linux;
+        if (linuxLink) {
+            linuxLink.style.display = (!assetsChecked || availableDownloads.linux) ? 'inline-flex' : 'none';
+            if (availableDownloads.linux) linuxLink.href = availableDownloads.linux;
+        }
 
         const otherLabel = document.getElementById('other-platforms-label');
+        const platformsContainer = document.getElementById('download-platforms');
+        const hasAnyPlatform = Boolean(availableDownloads.windows || availableDownloads.macos || availableDownloads.linux);
+        if (platformsContainer) platformsContainer.style.display = hasAnyPlatform ? 'flex' : 'none';
+
         if (otherLabel) otherLabel.textContent = labels.other;
 
         const verDisplay = document.getElementById('platform-version-display');
@@ -1801,12 +1827,28 @@
                     const clean = data.tag_name.replace(/^(libertide-|v)/i, '').trim();
                     if (clean) {
                         currentVersion = clean;
-                        updateDownloadLinks();
                     }
                 }
+
+                if (Array.isArray(data.assets)) {
+                    const winAsset = data.assets.find(a => a.name.includes('windows') && a.name.endsWith('.zip') && a.state === 'uploaded');
+                    const macAsset = data.assets.find(a => (a.name.includes('macos') || a.name.includes('darwin')) && a.state === 'uploaded');
+                    const linuxAsset = data.assets.find(a => a.name.includes('linux') && a.state === 'uploaded');
+
+                    availableDownloads = {
+                        windows: winAsset ? winAsset.browser_download_url : null,
+                        macos: macAsset ? macAsset.browser_download_url : null,
+                        linux: linuxAsset ? linuxAsset.browser_download_url : null
+                    };
+                    assetsChecked = true;
+                }
+                updateDownloadLinks();
+            } else {
+                assetsChecked = true;
+                updateDownloadLinks();
             }
         } catch (e) {
-            /* Fallback transparent sur 0.9.4 */
+            /* Fallback transparent */
         }
     }
 
