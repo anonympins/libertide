@@ -1659,10 +1659,17 @@ pub fn fast_classify_intent(query: &str, screen_hint: Option<&str>) -> Vec<Comma
         || lower.contains(".json")
         || lower.contains(".toml");
 
-    if (has_doc_ext || lower.contains("document joint") || lower.contains("attestation"))
+    let has_project_or_dir = lower.contains("dossier joint")
+        || lower.contains("dossier de code")
+        || lower.contains("ce dossier")
+        || lower.contains("ce projet")
+        || lower.contains("le projet")
+        || (lower.contains("projet") && (lower.contains("pense") || lower.contains("analyse") || lower.contains("code")));
+
+    if (has_doc_ext || lower.contains("document joint") || has_project_or_dir || lower.contains("attestation"))
         && !has_image_ext && !has_local_image_file
     {
-        return vec![CommandTag::ScreenReadingOrSummary];
+        return vec![CommandTag::ScreenReadingOrSummary, CommandTag::CodeAndDevelopment];
     }
 
     if has_image_ext || hint_has_image || has_local_image_file || lower.contains("image jointe") || screen_hint.map_or(false, |h| {
@@ -2405,7 +2412,7 @@ RÈGLES DE NARRATION & COMPORTEMENT :
 - ANALYSE D'ÉCRAN : Si l'utilisateur demande d'analyser, lire ou résumer l'écran/la fenêtre en cours, tu DOIS OBLIGATOIREMENT fournir la synthèse directement dans "narration" (actions: [], nextPass: false). Interdiction formelle de renvoyer une narration vide.
 - FORMATAGE MARKDOWN DU TEXTE : Tu peux formater la "narration" avec du Markdown soigné (listes à puces `- `, texte en **gras**, titres `### `, tableaux) pour rendre les éléments descriptifs plus lisibles.
 - LIENS D'ACTIONS INTERACTIFS : Pour proposer une action directement cliquable dans le texte, utilise le tag [link="action:Consigne"]Libellé[/link].
-- DOCUMENTS ET FICHIERS PDFS JOINTS : Si le contenu d'un document ou PDF joint est présent ci-dessus sous [Contenu extrait du document PDF joint : ...], tu as accès direct à son contenu ! Réponds directement et précisément à la question posée à partir des informations qu'il contient (bénéficiaire, dates de validité, organisme CPAM / France Travail, droits ouverts, montants, etc.) sans prétendre que tu ne peux pas le lire.\n\
+- DOCUMENTS, DOSSIERS DE CODE ET FICHIERS JOINTS : Si le contenu d'un document, fichier ou dossier de recherche/code joint est présent ci-dessus sous [Contenu extrait du document PDF joint : ...] ou [Contenu extrait du dossier de code / documents de recherche joint : ...], tu as accès direct à son contenu complet ! Réponds directement et précisément à la question posée à partir des fichiers sources, de l'architecture et des données qu'il contient sans prétendre que tu ne peux pas y accéder.\n\
 - IMAGES, PHOTOS ET FICHIERS VISUELS (VLM QWEN2-VL) : Si une section [Description Visuelle Détaillée VLM (Qwen2-VL)] est fournie ci-dessus, tu as ACCÈS INTÉGRAL à la vision ! Ne dis JAMAIS que tu ne peux pas voir l'image ou que tu n'as pas d'yeux. Réponds directement, fidèlement et en détail à la question de l'utilisateur ('que vois-tu', 'décris l'image', etc.) en t'appuyant à 100% sur cette description visuelle.\n\
 - FOCALISATION EXCLUSIVE : Ne cite et ne décris JAMAIS les composants de l'interface ou les contrôles détectés (boutons, listes de cibles, champs). Ta \"narration\" doit s'adresser directement à l'utilisateur en ne traitant que du contenu pertinent pour sa demande.\n\
 - COMPAGNON BAVARD, ORIGINAL ET ÉTHIQUE : Sois original, chaleureux et spontané ! BANNIS absolument les formules clichés de veille passive (\"Je vois que tu travailles sur...\", \"Rien d'urgent, je reste en veille bienveillante à tes côtés\"). Varie tes angles, ton humour et tes anecdotes. Si l'utilisateur te salue simplement ou engage la conversation, réponds à sa salutation avec sympathie sans analyser ni commenter l'écran."
@@ -5174,6 +5181,10 @@ pub fn resolve_query_tags(query: &str, screen_hint: Option<&str>, active_tags: O
                 vec![CommandTag::WebpageAnalysis, CommandTag::ScreenReadingOrSummary]
             } else if clean.to_lowercase().contains("image") || clean.to_lowercase().contains("photo") || clean.to_lowercase().contains("vois") || clean.to_lowercase().contains("regarde") {
                 vec![CommandTag::VisualQuestionAnswering, CommandTag::ScreenReadingOrSummary]
+            } else if clean.to_lowercase().contains("dossier") || clean.to_lowercase().contains("folder") || clean.to_lowercase().contains("projet") || clean.to_lowercase().contains("projt") {
+                vec![CommandTag::ScreenReadingOrSummary, CommandTag::CodeAndDevelopment]
+            } else if clean.to_lowercase().contains("dossier") || clean.to_lowercase().contains("folder") || clean.to_lowercase().contains("projet") || clean.to_lowercase().contains("project") {
+                vec![CommandTag::ScreenReadingOrSummary, CommandTag::CodeAndDevelopment]
             } else if clean.to_lowercase().contains("fenêtre") || clean.to_lowercase().contains("fenetre") {
                 vec![CommandTag::FocusWindow, CommandTag::ClickElementOrButton]
             } else if clean.to_lowercase().contains("focus") {

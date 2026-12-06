@@ -307,6 +307,172 @@ pub fn pick_file_dialog() -> Option<PathBuf> {
     None
 }
 
+/// Ouvre une boîte de dialogue native pour sélectionner un dossier (code, documents de recherche)
+#[cfg(windows)]
+pub fn pick_folder_dialog() -> Option<PathBuf> {
+    let ps_script = r#"[System.Reflection.Assembly]::LoadWithPartialName('System.Windows.Forms') | Out-Null; $f = New-Object System.Windows.Forms.FolderBrowserDialog; $f.Description = 'Sélectionner un dossier de code ou de documents de recherche'; $f.ShowNewFolderButton = $false; if ($f.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { Write-Output $f.SelectedPath }"#;
+    let out = std::process::Command::new("powershell")
+        .args(["-NoProfile", "-NonInteractive", "-STA", "-Command", ps_script])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    if out.status.success() {
+        let path_str = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if !path_str.is_empty() {
+            let p = PathBuf::from(path_str);
+            if p.is_dir() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+/// Inspecte récursivement un dossier de code ou de documents de recherche et génère une synthèse structurée avec le contenu des fichiers clés
+pub fn read_folder_summary_and_files(
+    folder: &Path,
+    max_total_chars: usize,
+) -> (String, Vec<PathBuf>) {
+    if !folder.is_dir() {
+        return (String::new(), Vec::new());
+    }
+
+    let mut out = String::new();
+    out.push_str(&format!("### Arborescence et contenu du dossier : \"{}\"\n", folder.display()));
+
+    let mut tree_lines = Vec::new();
+    let mut files_to_read = Vec::new();
+    let mut image_files = Vec::new();
+
+    let mut stack = vec![(folder.to_path_buf(), 0usize)];
+    let ignored_dirs = [
+        ".git", ".svn", ".hg", "target", "node_modules", "bower_components",
+        ".idea", ".vscode", "__pycache__", ".pytest_cache", ".mypy_cache",
+        ".ruff_cache", "dist", "build", "out", ".cache", ".next", ".nuxt",
+        "vendor", ".venv", "venv", "env", "coverage", ".gradle", ".cargo",
+        "site-packages", ".turbo", ".parcel-cache", "bin", "obj",
+        "models", "weights", "checkpoints", "artifacts", "tmp", "temp",
+    ];
+
+    while let Some((dir, depth)) = stack.pop() {
+        if depth > 4 {
+            continue;
+        }
+        let mut entries = match std::fs::read_dir(&dir) {
+            Ok(e) => e.flatten().collect::<Vec<_>>(),
+            Err(_) => continue,
+        };
+        entries.sort_by_key(|e| e.path());
+
+        for entry in entries {
+            let p = entry.path();
+            let fname = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+            if fname.starts_with('.') && fname != ".env" {
+                continue;
+            }
+
+            let indent = "  ".repeat(depth + 1);
+            if p.is_dir() {
+                if ignored_dirs.iter().any(|&ig| fname.eq_ignore_ascii_case(ig)) {
+                    tree_lines.push(format!("{indent}📁 {fname}/ (ignoré)"));
+                    continue;
+                }
+                tree_lines.push(format!("{indent}📁 {fname}/"));
+                stack.push((p, depth + 1));
+            } else if p.is_file() {
+                let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+                let fname_lower = fname.to_lowercase();
+
+                // Ignorer les fichiers minifiés, source-maps et verrous volumineux
+                if fname_lower.ends_with(".min.js")
+                    || fname_lower.ends_with(".min.css")
+                    || fname_lower.ends_with(".map")
+                    || fname_lower == "package-lock.json"
+                    || fname_lower == "pnpm-lock.yaml"
+                {
+                    continue;
+                }
+
+                let is_img = matches!(
+                    ext.as_str(),
+                    "png" | "jpg" | "jpeg" | "webp" | "bmp" | "svg" | "gif" | "tiff" | "ico"
+                );
+                if is_img {
+                    tree_lines.push(format!("{indent}🖼️ {fname}"));
+                    image_files.push(p);
+                } else {
+                    let is_readable = matches!(
+                        ext.as_str(),
+                        "rs" | "py" | "js" | "ts" | "tsx" | "jsx" | "c" | "cpp" | "h" | "hpp"
+                            | "java" | "go" | "html" | "css" | "json" | "toml" | "yaml" | "yml"
+                            | "md" | "txt" | "pdf" | "sh" | "sql" | "env" | "xml" | "csv"
+                    );
+                    if is_readable {
+                        tree_lines.push(format!("{indent}📄 {fname}"));
+                        files_to_read.push(p);
+                    } else {
+                        tree_lines.push(format!("{indent}📦 {fname}"));
+                    }
+                }
+            }
+        }
+    }
+
+    out.push_str("#### Arborescence des fichiers :\n");
+    let tree_preview: Vec<String> = tree_lines.into_iter().take(50).collect();
+    out.push_str(&tree_preview.join("\n"));
+    out.push_str("\n\n#### Contenu extrait des fichiers du dossier :\n");
+
+    let mut current_chars = out.len();
+    let mut files_included = 0;
+
+    for file_path in &files_to_read {
+        if current_chars >= max_total_chars {
+            out.push_str(&format!("\n[... {} autre(s) fichier(s) omis pour préserver le contexte]\n", files_to_read.len().saturating_sub(files_included)));
+            break;
+        }
+
+        let fname = file_path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        let ext = file_path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+
+        // Ignorer les fichiers trop volumineux (> 500 Ko) pour préserver le contexte et la RAM
+        if let Ok(meta) = file_path.metadata() {
+            if meta.len() > 500 * 1024 {
+                continue;
+            }
+        }
+
+        let content_opt = if ext == "pdf" {
+            read_pdf_text(file_path)
+        } else {
+            std::fs::read_to_string(file_path).ok()
+        };
+
+        if let Some(content) = content_opt {
+            let trimmed = content.trim();
+            if !trimmed.is_empty() {
+                let max_per_file = 3500;
+                let file_text = if trimmed.len() > max_per_file {
+                    let mut end = max_per_file;
+                    while end > 0 && !trimmed.is_char_boundary(end) {
+                        end -= 1;
+                    }
+                    format!("{}\n[...tronqué...]", &trimmed[..end])
+                } else {
+                    trimmed.to_string()
+                };
+
+                let block = format!("\n##### Fichier : `{fname}`\n```{ext}\n{file_text}\n```\n");
+                out.push_str(&block);
+                current_chars += block.len();
+                files_included += 1;
+            }
+        }
+    }
+
+    (out, image_files)
+}
+
 // ============================================================================
 // Coffre-Fort Portable Chiffré & Profils Utilisateurs Mobiles (Zero-Cloud Vault)
 // AES-256-GCM + PBKDF2-HMAC-SHA256 (Pur Rust)
@@ -979,6 +1145,44 @@ pub fn pick_file_dialog() -> Option<PathBuf> {
             if !path_str.is_empty() {
                 let p = PathBuf::from(path_str);
                 if p.is_file() {
+                    return Some(p);
+                }
+            }
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "macos")]
+pub fn pick_folder_dialog() -> Option<PathBuf> {
+    let script = "POSIX path of (choose folder with prompt \"Sélectionner un dossier de code ou de recherche\")";
+    let out = std::process::Command::new("osascript")
+        .args(["-e", script])
+        .output()
+        .ok()?;
+    if out.status.success() {
+        let path_str = String::from_utf8_lossy(&out.stdout).trim().to_string();
+        if !path_str.is_empty() {
+            let p = PathBuf::from(path_str);
+            if p.is_dir() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
+pub fn pick_folder_dialog() -> Option<PathBuf> {
+    if let Ok(out) = std::process::Command::new("zenity")
+        .args(["--file-selection", "--directory", "--title=Sélectionner un dossier de code ou de recherche"])
+        .output()
+    {
+        if out.status.success() {
+            let path_str = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            if !path_str.is_empty() {
+                let p = PathBuf::from(path_str);
+                if p.is_dir() {
                     return Some(p);
                 }
             }

@@ -140,14 +140,18 @@ pub fn render_attached_image_preview(ui: &mut egui::Ui, path: &std::path::Path, 
 }
 
 pub fn render_attached_file_chip(ui: &mut egui::Ui, path: &std::path::Path, theme: &ThemeColors) {
-    let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("fichier");
-    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
-    let icon = match ext.as_str() {
-        "pdf" => "📕",
-        "rs" | "py" | "js" | "ts" | "c" | "cpp" | "json" | "toml" => "💻",
-        "mp3" | "wav" | "ogg" | "flac" => "🎵",
-        "mp4" | "mkv" | "avi" => "🎬",
-        _ => "📄",
+    let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or_else(|| if path.is_dir() { "dossier" } else { "fichier" });
+    let icon = if path.is_dir() {
+        "📁"
+    } else {
+        let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+        match ext.as_str() {
+            "pdf" => "📕",
+            "rs" | "py" | "js" | "ts" | "c" | "cpp" | "json" | "toml" => "💻",
+            "mp3" | "wav" | "ogg" | "flac" => "🎵",
+            "mp4" | "mkv" | "avi" => "🎬",
+            _ => "📄",
+        }
     };
     let btn = egui::Button::new(
         egui::RichText::new(format!("{icon} {fname}"))
@@ -160,7 +164,12 @@ pub fn render_attached_file_chip(ui: &mut egui::Ui, path: &std::path::Path, them
     .corner_radius(egui::CornerRadius::same(6))
     .small();
 
-    if ui.add(btn).on_hover_text(format!("Fichier joint : {}\nCliquer pour ouvrir", path.display())).clicked() {
+    let tip = if path.is_dir() {
+        format!("Dossier joint (code / recherche) : {}\nCliquer pour ouvrir", path.display())
+    } else {
+        format!("Fichier joint : {}\nCliquer pour ouvrir", path.display())
+    };
+    if ui.add(btn).on_hover_text(tip).clicked() {
         let _ = crate::fs_util::open_path_with_default_app(&path.to_string_lossy());
     }
 }
@@ -815,7 +824,10 @@ impl OverlayApp {
         if let Some(ref attached) = attached_opt {
             let path_str = attached.to_string_lossy();
             if display_prompt.is_empty() {
-                display_prompt = if is_image_path(attached) {
+                display_prompt = if attached.is_dir() {
+                    let dname = attached.file_name().and_then(|n| n.to_str()).unwrap_or("dossier");
+                    format!("Analyse et explore le dossier « {dname} »")
+                } else if is_image_path(attached) {
                     "Analyse et décris cette image".to_string()
                 } else {
                     format!("Analyse et décris ce fichier joint ({})", attached.file_name().and_then(|n| n.to_str()).unwrap_or("document"))
@@ -2797,13 +2809,17 @@ impl OverlayApp {
                             if let Some(ref attached) = self.attached_file_path {
                                 ui.horizontal(|ui| {
                                     ui.spacing_mut().item_spacing.x = 4.0;
-                                    let fname = attached.file_name().and_then(|n| n.to_str()).unwrap_or("fichier");
-                                    let ext = attached.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
-                                    let icon = match ext.as_str() {
-                                        "png" | "jpg" | "jpeg" | "webp" | "bmp" | "svg" => "🖼️",
-                                        "pdf" => "📕",
-                                        "rs" | "py" | "js" | "ts" | "c" | "cpp" | "json" | "toml" => "💻",
-                                        _ => "📄",
+                                    let fname = attached.file_name().and_then(|n| n.to_str()).unwrap_or_else(|| if attached.is_dir() { "dossier" } else { "fichier" });
+                                    let icon = if attached.is_dir() {
+                                        "📁"
+                                    } else {
+                                        let ext = attached.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+                                        match ext.as_str() {
+                                            "png" | "jpg" | "jpeg" | "webp" | "bmp" | "svg" => "🖼️",
+                                            "pdf" => "📕",
+                                            "rs" | "py" | "js" | "ts" | "c" | "cpp" | "json" | "toml" => "💻",
+                                            _ => "📄",
+                                        }
                                     };
                                     let chip_btn = egui::Button::new(
                                         egui::RichText::new(format!("{icon} {fname} ✕"))
@@ -2816,7 +2832,12 @@ impl OverlayApp {
                                     .corner_radius(egui::CornerRadius::same(6))
                                     .small();
 
-                                    if ui.add(chip_btn).on_hover_text("Fichier joint pour l'analyse multimodale. Cliquer pour détacher.").clicked() {
+                                    let tip = if attached.is_dir() {
+                                        "Dossier joint pour l'analyse (code / documents de recherche). Cliquer pour détacher."
+                                    } else {
+                                        "Fichier joint pour l'analyse multimodale. Cliquer pour détacher."
+                                    };
+                                    if ui.add(chip_btn).on_hover_text(tip).clicked() {
                                         detach_file = true;
                                     }
                                 });
@@ -3167,10 +3188,10 @@ impl OverlayApp {
                                     }
                                 }
 
-                                // 2c. Joindre un fichier / Image (Multimodalité VLM)
+                                // 2c. Joindre un fichier ou une Image (Multimodalité VLM)
                                 let file_btn_id = ui.make_persistent_id("dwell_btn_attach_file");
                                 let file_prog = self.dwell_state.get_progress(file_btn_id);
-                                let is_file_attached = self.attached_file_path.is_some();
+                                let is_file_attached = self.attached_file_path.as_ref().map_or(false, |p| p.is_file());
                                 let file_sub = if is_file_attached { t!("ui.btn_file_attached").to_string() } else { t!("ui.btn_file").to_string() };
                                 let file_tooltip = t!("ui.btn_file_tooltip").to_string();
                                 let file_resp = render_accessible_icon_button(
@@ -3201,6 +3222,72 @@ impl OverlayApp {
                                         self.file_picker_rx = Some(rx);
                                         std::thread::spawn(move || {
                                             let res = crate::fs_util::pick_file_dialog();
+                                            let _ = tx.send(res);
+                                        });
+                                        play_earcon(Earcon::Navigation);
+                                    }
+                                }
+                                file_resp.context_menu(|ui| {
+                                    if ui.button("📄 Choisir un fichier ou une image...").clicked() {
+                                        if self.file_picker_rx.is_none() {
+                                            let (tx, rx) = std::sync::mpsc::channel();
+                                            self.file_picker_rx = Some(rx);
+                                            std::thread::spawn(move || {
+                                                let res = crate::fs_util::pick_file_dialog();
+                                                let _ = tx.send(res);
+                                            });
+                                            play_earcon(Earcon::Navigation);
+                                        }
+                                        ui.close();
+                                    }
+                                    if ui.button("📁 Choisir un dossier (code, docs de recherche)...").clicked() {
+                                        if self.file_picker_rx.is_none() {
+                                            let (tx, rx) = std::sync::mpsc::channel();
+                                            self.file_picker_rx = Some(rx);
+                                            std::thread::spawn(move || {
+                                                let res = crate::fs_util::pick_folder_dialog();
+                                                let _ = tx.send(res);
+                                            });
+                                            play_earcon(Earcon::Navigation);
+                                        }
+                                        ui.close();
+                                    }
+                                });
+
+                                // 2d. Joindre un dossier (Code source / Documents de recherche)
+                                let folder_btn_id = ui.make_persistent_id("dwell_btn_attach_folder");
+                                let folder_prog = self.dwell_state.get_progress(folder_btn_id);
+                                let is_folder_attached = self.attached_file_path.as_ref().map_or(false, |p| p.is_dir());
+                                let folder_sub = if is_folder_attached { "Dossier joint".to_string() } else { "Dossier".to_string() };
+                                let folder_tooltip = "Sélectionner un dossier complet (code source, documents de recherche, projets)...".to_string();
+                                let folder_resp = render_accessible_icon_button(
+                                    ui,
+                                    "📁",
+                                    &folder_sub,
+                                    &folder_tooltip,
+                                    is_folder_attached,
+                                    folder_prog,
+                                    Some(egui::Color32::from_rgb(255, 170, 0)),
+                                    Some(egui::Color32::from_rgb(255, 195, 40)),
+                                );
+                                let (folder_dwell, _) = self.dwell_state.update(folder_btn_id, folder_resp.hovered());
+                                if folder_resp.has_focus() {
+                                    folder_resp.scroll_to_me(Some(egui::Align::Center));
+                                    self.narrate_focused_widget(folder_resp.id, &folder_sub, Some(&t!("roles.button")));
+                                }
+                                let is_folder_key = folder_resp.has_focus() && ui.input(|i| {
+                                    i.events.iter().any(|ev| match ev {
+                                        egui::Event::Key { key, pressed: true, repeat: false, .. } => *key == egui::Key::Space || *key == egui::Key::Enter,
+                                        egui::Event::Text(t) => t == " " || t == "\n" || t == "\r",
+                                        _ => false,
+                                    })
+                                });
+                                if folder_resp.clicked() || folder_dwell || is_folder_key {
+                                    if self.file_picker_rx.is_none() {
+                                        let (tx, rx) = std::sync::mpsc::channel();
+                                        self.file_picker_rx = Some(rx);
+                                        std::thread::spawn(move || {
+                                            let res = crate::fs_util::pick_folder_dialog();
                                             let _ = tx.send(res);
                                         });
                                         play_earcon(Earcon::Navigation);
@@ -3546,12 +3633,19 @@ impl OverlayApp {
         if let Some(ref attached) = attached_opt {
             let path_str = attached.to_string_lossy();
             if display_text.is_empty() {
-                display_text = if is_image_path(attached) {
+                display_text = if attached.is_dir() {
+                    let dname = attached.file_name().and_then(|n| n.to_str()).unwrap_or("dossier");
+                    format!("Analyse et explore le dossier de code/recherche « {dname} »")
+                } else if is_image_path(attached) {
                     "Analyse et décris cette image".to_string()
                 } else {
                     format!("Analyse et décris ce fichier joint ({})", attached.file_name().and_then(|n| n.to_str()).unwrap_or("document"))
                 };
-                prompt_raw = format!("Analyse et décris ce fichier joint : \"{path_str}\"");
+                prompt_raw = if attached.is_dir() {
+                    format!("Analyse et explore le contenu de ce dossier : \"{path_str}\"")
+                } else {
+                    format!("Analyse et décris ce fichier joint : \"{path_str}\"")
+                };
             } else if !prompt_raw.contains(&*path_str) {
                 prompt_raw = format!("{} \"{}\"", prompt_raw.trim(), path_str);
             }

@@ -1248,6 +1248,7 @@ impl OverlayApp {
         btn_labels.extend_from_slice(&[
             ("Sous-titres en direct (💬)", "bouton"),
             ("Joindre un fichier (📎)", "bouton"),
+            ("Joindre un dossier (📁)", "bouton"),
             ("Mode Survol (🎯)", "bouton"),
             ("Réglages (⚙)", "bouton"),
             ("Effacer le contexte (🗑)", "bouton"),
@@ -1429,6 +1430,16 @@ impl OverlayApp {
                 self.stop_live_subtitles();
             } else {
                 self.start_live_subtitles(None);
+            }
+        } else if lower.contains("dossier") {
+            if self.file_picker_rx.is_none() {
+                let (tx, rx) = std::sync::mpsc::channel();
+                self.file_picker_rx = Some(rx);
+                std::thread::spawn(move || {
+                    let res = crate::fs_util::pick_folder_dialog();
+                    let _ = tx.send(res);
+                });
+                play_earcon(Earcon::Navigation);
             }
         } else if lower.contains("fichier") {
             if self.file_picker_rx.is_none() {
