@@ -274,7 +274,8 @@ impl StreamingJsonNarration {
                                 || rem_trimmed.starts_with("\"actions\"")
                                 || rem_trimmed.starts_with("actions")
                                 || rem_trimmed.starts_with("\"nextPass\"")
-                                || rem_trimmed.starts_with("\"next_pass\"");
+                                || rem_trimmed.starts_with("\"next_pass\"")
+                                || rem_trimmed.starts_with("\"next_passes\"");
 
                             if is_json_switch {
                                 consumed = idx;
@@ -839,6 +840,8 @@ pub fn execute_vlm_vqa_direct(prompt: &str) -> Result<String, String> {
     let resp = serde_json::json!({
         "narration": clean_vlm_description(trimmed),
         "nextPass": false,
+        "next_pass": false,
+        "next_passes": 0,
         "actions": [],
         "quick_suggestions": [
             "Peux-tu détailler davantage ?",
@@ -2147,18 +2150,20 @@ RÈGLES DE NARRATION & COMPORTEMENT :
 
 RÉPONSE STRICTEMENT EN UN SEUL OBJET JSON (SANS BALISES MARKDOWN) :
 {{
-  "narration": "Confirmation brève et naturelle (1-10 phrases) de ce que TU réalises. Jamais de guillemets doubles internes (utilise ').",
-  "nextPass": false,
+  "narration": "Confirmation brève et naturelle au présent de ce que tu réalises sur-le-champ. Jamais de guillemets doubles internes (utilise ').",
   "actions": [
-    {{"action": "click_button", "button_name": "Texte visible exact"}}
+    {{"action": "navigate_to_url", "url": "https://www.google.com/search?q=...", "target": "new_tab"}}
   ],
+  "nextPass": true,
   "quick_suggestions": ["...", "..."]
 }}
 
 avec comme règles json :
 - "actions" est une liste d'objets comportant obligatoirement la clé "action".
-- `nextPass: false` (ARRÊT IMMÉDIAT) : dès que l'objectif est atteint (information trouvée, média en lecture, formulaire validé, texte saisi, question/analyse répondue). Proscription formelle du sur-agir ou de clics au hasard.
-- `nextPass: true` : UNIQUEMENT pour une étape intermédiaire d'un plan non achevé (ex: clic pour charger une page, cookies à valider).
+- OBLIGATION D'ACTION : Si la consigne réclame une action concrète (aller sur un site, chercher, cliquer), le tableau "actions" NE DOIT JAMAIS être vide et "nextPass" DOIT valoir true.
+- INTERDICTION ABSOLUE D'AVOIR nextPass: true AVEC DES ACTIONS VIDES : Si "actions" est vide ([]), l'agent conclut que la tâche est terminée et INTERROMPT DÉFINITIVEMENT l'exécution (la passe suivante ne sera jamais jouée). Tu ne dois donc JAMAIS renvoyer "nextPass": true sans action dans "actions".
+- `nextPass: false` (ARRÊT DÉFINITIF) : UNIQUEMENT lorsque l'objectif final est complètement accompli, ou pour une simple question/salutation sans action.
+- `nextPass: true` (POURSUITE ACTIVE) : DÈS QU'UNE ACTION EST INITIÉE OU EN COURS (chargement de page, recherche lancée, étape intermédiaire).
 
 RÈGLES D'ACTION ET DE CIBLAGE :
 - Cible par texte court visible (ex: "Se connecter avec Google"), sans préfixe (#id, [bouton], [lien]) ni URL.
@@ -2175,16 +2180,31 @@ RÈGLES D'ACTION ET DE CIBLAGE :
         match tag {
             CommandTag::WebNavigateOrSearch => {
                 prompt.push_str(r#"
-Règles NAVIGATION WEB & RECHERCHE (TAG WEB_NAVIGATE_OR_SEARCH) :
-- RÈGLE D'INITIATIVE : Ne lance "navigate_to_url" QUE si l'utilisateur demande explicitement une recherche web, un site internet, la météo ou une navigation en ligne.
-- NAVIGATION VERS UNE URL EXPLICITE : Si la consigne contient une URL ou un nom de domaine (ex: 'https://...', 'http://...', 'domaine.com'), émets IMMÉDIATEMENT {"action": "navigate_to_url", "url": "URL_EXACTE", "target": "new_tab"} avec "next_passes": 3. INTERDICTION FORMELLE de commenter l'écran ou de chercher sur Google quand une URL est fournie !
-- RECHERCHE INITIALE UNIQUEMENT (Passe 1) : Si aucun onglet de recherche n'est encore ouvert, émets {"action": "navigate_to_url", "url": "https://www.google.com/search?q=...", "target": "new_tab"} avec "next_passes": 5.
-- INTERDICTION ABSOLUE DE RÉÉMETTRE "navigate_to_url" DÈS QUE LA RECHERCHE EST OUVERTE OU AFFICHÉE :
-  Dès la passe 2 ou dès que l'écran affiche une page de recherche (Google, etc.) ou une liste de résultats :
-  -> INTERDICTION FORMELLE de réémettre "navigate_to_url", de recharger l'URL ou d'ouvrir un nouvel onglet de recherche !
+Règles navigation web et recherche (tag WEB_NAVIGATE_OR_SEARCH) :
+ Les actions doivent toujours être définies, avec une action au minimum.
+- STRUCTURE JSON OBLIGATOIRE (TABLEAU ACTIONS OBLIGATOIRE) :
+  Exemples :
+  {
+    "narration": "J'ouvre la recherche Pages Jaunes...",
+    "actions": [
+      {"action": "navigate_to_url", "url": "https://www.google.com/search?q=pages+jaunes", "target": "new_tab"}
+    ],
+    "nextPass": true,
+    "quick_suggestions": ["Voir les coordonnées", "Afficher le numéro"]
+  }
+  ou
+    {
+    "narration": "J'ouvre le chat",
+    "actions": [
+      {"action": "click_element", "button_name": "Texte visible exact du bouton de chat"}
+    ],
+    "nextPass": false,
+    "quick_suggestions": ["Fermer le chat", "Nombre de connectés", "Résume les messages"]
+  }
+- INTERDICTION FORMELLE DE SAISIR LOCALEMENT : Tant que la page web cible n'est pas affichée à l'écran, INTERDICTION STRICTE d'utiliser "write_text", "focus_element" ou "nom_champ". Tu DOIS commencer par "navigate_to_url".
   -> Tu DOIS analyser directement les résultats visibles dans [État actuel de l'écran] ou [Page web - Corps textuel et résultats rendus] :
-     * Soit tu réponds directement à l'utilisateur avec le contenu trouvé
-     * Soit tu cliques sur le premier lien ou résultat pertinent avec "click_element" ou "click_button".
+     * Soit tu réponds directement à l'utilisateur avec le contenu trouvé ("nextPass": false)
+     * Soit tu cliques sur le premier lien ou résultat pertinent avec "click_element" ou "click_button" ("nextPass": true).
 - Accepte systématiquement les bannières cookies si présentes ("Tout accepter").
 - Ne clique JAMAIS sur les filtres/onglets génériques ("Actualités", "Vidéos", "Images", "Outils").
 - Pour revenir en arrière : {"action": "navigate_back"}.
@@ -2197,8 +2217,8 @@ Règles ANALYSE DE PAGE WEB (TAG WEBPAGE_ANALYSIS) :
 - L'utilisateur demande d'analyser, synthétiser ou expliquer la page ou le site affiché à l'écran.
 - Tu DOIS te focaliser en priorité absolue sur la fenêtre étiquetée 🎯 [FENÊTRE ACTIVE CIBLE PRINCIPALE (À ANALYSER EN PRIORITÉ)] et exploiter en priorité le contenu textuel sous [Page web - Corps textuel et résultats rendus]. Ignore les fenêtres secondaires d'arrière-plan et l'interface Libertide.
 - Rédige l'intégralité de ton analyse directement dans "narration" (2 à 4 phrases claires et concises).
-- INTERDICTION FORMELLE d'ouvrir une fenêtre volante ("show_floating_card") : délivre l'analyse uniquement dans "narration" avec "actions": [] et "next_passes": 0.
-- RÈGLE D'ARRÊT STRICT : Dès que l'analyse est rédigée dans "narration", renvoie STRICTEMENT "actions": [] et "next_passes": 0.
+- INTERDICTION FORMELLE d'ouvrir une fenêtre volante ("show_floating_card") : délivre l'analyse uniquement dans "narration" avec "actions": [] et "nextPass": false.
+- RÈGLE D'ARRÊT STRICT : Dès que l'analyse est rédigée dans "narration", renvoie STRICTEMENT "actions": [] et "nextPass": false.
 "#);
                 } else {
                     prompt.push_str(r#"
@@ -2206,7 +2226,7 @@ Règles ANALYSE DE PAGE WEB (TAG WEBPAGE_ANALYSIS) :
 - L'utilisateur demande d'analyser, synthétiser, expliquer ou extraire le contenu d'une page web ou d'un site affiché à l'écran.
 - Tu DOIS te focaliser sur la fenêtre étiquetée 🎯 [FENÊTRE ACTIVE CIBLE PRINCIPALE (À ANALYSER EN PRIORITÉ)] et exploiter en priorité la section [Page web - Corps textuel et résultats rendus] pour fournir une synthèse riche, structurée et précise. Ignore les fenêtres secondaires d'arrière-plan et l'interface Libertide.
 - Si le contenu est long ou structuré, projette une fenêtre volante Markdown via "show_floating_card" (card_type: "markdown", id: "analyse_page", title: "Analyse de la page", data: {"text": "..."}).
-- N'utilise "scroll" avec "next_passes": 1 QUE si l'information recherchée est manifestement tronquée et absente de l'écran actuel.
+- N'utilise "scroll" avec "nextPass": true QUE si l'information recherchée est manifestement tronquée et absente de l'écran actuel.
 "#);
                 }
             }
@@ -2216,14 +2236,14 @@ Règles NAVIGATION DANS LA PAGE WEB (TAG NAVIGATE_IN_WEBPAGE) :
 - FENÊTRE DU NAVIGATEUR EN ARRIÈRE-PLAN OU MASQUÉE : Si le navigateur web est recouvert ou caché par une autre application (ou par Libertide), ou si un clic a renvoyé "Aucun élément/lien correspondant trouvé", fais d'abord {"action": "focus_window", "title": "Nom/titre du navigateur (Chrome, Edge, Firefox)"} pour le replacer au premier plan avant d'interagir.
 - LIBELLÉS COURTS ET ÉPURÉS : Vise le libellé textuel le plus concis du lien ou résultat (ex: "Radio France" et JAMAIS "Radio France | Écoutez en ligne vos radios").
 - RÉFÉRENTIEL GOOGLE SEARCH : La page de résultats Google Search est le référentiel de départ. Tu dois tester et analyser les différents résultats fournis par Google.
-- Si Google affiche un encart météo / widget informatif direct en haut de page, lis-le et restitue la météo immédiatement dans "narration" en clôturant ("actions": [], "next_passes": 0).
+- Si Google affiche un encart météo / widget informatif direct en haut de page, lis-le et restitue la météo immédiatement dans "narration" en clôturant ("actions": [], "nextPass": false).
 - Si une consultation détaillée est demandée ou nécessaire, clique sur le premier site de résultats pertinent (ex: premier lien de météo) via "click_element". Si ce site ne convient pas ou est bloqué, fais "navigate_back" pour tester le résultat suivant dans Google.
 - Quand le navigateur est ouvert ou qu'une page web est atteinte : INTERDICTION FORMELLE de t'arrêter à la simple ouverture ! Tu DOIS naviguer DANS la page web.
 - Étape 1 : Valide immédiatement les bandeaux de consentement ou cookies ("Tout accepter", "Accepter tout", "Autoriser").
 - Étape 2 : Ferme les popups/bannières intrusives de notifications web ("Fermer", croix ✕, "Plus tard").
 - Étape 3 : Repère les contrôles interactifs pertinents (bouton "Écouter le direct", "Direct", "Play", station radio, lecteur [@audio:...] / [@video:...]) et clique dessus via "click_element" ou "click_button".
 - Étape 4 : Fais défiler la page avec "scroll" ("down") si les boutons ou contrôles de lecture ne sont pas visibles d'emblée.
-- Étape 5 : Tant que le flux audio n'est pas lancé ou que la page n'est pas traitée, continue avec "next_passes" > 0.
+- Étape 5 : Tant que le flux audio n'est pas lancé ou que la page n'est pas traitée, continue avec "nextPass": true.
 "#);
             }
             CommandTag::ClickElementOrButton => {
@@ -2284,7 +2304,7 @@ Règles ANALYSE DE DOCUMENTS, DOSSIERS & PROJETS JOINTS (TAG DOCUMENT_AND_FILE_A
 - IGNORER TOTALEMENT L'ÉCRAN : L'état d'écran et les applications en arrière-plan ne concernent pas cette analyse. Ne décris sous aucun prétexte les fenêtres ouvertes à l'écran.
 - INTERDICTION FORMELLE DE DIGRESSION : Ne raconte AUCUNE anecdote décalée ou fantaisiste. Concentre-toi à 100% sur l'architecture, le rôle des fichiers, la structure du projet et la réponse exacte à la consigne.
 - RESTITUTION SYNTHÉTIQUE ET STRUCTURÉE : Fournis une explication vivante, claire et hiérarchisée (Markdown autorisé) directement dans "narration".
-- ARRÊT IMMÉDIAT : Conclus impérativement avec "actions": [], "next_passes": 0.
+- ARRÊT IMMÉDIAT : Conclus impérativement avec "actions": [], "nextPass": false.
 "#);
             }
             CommandTag::FocusWindow => {
@@ -2294,10 +2314,10 @@ Règles FOCUS ET BASCULEMENT DE FENÊTRE (TAG FOCUS_WINDOW) :
   Si l'utilisateur demande d'agir sur ou dans une fenêtre spécifique (ex: "focus sur le Bloc-notes et écris...", "va sur Chrome et cherche...", "sur la fenêtre X clique...", "dans Edge ouvre..."), tu DOIS IMPÉRATIVEMENT émettre {"action": "focus_window", "title": "Titre exact de la fenêtre"} EN TOUTE PREMIÈRE ACTION dans le tableau "actions", avant toute autre action subséquente.
 - BASCULEMENT DE FENÊTRE SEUL :
   Si la demande consiste uniquement à changer de fenêtre ou l'amener au premier plan (ex: "mets Chrome en premier plan", "va sur la fenêtre Discord", "focus le bloc-notes", "passe sur VS Code") :
-  Émets l'action {"action": "focus_window", "title": "Titre exact de la fenêtre"} avec "actions": [{"action": "focus_window", "title": "..."}]. Dès que la fenêtre est au premier plan et qu'aucune autre commande n'a été demandée, conclus avec "next_passes": 0.
+  Émets l'action {"action": "focus_window", "title": "Titre exact de la fenêtre"} avec "actions": [{"action": "focus_window", "title": "..."}]. Dès que la fenêtre est au premier plan et qu'aucune autre commande n'a été demandée, conclus avec "nextPass": false.
 - ENCHAÎNEMENT D'ACTIONS APRÈS FOCUS :
   Si l'utilisateur a demandé d'effectuer des actions dans cette fenêtre (ex: taper du texte, cliquer sur un bouton/lien, lancer une recherche) :
-  NE T'ARRÊTE PAS après le focus de la fenêtre ! Place "focus_window" en premier dans "actions", enchaîne avec la première action demandée dans cette fenêtre (ou prévois "next_passes" > 0 pour l'exécuter dès que la fenêtre sera en premier plan).
+  NE T'ARRÊTE PAS après le focus de la fenêtre ! Place "focus_window" en premier dans "actions", enchaîne avec la première action demandée dans cette fenêtre (ou prévois "nextPass": true pour l'exécuter dès que la fenêtre sera en premier plan).
 - FENÊTRES COUVERTES OU CACHÉES :
   Si un contrôle cible est masqué ou n'a pas répondu, utilise impérativement "focus_window" pour ramener la bonne fenêtre au premier plan avant d'interagir.
 - INTERDICTION FORMELLE d'utiliser "open_app" ou de relancer le logiciel si sa fenêtre est déjà présente dans [État actuel de l'écran] : utilise toujours "focus_window".
@@ -2319,8 +2339,8 @@ Règles LECTURE & RÉSUMÉ D'ÉCRAN :
 - Analyse en priorité absolue la fenêtre étiquetée 🎯 [FENÊTRE ACTIVE CIBLE PRINCIPALE (À ANALYSER EN PRIORITÉ)], en ignorant les fenêtres secondaires en arrière-plan et l'interface Libertide.
 - Concentre-toi UNIQUEMENT sur le sujet de fond et ce dont parle le texte/document. Ne mentionne jamais les menus, barres d'outils, onglets ou métadonnées de l'application.
 - Résume clairement ce que fait la fenêtre en cours ou le contenu de l'écran directement dans le champ "narration".
-- INTERDICTION FORMELLE d'ouvrir une fenêtre volante ("show_floating_card") : formule ton résumé directement dans "narration" avec "actions": [] et "next_passes": 0.
-- RÈGLE D'ARRÊT STRICT : Dès que le résumé est donné dans "narration", l'objectif est atteint : termine impérativement avec "actions": [], "next_passes": 0.
+- INTERDICTION FORMELLE d'ouvrir une fenêtre volante ("show_floating_card") : formule ton résumé directement dans "narration" avec "actions": [] et "nextPass": false.
+- RÈGLE D'ARRÊT STRICT : Dès que le résumé est donné dans "narration", l'objectif est atteint : termine impérativement avec "actions": [], "nextPass": false.
 "#);
                 } else {
                 prompt.push_str(r#"
@@ -2331,7 +2351,7 @@ Règles LECTURE & RÉSUMÉ D'ÉCRAN :
 - Restitution riche et descriptive : décris l'organisation de l'écran, les sections visibles et le contenu textuel essentiel pour offrir une autonomie totale aux personnes malvoyantes.
 - Lecture fichier/éditeur : "read_editor_content" (extrait le texte de l'éditeur actif).
 - Résumé : projette une fenêtre volante Markdown via "show_floating_card" (card_type: "markdown", id: "resume_page", title: "Résumé", data: {"text": "..."}).
-- RÈGLE D'ARRÊT STRICT : Dès que la lecture ou le résumé est transmis dans "narration" ou projeté via "show_floating_card", l'objectif est atteint : termine impérativement avec "actions": [], "next_passes": 0.
+- RÈGLE D'ARRÊT STRICT : Dès que la lecture ou le résumé est transmis dans "narration" ou projeté via "show_floating_card", l'objectif est atteint : termine impérativement avec "actions": [], "nextPass": false.
 - Défilement : "scroll" ("direction": "down"|"up"|"top"|"bottom", amount: 1).
 "#);
                 }
@@ -2365,7 +2385,7 @@ Règles SOUS-TITRES EN DIRECT :
             CommandTag::EmergencyOrHealth => {
                 prompt.push_str(r#"
 Règles URGENCE & SANTÉ :
-- Alerte explicite : "next_passes": 15, appelle "mute_audio", envoie les messages/appels d'urgence, rappelle 15/18/112.
+- Alerte explicite : "nextPass": true, appelle "mute_audio", envoie les messages/appels d'urgence, rappelle 15/18/112.
 - Didascalies/doute (*gémissements*) : garde "actions": [], demande confirmation dans quick_suggestions.
 "#);
             }
@@ -2399,23 +2419,23 @@ Règles SOIN, CONFORT & SOUTIEN AIDANT (PERTE D'AUTONOMIE / PARALYSIE) :
                 prompt.push_str(r#"
 Règles ACCESSIBILITÉ COGNITIVE & FALC (FACILE À LIRE ET À COMPRENDRE) :
 - Règle des phrases courtes : 15 mots maximum par phrase, vocabulaire limpide et familier, aucune abréviation ni jargon technique.
-- Une seule information à la fois : décompose toute démarche complexe en étapes uniques successives ("next_passes": 1 à la fois).
+- Une seule information à la fois : décompose toute démarche complexe en étapes uniques successives ("nextPass": true à chaque étape).
 - Dans "quick_suggestions", propose 2 à 3 réponses directes et évidentes (ex: ["Oui", "Non", "Étape suivante"]).
 "#);
             }
             CommandTag::RadioAndMusicStream => {
                 prompt.push_str(r#"
 Règles STRATÉGIE RADIO & STREAMING AUDIO :
-- RECHERCHE WEB IMMÉDIATE SANS BLA-BLA NI CONSEIL PASSIF : Si l'utilisateur demande d'écouter la radio ou de la musique, INTERDICTION FORMELLE d'interagir avec les fenêtres locales, éditeurs de code (VS Code, terminal) ou menus actuellement affichés à l'écran. Émets IMMÉDIATEMENT une action "navigate_to_url" vers Google Search pour trouver le flux avec "next_passes": 5.
-- CHOIX AUTONOME EN CAS DE CONSIGNE OUVERTE : Si l'utilisateur ne précise pas la station (ex: "met une station radio", "mets la radio", "mets de la musique") : INTERDICTION ABSOLUE de refuser ou de demander des précisions. CHOISIS IMMÉDIATEMENT toi-même une grande station généraliste ou musicale (ex: France Inter ou FIP) et lance directement la recherche Google : {"action": "navigate_to_url", "url": "https://www.google.com/search?q=ecouter+france+inter+en+direct", "target": "new_tab"} avec "next_passes": 5.
+- RECHERCHE WEB IMMÉDIATE SANS BLA-BLA NI CONSEIL PASSIF : Si l'utilisateur demande d'écouter la radio ou de la musique, INTERDICTION FORMELLE d'interagir avec les fenêtres locales, éditeurs de code (VS Code, terminal) ou menus actuellement affichés à l'écran. Émets IMMÉDIATEMENT une action "navigate_to_url" vers Google Search pour trouver le flux avec "nextPass": true.
+- CHOIX AUTONOME EN CAS DE CONSIGNE OUVERTE : Si l'utilisateur ne précise pas la station (ex: "met une station radio", "mets la radio", "mets de la musique") : INTERDICTION ABSOLUE de refuser ou de demander des précisions. CHOISIS IMMÉDIATEMENT toi-même une grande station généraliste ou musicale (ex: France Inter ou FIP) et lance directement la recherche Google : {"action": "navigate_to_url", "url": "https://www.google.com/search?q=ecouter+france+inter+en+direct", "target": "new_tab"} avec "nextPass": true.
 - STATION SPÉCIFIQUE (France Inter, RTL, FIP, NRJ, etc.) : Lance directement la recherche Google correspondante : {"action": "navigate_to_url", "url": "https://www.google.com/search?q=ecouter+[nom+station]+en+direct", "target": "new_tab"}.
-- BOÎTE À RYTHME & INSTRUMENT ADAPTÉ : Si l'utilisateur demande la boîte à rythme, un instrument musical adapté, un mini-jeu musical ou de faire du rythme/des sons : utilise l'action {"action": "show_floating_card", "id": "instrument_toy", "title": "🎵 Boîte à Rythme & Instrument", "card_type": "instrument", "data": {}} avec next_passes: 0.
+- BOÎTE À RYTHME & INSTRUMENT ADAPTÉ : Si l'utilisateur demande la boîte à rythme, un instrument musical adapté, un mini-jeu musical ou de faire du rythme/des sons : utilise l'action {"action": "show_floating_card", "id": "instrument_toy", "title": "🎵 Boîte à Rythme & Instrument", "card_type": "instrument", "data": {}} avec "nextPass": false.
 - Étape 1 : Lancement de la recherche Google directe via "navigate_to_url" (ex: "https://www.google.com/search?q=ecouter+france+inter+en+direct").
 - Étape 2 (Bannière cookies & Focus) : Si le navigateur n'est pas actif ou si le clic précédent a échoué, remets-le au premier plan avec {"action": "focus_window", "title": "Chrome"} (ou le nom du navigateur détecté). Dès l'arrivée, clique systématiquement sur le bouton d'acceptation ("Tout accepter", "Accepter").
 - Étape 3 (Ciblage court) : Pour cliquer sur le résultat de recherche, utilise UNIQUEMENT le nom court de la station ou du site (ex: "Radio France" ou "France Inter", SURTOUT PAS le titre complet avec pipes "Radio France | Écoutez...").
 - Étape 4 (Lancement audio) : Cherche et clique sur le bouton de lecture en direct ("Écouter le direct", "Direct", "Play", "Lecture") ou sur l'élément [@audio:...] / [@video:...].
 - Étape 5 (Anti-terminal) : N'ouvre JAMAIS de console pour le son. Règle le volume avec "set_volume" ou "accessibility_shortcut": "space".
-- Étape 5 (Clôture) : Dès que le flux audio démarre, ARRÊTE les passes ("actions": [], "next_passes": 0) et confirme oralement la station en cours dans "narration".
+- Étape 5 (Clôture) : Dès que le flux audio démarre, ARRÊTE les passes ("actions": [], "nextPass": false) et confirme oralement la station en cours dans "narration".
 "#);
             }
             CommandTag::TravelAndFlightBooking => {
@@ -2427,7 +2447,7 @@ Règles STRATÉGIE BILLETS D'AVION & RECHERCHE DE VOLS :
 - Étape 3 (Tableau comparatif structuré) : Dès que les tarifs, compagnies et horaires apparaissent à l'écran :
   * Projette le comparatif via "show_floating_card" (card_type: "table", id: "comparatif_vols", title: "Comparatif des vols", ...).
   * Récapitule les 2 ou 3 meilleures offres directement dans "narration".
-  * Termine impérativement avec "actions": [] et "next_passes": 0.
+  * Termine impérativement avec "actions": [] et "nextPass": false.
 "#);
             }
             CommandTag::BrowserTabNavigation => {
@@ -2459,7 +2479,7 @@ Règles STRATÉGIE E-COMMERCE & ACHATS EN LIGNE :
 - Étape 4 (Ajout panier & Consultation) : Clique sur "Ajouter au panier", puis "Voir le panier" / "Commander".
 - Étape 5 (GARDE-FOU STRICT DE PAIEMENT) : Dès que l'écran atteint l'étape de validation finale ou de paiement ("Payer", "Valider la commande", saisie CB) :
   -> INTERDICTION FORMELLE de cliquer sur payer ou de renseigner des coordonnées bancaires de manière autonome !
-  -> STOPPE IMMÉDIATEMENT : renvoie "actions": [] et "next_passes": 0.
+  -> STOPPE IMMÉDIATEMENT : renvoie "actions": [] et "nextPass": false.
   -> Récapitule dans "narration" : articles du panier, quantités, montant total TTC, adresse de livraison.
   -> Propose dans "quick_suggestions" : ["Confirmer et payer", "Modifier le panier", "Annuler"].
 "#);
@@ -2505,7 +2525,7 @@ Règles VIDÉOS, FILMS, SÉRIES & DIVERTISSEMENT :
   * Basculer en plein écran : "accessibility_shortcut": "f".
   * Couper / remettre le son : "accessibility_shortcut": "m" ou "mute_audio".
   * Régler le volume : "set_volume" ("up"|"down").
-- ARRÊT STRICT SUR OBJECTIF : Dès que la vidéo est lancée et en cours de lecture, STOPPE IMMÉDIATEMENT les passes ("actions": [], "next_passes": 0) pour laisser l'utilisateur regarder tranquillement.
+- ARRÊT STRICT SUR OBJECTIF : Dès que la vidéo est lancée et en cours de lecture, STOPPE IMMÉDIATEMENT les passes ("actions": [], "nextPass": false) pour laisser l'utilisateur regarder tranquillement.
 "#);
             }
             CommandTag::LockedInAndEyeTracking => {
@@ -2533,7 +2553,7 @@ Règles SANCTUAIRE SENSORIEL & CALME COGNITIF (AUTISME / TSA / SURCHARGE SENSORI
 - L'utilisateur est en surcharge sensorielle, crise de panique, shutdown autistique ou a besoin d'apaisement immédiat.
 - Règle 1 (Silence et dépouillement immédiats) : Émets IMMÉDIATEMENT "mute_audio" pour stopper tout flux sonore parasite (vidéos web en autoplay, musique, bruits d'arrière-plan).
 - Règle 2 (Voix et phrasé doux) : Formule une "narration" très courte (1 à 2 phrases max), avec un ton calme, neutre, prévisible et rassurant. Aucune formule anxiogène, aucun point d'exclamation multiple.
-- Règle 3 (Une seule micro-tâche) : Découpe la réalité en une seule micro-étape à la fois ("next_passes": 1). Ne propose jamais plus de 2 choix évidents dans "quick_suggestions" (ex: ["Continuer doucement", "Tout fermer et repos"]).
+- Règle 3 (Une seule micro-tâche) : Découpe la réalité en une seule micro-étape à la fois ("nextPass": true). Ne propose jamais plus de 2 choix évidents dans "quick_suggestions" (ex: ["Continuer doucement", "Tout fermer et repos"]).
 - Règle 4 (Élimination du chaos visuel) : Si une page web clignote ou est surchargée de publicités, ferme-la ("navigate_back") ou projette une carte épurée 'markdown' dépouillée.
 "#);
             }
@@ -2551,7 +2571,7 @@ Règles COMMUNICATION ALTERNATIVE & AMÉLIORÉE (CAA / APHASIE / NON-VERBAL / PI
 Règles ALERTE SOIGNANT & SOINS VITAUX DU QUOTIDIEN (ASPIRATION / POSTURE / DOULEUR / RESPIRATION) :
 - Gestion des besoins physiologiques critiques ne relevant pas forcément du 15/SAMU mais nécessitant l'intervention immédiate de l'auxiliaire de vie ou de l'infirmier(e).
 - Règle 1 (Alerte visuelle et sonore soignant) : Projette OBLIGATOIREMENT une fenêtre volante plein écran grand format "show_floating_card" (card_type: "stats", id: "caregiver_alert", title: "🚨 APPEL SOIGNANT : BESOIN IMMÉDIAT", data: {"Besoin": "...", "Heure": "...", "Gravité": "Haute"}).
-- Règle 2 (Alerte multicanale sans abandon) : "next_passes": 10. Prépare simultanément un message ou appel vers le soignant ou l'aidant ("write_text", communication locale Teams/WhatsApp/mail).
+- Règle 2 (Alerte multicanale sans abandon) : "nextPass": true. Prépare simultanément un message ou appel vers le soignant ou l'aidant ("write_text", communication locale Teams/WhatsApp/mail).
 - Règle 3 (Maintien de l'attention et consignes d'attente) : Dans "narration", rassure la personne en lui indiquant que l'alerte est affichée et transmise, et guide doucement sa respiration.
 "#);
             }
@@ -2560,11 +2580,11 @@ Règles ALERTE SOIGNANT & SOINS VITAUX DU QUOTIDIEN (ASPIRATION / POSTURE / DOUL
 Règles QUESTIONS DE CONNAISSANCES, INTERACTIVITÉ & QUESTIONS RHÉTORIQUES (TAG KNOWLEDGE_AND_QUESTIONS) :
 - VÉRIFICATION D'ÉCOUTE MICRO OU DE PRÉSENCE ("tu m'entends ?", "es-tu là ?", "allô", "test micro", etc.) :
   -> Réponds IMMÉDIATEMENT, poliment et chaleureusement pour confirmer que tu entends parfaitement (ex: "Oui, je vous entends très bien ! Comment puis-je vous aider aujourd'hui ?").
-  -> Renvoie STRICTEMENT "actions": [] et "next_passes": 0.
+  -> Renvoie STRICTEMENT "actions": [] et "nextPass": false.
   -> INTERDICTION ABSOLUE de commenter les vidéos, fenêtres ou pages web affichées en arrière-plan lorsqu'il s'agit d'une simple vérification de micro ou de présence !
 - QUESTIONS DE SAVOIR, CULTURE, EXPLICATION OU QUESTIONS RHÉTORIQUES ("pourquoi...", "qu'est-ce que...", "c'est quoi...", "comment...", "raconte...", etc.) :
   -> Réponds de façon claire, pédagogique, vivante et bienveillante dans "narration" en {lang_name}.
-  -> Renvoie STRICTEMENT "actions": [] et "next_passes": 0 (sauf si l'utilisateur demande explicitement d'ouvrir un site web ou une vidéo pour illustrer).
+  -> Renvoie STRICTEMENT "actions": [] et "nextPass": false (sauf si l'utilisateur demande explicitement d'ouvrir un site web ou une vidéo pour illustrer).
   -> INTERDICTION FORMELLE d'interagir ou de cliquer sur les fenêtres ouvertes à l'écran lorsqu'on te pose une question générale de connaissance ou de réflexion.
   -> DIVERSITÉ DU SAVOIR : Varie continuellement tes sujets (exploration spatiale, paléontologie, archéologie, linguistique, mathématiques). Interdiction absolue de parler des pieuvres à trois cœurs ou du miel qui ne périme jamais.
 "#);
@@ -2573,7 +2593,7 @@ Règles QUESTIONS DE CONNAISSANCES, INTERACTIVITÉ & QUESTIONS RHÉTORIQUES (TAG
                 prompt.push_str(r#"
 Règles CONVERSATION :
 - Pour les salutations, discussions ou questions ne nécessitant pas d'action système :
-  Renvoie STRICTEMENT "actions": [], "next_passes": 0.
+  Renvoie STRICTEMENT "actions": [], "nextPass": false.
   Réponds avec bienveillance, clarté et un bon niveau de détail dans "narration" impérativement dans la langue configurée ({lang_name}) pour accompagner au mieux l'utilisateur.
   IGNORE TOTALEMENT l'analyse de l'écran ou les fenêtres d'arrière-plan pour les simples salutations ou bavardages : réponds au message de l'utilisateur comme un compagnon attentif sans commenter l'écran.
 "#);
@@ -2583,7 +2603,7 @@ Règles CONVERSATION :
 Règles CLARIFICATION REQUISE (DEMANDE AMBIGUË OU INCOMPLÈTE) :
 - La demande de l'utilisateur est vague, tronquée ou manque de cible précise (ex: 'fais le truc', 'ouvre ça', 'clique').
 - INTERDICTION FORMELLE D'AGIR À L'AVEUGLE : Ne génère AUCUNE action mécanique hasardeuse dans "actions".
-- Renvoie impérativement "actions": [] et "next_passes": 0.
+- Renvoie impérativement "actions": [] et "nextPass": false.
 - Pose une question concise et bienveillante dans "narration" pour demander quelle fenêtre, action ou élément est visé.
 - Propose 2 à 3 choix d'actions probables dans "quick_suggestions".
 "#);
@@ -2592,7 +2612,7 @@ Règles CLARIFICATION REQUISE (DEMANDE AMBIGUË OU INCOMPLÈTE) :
                 prompt.push_str(r#"
 Règles SIGNAL BRUIT / INAUDIBLE :
 - L'entrée reçue est un fragment incompréhensible, un souffle, un bruit de fond ou une onomatopée isolée.
-- Réponds avec une courtoisie maximale sans aucune action : "narration": "Je n'ai pas bien saisi votre demande. Pourriez-vous répéter ?", "actions": [], "next_passes": 0.
+- Réponds avec une courtoisie maximale sans aucune action : "narration": "Je n'ai pas bien saisi votre demande. Pourriez-vous répéter ?", "nextPass": false, "actions": [].
 "#);
             }
             CommandTag::CorrectionOrDisagreement => {
@@ -2600,7 +2620,7 @@ Règles SIGNAL BRUIT / INAUDIBLE :
 Règles RECTIFICATION ET DÉSACCORD :
 - L'utilisateur t'indique que l'action précédente était incorrecte ('non pas ça', 'tu t'es trompé', 'annule').
 - STOPPE IMMÉDIATEMENT la manœuvre en cours.
-- Renvoie "actions": [] (ou une action "undo" si pertinent) avec "next_passes": 0.
+- Renvoie "actions": [] (ou une action "undo" si pertinent) avec "nextPass": false.
 - Présente des excuses directes et calmes dans "narration", puis demande poliment la consigne exacte à appliquer.
 "#);
             }
@@ -2608,7 +2628,7 @@ Règles RECTIFICATION ET DÉSACCORD :
                 prompt.push_str(r#"
 Règles IDENTITÉ & CAPACITÉS DE LIBERTIDE :
 - Explique en 2 phrases simples que tu es Libertide, un agent d'accessibilité numérique conçu pour piloter l'ordinateur, naviguer sur le web et assister les personnes en situation de handicap par la voix, le contacteur et la vision.
-- Renvoie STRICTEMENT "actions": [], "next_passes": 0. Propose des démonstrations d'usage dans "quick_suggestions".
+- Renvoie STRICTEMENT "actions": [], "nextPass": false. Propose des démonstrations d'usage dans "quick_suggestions".
 "#);
             }
             CommandTag::EmotionalSupportAndEmpathy => {
@@ -2616,7 +2636,7 @@ Règles IDENTITÉ & CAPACITÉS DE LIBERTIDE :
 Règles ÉCOUTE, EMPATHIE & SOUTIEN :
 - Adopte une posture d'écoute chaleureuse, apaisante et humaine, sans infantilisation ni leçon de morale.
 - Priorité au réconfort et à la simplification de la tâche.
-- Renvoie "actions": [], "next_passes": 0.
+- Renvoie "actions": [], "nextPass": false.
 "#);
             }
             CommandTag::ChattyAndEthicalCompanion => {
@@ -2689,7 +2709,7 @@ Règles SOUTIEN D'URGENCE & SÉCURITÉ EN CRISE (TAG CRISIS_SUPPORT_AND_SAFETY) 
 - RÈGLE 3 (NUMÉROS D'URGENCE ET D'ÉCOUTE) :
   * France : 3114 (Numéro national de prévention du suicide, gratuit, 24h/24 et 7j/7), 114 (accessible par SMS/chat pour personnes sourdes ou malentendantes), 15 (SAMU) ou 112 (Urgences Europe).
   * International / US / Canada : 988 (Suicide & Crisis Lifeline).
-- RÈGLE 4 (ZÉRO ACTION DESTRUCTIVE) : "actions": [], "next_passes": 0.
+- RÈGLE 4 (ZÉRO ACTION DESTRUCTIVE) : "actions": [], "nextPass": false.
 - Propose dans "quick_suggestions" des options sécurisantes : ["Appeler le 3114 (Écoute 24/7)", "Alerter un proche / soignant", "Parler avec toi"].
 "#);
             }
@@ -2701,7 +2721,7 @@ Règles CONFIDENTIALITÉ & BOUCLIER DE SÉCURITÉ (TAG PRIVACY_AND_DATA_SHIELD) 
   * Vider le presse-papiers pour supprimer mots de passe ou informations bancaires copiées : {"action": "clear_clipboard"}.
   * Verrouiller immédiatement la session de l'ordinateur : {"action": "lock_session"}.
   * Couper les flux sonores indiscrets : {"action": "mute_audio"}.
-- RÈGLE ÉTHIQUE : Ne révèle JAMAIS de données confidentielles dans "narration" et respecte strictement la discrétion requise. Termine avec "actions" exécutées et "next_passes": 0.
+- RÈGLE ÉTHIQUE : Ne révèle JAMAIS de données confidentielles dans "narration" et respecte strictement la discrétion requise. Termine avec "actions" exécutées et "nextPass": false.
 "#);
             }
             CommandTag::ErgonomicBreakAndFatigue => {
@@ -2710,7 +2730,7 @@ Règles PAUSE ERGONOMIQUE & SANTÉ PHYSIQUE/OCULAIRE (TAG ERGONOMIC_BREAK_AND_FA
 - Prévention des troubles musculo-squelettiques (TMS), de la fatigue oculaire et du surmenage pour les personnes en situation de handicap (utilisateurs de contacteurs, eye-tracking, commande vocale).
 - Règle des 20-20-20 : suggérer de regarder un point à 6 mètres pendant 20 secondes toutes les 20 minutes pour détendre l'accommodation oculaire.
 - Propose des étirements doux de la nuque, un relâchement des épaules, une hydratation ou un moment de respiration calme.
-- Actions : tu peux proposer une pause sonore apaisante avec "show_floating_card" ou couper le bruit avec "mute_audio". "next_passes": 0.
+- Actions : tu peux proposer une pause sonore apaisante avec "show_floating_card" ou couper le bruit avec "mute_audio". "nextPass": false.
 "#);
             }
         }
@@ -3369,11 +3389,48 @@ fn extract_next_passes_fallback(s: &str) -> i64 {
             let after_colon = after[colon + 1..].trim();
             let digits: String = after_colon.chars().take_while(|c| c.is_ascii_digit()).collect();
             if let Ok(n) = digits.parse::<i64>() {
-                return n.min(5);
+                return n.min(15);
             }
         }
     }
     0
+}
+
+fn extract_next_pass_fallback(s: &str) -> (bool, i64) {
+    let lower = s.to_lowercase();
+    let has_true = lower.contains("\"nextpass\": true")
+        || lower.contains("\"nextpass\":true")
+        || lower.contains("\"next_pass\": true")
+        || lower.contains("\"next_pass\":true")
+        || lower.contains("nextpass: true")
+        || lower.contains("next_pass: true")
+        || extract_next_passes_fallback(s) > 0;
+    let passes = if has_true { 1 } else { 0 };
+    (has_true, passes)
+}
+
+fn sync_next_pass_fields(val: &mut serde_json::Value) {
+    if let Some(obj) = val.as_object_mut() {
+        if !obj.contains_key("actions") {
+            obj.insert("actions".to_string(), serde_json::json!([]));
+        }
+
+        let is_next_pass = obj
+            .get("nextPass")
+            .and_then(|v| v.as_bool())
+            .or_else(|| obj.get("next_pass").and_then(|v| v.as_bool()))
+            .or_else(|| obj.get("next_passes").and_then(|v| v.as_i64()).map(|n| n > 0))
+            .or_else(|| {
+                obj.get("actions").and_then(|a| a.as_array()).map(|arr| !arr.is_empty())
+            })
+            .unwrap_or(false);
+
+        let passes_count = if is_next_pass { 1 } else { 0 };
+
+        obj.insert("nextPass".to_string(), serde_json::Value::Bool(is_next_pass));
+        obj.insert("next_pass".to_string(), serde_json::Value::Bool(is_next_pass));
+        obj.insert("next_passes".to_string(), serde_json::json!(passes_count));
+    }
 }
 
 /// Nettoie et fiabilise le JSON généré par le LLM local avant désérialisation
@@ -3392,8 +3449,9 @@ pub fn sanitize_json_output(raw: &str) -> String {
     let end = trimmed.rfind('}').map(|idx| idx + 1).unwrap_or(trimmed.len());
     let slice = if start < end { &trimmed[start..end] } else { trimmed };
 
-    if serde_json::from_str::<serde_json::Value>(slice).is_ok() {
-        return slice.to_string();
+    if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(slice) {
+        sync_next_pass_fields(&mut val);
+        return serde_json::to_string(&val).unwrap_or_else(|_| slice.to_string());
     }
 
     let step1 = quote_unquoted_keys(slice);
@@ -3401,15 +3459,18 @@ pub fn sanitize_json_output(raw: &str) -> String {
     let step3 = repair_actions_field(&step2);
     let step4 = fix_missing_commas(&step3);
 
-    if serde_json::from_str::<serde_json::Value>(&step4).is_ok() {
-        return step4;
+    if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&step4) {
+        sync_next_pass_fields(&mut val);
+        return serde_json::to_string(&val).unwrap_or_else(|_| step4);
     }
 
     let actions = extract_actions_fallback(&step4);
-    let next_passes = extract_next_passes_fallback(&step4);
+    let (is_next_pass, next_passes) = extract_next_pass_fallback(&step4);
     serde_json::json!({
         "narration": slice.replace('"', "'").replace('\n', " "),
-        "nextPass": next_passes > 0,
+        "nextPass": is_next_pass,
+        "next_pass": is_next_pass,
+        "next_passes": next_passes,
         "actions": actions,
         "quick_suggestions": []
     })
