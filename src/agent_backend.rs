@@ -197,6 +197,7 @@ pub async fn send_llm_chat_completion(
     temperature: f32,
     max_tokens: u32,
     force_json: bool,
+    stream: bool,
 ) -> Result<reqwest::Response, reqwest::Error> {
     if config.provider == LlmProvider::Anthropic {
         let mut anthropic_messages: Vec<ChatMessage> = Vec::new();
@@ -230,6 +231,7 @@ pub async fn send_llm_chat_completion(
             messages: anthropic_messages,
             max_tokens,
             temperature,
+            stream,
         };
 
         let mut req = client
@@ -270,7 +272,7 @@ pub async fn send_llm_chat_completion(
             temperature,
             max_tokens,
             top_p: 1.0,
-            stream: false,
+            stream,
             response_format,
         };
 
@@ -365,6 +367,7 @@ pub async fn compact_history_if_needed(
         &messages_to_condense,
         0.2,
         400,
+        false,
         false
     ).await;
 
@@ -664,6 +667,11 @@ pub async fn call_llm_prompt(
 
             attempts += 1;
 
+            let is_streamable = !is_dictation && pass == 1;
+            if is_streamable && !has_spoken {
+                let _ = event_tx.send(AgentEvent::NarrationStart);
+            }
+
             let response = send_llm_chat_completion(
                 &client,
                 &llm_config,
@@ -671,15 +679,99 @@ pub async fn call_llm_prompt(
                 &hist_snapshot,
                 temperature,
                 max_tokens,
-                true
+                true,
+                is_streamable,
             ).await;
 
             match response {
-                Ok(res) if res.status().is_success() => {
+                Ok(mut res) if res.status().is_success() => {
                     {
                         let mut time_guard = last_call_time.lock().await;
                         *time_guard = Some(Instant::now());
                     }
+
+                    if is_streamable {
+                        let mut raw_content = String::new();
+                        let mut stream_parser = local_llm::StreamingJsonNarration::new();
+                        let mut sse_buf = String::new();
+
+                        while let Ok(Some(chunk)) = res.chunk().await {
+                            if is_request_cancelled(request_id) { return; }
+                            let text = String::from_utf8_lossy(&chunk);
+                            sse_buf.push_str(&text);
+
+                            while let Some(pos) = sse_buf.find('\n') {
+                                let line = sse_buf[..pos].trim().to_string();
+                                sse_buf.drain(..pos + 1);
+
+                                if line.starts_with("data:") {
+                                    let data_str = line["data:".len()..].trim();
+                                    if data_str == "[DONE]" {
+                                        break;
+                                    }
+                                    if let Ok(v) = serde_json::from_str::<serde_json::Value>(data_str) {
+                                        let delta_str = v.pointer("/choices/0/delta/content")
+                                            .or_else(|| v.pointer("/delta/text"))
+                                            .and_then(|s| s.as_str());
+
+                                        if let Some(delta) = delta_str {
+                                            raw_content.push_str(delta);
+                                            let nav_out = stream_parser.feed(delta);
+                                            if !nav_out.text_chunk.is_empty() {
+                                                let _ = event_tx.send(AgentEvent::NarrationChunk(nav_out.text_chunk));
+                                            }
+                                            for sentence in nav_out.sentences {
+                                                let clean = crate::tts::sanitize_for_tts(&sentence);
+                                                if !clean.trim().is_empty() {
+                                                    if let Some(tts) = effective_tts_sender {
+                                                        if !crate::automation::IS_CHAT_TAB_ACTIVE.load(Ordering::Relaxed) {
+                                                            let normalized = clean.trim().to_lowercase();
+                                                            let mut spoken = local_llm::LAST_SPOKEN_NARRATION.lock().unwrap_or_else(|e| e.into_inner());
+                                                            if !spoken.iter().any(|s| s == &normalized) {
+                                                                spoken.push(normalized);
+                                                                let _ = tts.send(TtsCommand::Enqueue(clean));
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        let final_out = stream_parser.finish();
+                        if !final_out.text_chunk.is_empty() {
+                            let _ = event_tx.send(AgentEvent::NarrationChunk(final_out.text_chunk));
+                        }
+                        for remaining in final_out.sentences {
+                            let clean = crate::tts::sanitize_for_tts(&remaining);
+                            if !clean.trim().is_empty() {
+                                if let Some(tts) = effective_tts_sender {
+                                    if !crate::automation::IS_CHAT_TAB_ACTIVE.load(Ordering::Relaxed) {
+                                        let normalized = clean.trim().to_lowercase();
+                                        let mut spoken = local_llm::LAST_SPOKEN_NARRATION.lock().unwrap_or_else(|e| e.into_inner());
+                                        if !spoken.iter().any(|s| s == &normalized) {
+                                            spoken.push(normalized);
+                                            let _ = tts.send(TtsCommand::Enqueue(clean));
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if !raw_content.trim().is_empty() {
+                            history.lock().await.push(ChatMessage {
+                                role: "assistant".to_string(),
+                                content: raw_content.clone(),
+                            });
+                            let payload = parse_agent_response(&raw_content);
+                            success_payload = Some(payload);
+                            break;
+                        }
+                    }
+
                     if let Ok(raw_content) = parse_llm_response_text(res, llm_config.provider).await {
                         println!("\n=================== [Réponse {} brute (passe {}/{})] ===================", llm_config.provider.display_name(), pass, max_agent_passes);
                         println!("{}", raw_content.trim());

@@ -22,6 +22,12 @@ enum NarrationParseState {
     Finished,
 }
 
+#[derive(Default, Debug, Clone)]
+pub struct StreamingNarrationOutput {
+    pub text_chunk: String,
+    pub sentences: Vec<String>,
+}
+
 /// Analyseur de flux JSON pour extraire en temps réel la clé "narration"
 pub struct StreamingJsonNarration {
     state: NarrationParseState,
@@ -42,19 +48,20 @@ impl StreamingJsonNarration {
         }
     }
 
-    pub fn feed(&mut self, chunk: &str) -> Vec<String> {
-        let mut completed = Vec::new();
+    pub fn feed(&mut self, chunk: &str) -> StreamingNarrationOutput {
+        let mut out = StreamingNarrationOutput::default();
         self.buffer.push_str(chunk);
 
         while !self.buffer.is_empty() && self.state != NarrationParseState::Finished {
             match self.state {
                 NarrationParseState::LookingForKey => {
-                    if let Some(pos) = self.buffer.find("\"narration\"") {
-                        self.buffer.drain(..pos + 11);
+                    if let Some(pos) = self.buffer.find("\"narration\"").or_else(|| self.buffer.find("narration")) {
+                        let key_len = if self.buffer[pos..].starts_with("\"narration\"") { 11 } else { 9 };
+                        self.buffer.drain(..pos + key_len);
                         self.state = NarrationParseState::LookingForColon;
                     } else {
-                        if self.buffer.len() > 12 {
-                            let mut keep_from = self.buffer.len() - 12;
+                        if self.buffer.len() > 14 {
+                            let mut keep_from = self.buffer.len() - 14;
                             while keep_from > 0 && !self.buffer.is_char_boundary(keep_from) {
                                 keep_from -= 1;
                             }
@@ -74,8 +81,14 @@ impl StreamingJsonNarration {
                     }
                 }
                 NarrationParseState::LookingForQuote => {
-                    if let Some(pos) = self.buffer.find('"') {
-                        self.buffer.drain(..pos + 1);
+                    let trimmed = self.buffer.trim_start();
+                    if trimmed.starts_with('"') {
+                        let quote_pos = self.buffer.find('"').unwrap();
+                        self.buffer.drain(..quote_pos + 1);
+                        self.state = NarrationParseState::InsideValue { escape: false };
+                    } else if !trimmed.is_empty() && !trimmed.starts_with(|c: char| c.is_whitespace()) {
+                        let start_pos = self.buffer.len() - trimmed.len();
+                        self.buffer.drain(..start_pos);
                         self.state = NarrationParseState::InsideValue { escape: false };
                     } else {
                         break;
@@ -95,6 +108,7 @@ impl StreamingJsonNarration {
                                 if let Ok(code) = u32::from_str_radix(&self.unicode_hex, 16) {
                                     if let Some(ch) = char::from_u32(code) {
                                         self.sentence_buffer.push(ch);
+                                        out.text_chunk.push(ch);
                                     }
                                 }
                                 self.unicode_hex.clear();
@@ -103,17 +117,22 @@ impl StreamingJsonNarration {
                             continue;
                         }
                         if escape {
-                            match c {
-                                'n' => self.sentence_buffer.push('\n'),
-                                'r' => self.sentence_buffer.push('\r'),
-                                't' => self.sentence_buffer.push('\t'),
-                                '"' => self.sentence_buffer.push('"'),
-                                '\\' => self.sentence_buffer.push('\\'),
+                            let unescaped = match c {
+                                'n' => Some('\n'),
+                                'r' => Some('\r'),
+                                't' => Some('\t'),
+                                '"' => Some('"'),
+                                '\\' => Some('\\'),
                                 'u' => {
                                     self.unicode_hex.clear();
                                     self.in_unicode = true;
+                                    None
                                 }
-                                other => self.sentence_buffer.push(other),
+                                other => Some(other),
+                            };
+                            if let Some(ch) = unescaped {
+                                self.sentence_buffer.push(ch);
+                                out.text_chunk.push(ch);
                             }
                             escape = false;
                             consumed = next_consumed;
@@ -124,15 +143,14 @@ impl StreamingJsonNarration {
                             let rem = &self.buffer[next_consumed..];
                             let rem_trimmed = rem.trim_start();
                             if rem_trimmed.is_empty() {
-                                // Fin de chunk atteinte : attendre le prochain chunk pour vérifier si c'est la fin du champ
                                 should_break = true;
                                 break;
                             }
 
-                            // Vérification si ce guillemet ferme réellement le champ narration
                             let is_closing = rem_trimmed.starts_with(',')
                                 || rem_trimmed.starts_with('}')
                                 || rem_trimmed.starts_with("\"actions\"")
+                                || rem_trimmed.starts_with("actions")
                                 || rem_trimmed.starts_with("\"nextPass\"")
                                 || rem_trimmed.starts_with("\"next_pass\"")
                                 || rem_trimmed.starts_with("\"next_passes\"")
@@ -144,21 +162,21 @@ impl StreamingJsonNarration {
                                 let remaining = self.sentence_buffer.trim().to_string();
                                 self.sentence_buffer.clear();
                                 if !remaining.is_empty() {
-                                    completed.push(remaining);
+                                    out.sentences.push(remaining);
                                 }
                                 should_break = true;
                                 break;
                             } else {
-                                // Guillemet double interne au texte : conserver sous forme d'apostrophe pour éviter de tronquer
                                 self.sentence_buffer.push('\'');
+                                out.text_chunk.push('\'');
                                 consumed = next_consumed;
                             }
                         } else {
-                            // Détection si le modèle a omis le guillemet fermant et enchaîne directement sur la clé suivante
                             if c == '\n' || c == '\r' {
                                 let rem = &self.buffer[next_consumed..];
                                 let rem_trimmed = rem.trim_start();
                                 if rem_trimmed.starts_with("\"actions\"")
+                                    || rem_trimmed.starts_with("actions")
                                     || rem_trimmed.starts_with("\"nextPass\"")
                                     || rem_trimmed.starts_with("\"next_pass\"")
                                     || rem_trimmed.starts_with("\"next_passes\"")
@@ -169,7 +187,7 @@ impl StreamingJsonNarration {
                                     let remaining = self.sentence_buffer.trim().to_string();
                                     self.sentence_buffer.clear();
                                     if !remaining.is_empty() {
-                                        completed.push(remaining);
+                                        out.sentences.push(remaining);
                                     }
                                     should_break = true;
                                     break;
@@ -177,11 +195,40 @@ impl StreamingJsonNarration {
                             }
 
                             self.sentence_buffer.push(c);
+                            out.text_chunk.push(c);
                             consumed = next_consumed;
-                            if c == '.' || c == '!' || c == '?' || c == '\n' {
+
+                            let is_cjk = c == '。' || c == '！' || c == '？';
+                            let is_strong_punc = c == '.' || c == '!' || c == '?' || is_cjk;
+
+                            if is_strong_punc {
+                                let sb_bytes = self.sentence_buffer.as_bytes();
+                                let sb_len = sb_bytes.len();
+                                let is_decimal = c == '.' && sb_len >= 2 && sb_bytes[sb_len - 2].is_ascii_digit();
+
+                                if !is_decimal {
+                                    let trimmed = self.sentence_buffer.trim().to_string();
+                                    if trimmed.len() >= 3 {
+                                        out.sentences.push(trimmed);
+                                        self.sentence_buffer.clear();
+                                    }
+                                }
+                            } else if c == '\n' {
                                 let trimmed = self.sentence_buffer.trim().to_string();
-                                if trimmed.len() >= 3 {
-                                    completed.push(trimmed);
+                                if trimmed.len() >= 8 {
+                                    out.sentences.push(trimmed);
+                                    self.sentence_buffer.clear();
+                                }
+                            } else if (c == ',' || c == ';' || c == ':' || c == '—') && self.sentence_buffer.len() >= 45 {
+                                let trimmed = self.sentence_buffer.trim().to_string();
+                                if trimmed.split_whitespace().count() >= 6 {
+                                    out.sentences.push(trimmed);
+                                    self.sentence_buffer.clear();
+                                }
+                            } else if c == ' ' && self.sentence_buffer.len() >= 120 {
+                                let trimmed = self.sentence_buffer.trim().to_string();
+                                if trimmed.split_whitespace().count() >= 12 {
+                                    out.sentences.push(trimmed);
                                     self.sentence_buffer.clear();
                                 }
                             }
@@ -200,20 +247,20 @@ impl StreamingJsonNarration {
             }
         }
 
-        completed
+        out
     }
 
-    pub fn finish(&mut self) -> Option<String> {
+    pub fn finish(&mut self) -> StreamingNarrationOutput {
+        let mut out = StreamingNarrationOutput::default();
         let remaining = self.sentence_buffer.trim().to_string();
         self.sentence_buffer.clear();
         self.unicode_hex.clear();
         self.in_unicode = false;
         self.state = NarrationParseState::Finished;
         if !remaining.is_empty() {
-            Some(remaining)
-        } else {
-            None
+            out.sentences.push(remaining);
         }
+        out
     }
 }
 
@@ -2739,7 +2786,7 @@ Règles PAUSE ERGONOMIQUE & SANTÉ PHYSIQUE/OCULAIRE (TAG ERGONOMIC_BREAK_AND_FA
 pub static GPU_INIT_LOCK: Mutex<()> = Mutex::new(());
 static MODEL_CACHE: Mutex<Option<HashMap<PathBuf, LocalLlamaEngine>>> = Mutex::new(None);
 static LOCAL_ENGINE: Mutex<Option<LocalLlamaEngine>> = Mutex::new(None);
-static LAST_SPOKEN_NARRATION: Mutex<String> = Mutex::new(String::new());
+pub static LAST_SPOKEN_NARRATION: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 fn action_param_field_for(action: &str) -> &'static str {
     match action {
@@ -4335,24 +4382,25 @@ impl LocalLlamaEngine {
             }
 
             // Streaming en temps réel de la narration vers le TTS et l'UI
-            for sentence in stream_parser.feed(&piece_str) {
+            let nav_out = stream_parser.feed(&piece_str);
+            if !nav_out.text_chunk.is_empty() {
+                if let Some(evt) = event_tx {
+                    let _ = evt.send(AgentEvent::NarrationChunk(nav_out.text_chunk));
+                }
+            }
+
+            for sentence in nav_out.sentences {
                 let clean = crate::tts::sanitize_for_tts(&sentence);
                 if !clean.trim().is_empty() {
                     if let Some(tts) = tts_tx {
                         if !crate::automation::IS_CHAT_TAB_ACTIVE.load(std::sync::atomic::Ordering::Relaxed) {
                             let normalized = clean.trim().to_lowercase();
-                            let mut last = LAST_SPOKEN_NARRATION.lock().unwrap_or_else(|e| e.into_inner());
-                            if !last.contains(&normalized) {
-                                if !last.is_empty() {
-                                    last.push(' ');
-                                }
-                                last.push_str(&normalized);
+                            let mut spoken = LAST_SPOKEN_NARRATION.lock().unwrap_or_else(|e| e.into_inner());
+                            if !spoken.iter().any(|s| s == &normalized) {
+                                spoken.push(normalized);
                                 let _ = tts.send(TtsCommand::Enqueue(clean));
                             }
                         }
-                    }
-                    if let Some(evt) = event_tx {
-                        let _ = evt.send(AgentEvent::NarrationChunk(format!("{sentence} ")));
                     }
                 }
             }
@@ -4363,24 +4411,24 @@ impl LocalLlamaEngine {
             n_cur += 1;
         }
 
-        if let Some(remaining) = stream_parser.finish() {
+        let final_out = stream_parser.finish();
+        if !final_out.text_chunk.is_empty() {
+            if let Some(evt) = event_tx {
+                let _ = evt.send(AgentEvent::NarrationChunk(final_out.text_chunk));
+            }
+        }
+        for remaining in final_out.sentences {
             let clean = crate::tts::sanitize_for_tts(&remaining);
             if !clean.trim().is_empty() {
                 if let Some(tts) = tts_tx {
                     if !crate::automation::IS_CHAT_TAB_ACTIVE.load(std::sync::atomic::Ordering::Relaxed) {
                         let normalized = clean.trim().to_lowercase();
-                        let mut last = LAST_SPOKEN_NARRATION.lock().unwrap_or_else(|e| e.into_inner());
-                        if !last.contains(&normalized) {
-                            if !last.is_empty() {
-                                last.push(' ');
-                            }
-                            last.push_str(&normalized);
+                        let mut spoken = LAST_SPOKEN_NARRATION.lock().unwrap_or_else(|e| e.into_inner());
+                        if !spoken.iter().any(|s| s == &normalized) {
+                            spoken.push(normalized);
                             let _ = tts.send(TtsCommand::Enqueue(clean));
                         }
                     }
-                }
-                if let Some(evt) = event_tx {
-                    let _ = evt.send(AgentEvent::NarrationChunk(format!("{remaining} ")));
                 }
             }
         }

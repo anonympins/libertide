@@ -227,7 +227,7 @@ impl OverlayApp {
                             &messages,
                             0.7,
                             80,
-
+                            false,
                             false
                         ).await.map_err(|e| e.to_string())?;
                         crate::agent_backend::parse_llm_response_text(resp, config.provider).await

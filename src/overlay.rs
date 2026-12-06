@@ -2418,7 +2418,7 @@ Réponds STRICTEMENT en JSON :
         content: prompt_content,
     }];
 
-    let response = send_llm_chat_completion(client, config, &sys_prompt, &messages, 0.3, 1200, true).await;
+    let response = send_llm_chat_completion(client, config, &sys_prompt, &messages, 0.3, 1200, true, false).await;
 
     if let Ok(res) = response {
         if res.status().is_success() {
