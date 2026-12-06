@@ -362,7 +362,9 @@ impl OverlayApp {
                 }
                 AgentEvent::NarrationStart => {
                     self.is_streaming_narration = true;
-                    self.auto_scroll_to_bottom = true;
+                    if !self.user_scrolled_up {
+                        self.auto_scroll_to_bottom = true;
+                    }
                     self.chat_history.push(ChatEntry {
                         role: ChatRole::Agent,
                         text: String::new(),
@@ -373,7 +375,9 @@ impl OverlayApp {
                     });
                 }
                 AgentEvent::NarrationChunk(chunk) => {
-                    self.auto_scroll_to_bottom = true;
+                    if !self.user_scrolled_up {
+                        self.auto_scroll_to_bottom = true;
+                    }
                     if self.is_streaming_narration {
                         if let Some(last) = self.chat_history.last_mut() {
                             if matches!(last.role, ChatRole::Agent) {
@@ -406,7 +410,9 @@ impl OverlayApp {
                 }
                 AgentEvent::ReplaceNarration { text, quick_suggestions } => {
                     let was_streaming = self.is_streaming_narration;
-                    self.auto_scroll_to_bottom = true;
+                    if !self.user_scrolled_up {
+                        self.auto_scroll_to_bottom = true;
+                    }
                     self.is_streaming_narration = false;
 
                     if text.trim().is_empty() && quick_suggestions.is_empty() {
@@ -593,7 +599,9 @@ impl OverlayApp {
                     ctx.request_repaint();
                 }
                 AgentEvent::TwitchChatReceived(twitch_msg) => {
-                    self.auto_scroll_to_bottom = true;
+                    if !self.user_scrolled_up {
+                        self.auto_scroll_to_bottom = true;
+                    }
                     if self.active_tab == ActiveTab::Chat {
                         let speech = format!("{} : {}", twitch_msg.author, twitch_msg.text);
                         if self.status == AgentStatus::Speaking || !self.pending_twitch_speech.is_empty() {
@@ -3624,6 +3632,7 @@ impl OverlayApp {
         self.continuous_mode = !self.mic_manually_disabled;
         self.input_suggestions.clear();
         self.last_suggestion_query.clear();
+        self.user_scrolled_up = false;
         self.auto_scroll_to_bottom = true;
 
         let attached_opt = self.attached_file_path.take();
@@ -3909,10 +3918,25 @@ impl OverlayApp {
                     }
                     ui.add_space(2.0);
 
+                    // Détection du scroll manuel de l'utilisateur vers le haut
+                    let is_mouse_over_chat = ui.rect_contains_pointer(messages_rect);
+                    if is_mouse_over_chat {
+                        let scrolled_up = ui.input(|i| {
+                           i.smooth_scroll_delta.y > 0.0 || i.events.iter().any(|e| match e {
+                                egui::Event::MouseWheel { delta, .. } => delta.y > 0.0,
+                                _ => false,
+                            })
+                        });
+                        if scrolled_up {
+                            self.user_scrolled_up = true;
+                            self.auto_scroll_to_bottom = false;
+                        }
+                    }
+
                     let max_scroll_h = (messages_rect.height()).max(30.0);
                     let scroll_out = egui::ScrollArea::vertical()
                         .id_salt("assistance_chat_scroll")
-                        .stick_to_bottom(true)
+                        .stick_to_bottom(!self.user_scrolled_up)
                         .max_height(max_scroll_h)
                         .auto_shrink([false, false])
                         .show(ui, |ui| {
@@ -4158,10 +4182,36 @@ impl OverlayApp {
                                 self.stop_speaking();
                             }
 
-                            if self.auto_scroll_to_bottom || self.is_streaming_narration || is_speaking {
+                            if self.auto_scroll_to_bottom && !self.user_scrolled_up {
                                 ui.scroll_to_cursor(Some(egui::Align::BOTTOM));
                             }
                         });
+
+                    // Détection du retour en bas pour réactiver le suivi automatique
+                    let max_offset = (scroll_out.content_size.y - scroll_out.inner_rect.height()).max(0.0);
+                    if scroll_out.state.offset().y >= (max_offset - 15.0) {
+                        self.user_scrolled_up = false;
+                    }
+
+                    // Bouton discret pour redescendre rapidement d'un clic
+                    if self.user_scrolled_up {
+                        let btn_rect = egui::Rect::from_min_size(
+                            egui::pos2(messages_rect.max.x - 30.0, messages_rect.max.y - 26.0),
+                            egui::vec2(22.0, 20.0),
+                        );
+                        let down_btn = ui.put(
+                            btn_rect,
+                            egui::Button::new(egui::RichText::new("↓").size(11.0).color(theme.accent).strong())
+                                .fill(theme.control_bg)
+                                .stroke(egui::Stroke::new(1.0, theme.border))
+                                .corner_radius(egui::CornerRadius::same(5)),
+                        ).on_hover_text("Revenir en bas");
+                        if down_btn.clicked() {
+                            self.user_scrolled_up = false;
+                            self.auto_scroll_to_bottom = true;
+                        }
+                    }
+
                     if self.auto_scroll_to_bottom {
                         self.auto_scroll_to_bottom = false;
                     }
