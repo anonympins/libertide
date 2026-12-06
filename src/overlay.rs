@@ -2741,7 +2741,7 @@ pub fn compute_and_sync_overlay_geometry(
     is_maximized: bool,
 ) -> OverlayLayout {
     let padding: f32 = 2.0;
-    let control_h: f32 = if has_suggestions { 174.0 } else { 148.0 };
+    let control_h: f32 = if has_suggestions { 186.0 } else { 160.0 };
     let header_h: f32 = 36.0;
     let min_messages_h: f32 = 74.0;
     let min_chat_h: f32 = header_h + min_messages_h; // 110.0 px minimum garanti pour la zone principale

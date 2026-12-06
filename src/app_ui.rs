@@ -2984,9 +2984,18 @@ impl OverlayApp {
 
                             ui.add_space(3.0);
 
-                            // 2e rangée : Les 7 boutons d'action ergonomiques (WCAG 2.2 AAA)
+                            // 2e rangée : Boutons d'action avec scroll horizontal automatique si débordement
                             ui.horizontal(|ui| {
                                 ui.spacing_mut().item_spacing.x = 4.0;
+
+                                let avail_for_buttons = (ui.available_width() - 36.0).max(40.0);
+                                egui::ScrollArea::horizontal()
+                                    .id_salt("bottom_action_buttons_scroll")
+                                    .max_width(avail_for_buttons)
+                                    .auto_shrink([true, true])
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing.x = 4.0;
 
                                 // 1. Analyser
                                 let analyze_id = ui.make_persistent_id("dwell_btn_analyze");
@@ -3004,6 +3013,7 @@ impl OverlayApp {
                                 );
                                 let (analyze_dwell, _) = self.dwell_state.update(analyze_id, analyze_resp.hovered());
                                 if analyze_resp.has_focus() {
+                                    analyze_resp.scroll_to_me(Some(egui::Align::Center));
                                     self.narrate_focused_widget(analyze_resp.id, &t!("ui.btn_analyze"), Some(&t!("roles.button")));
                                 }
                                 let is_analyze_key = analyze_resp.has_focus() && ui.input(|i| {
@@ -3052,6 +3062,7 @@ impl OverlayApp {
                                 );
                                 let (mic_dwell, _) = self.dwell_state.update(mic_id, mic_resp.hovered());
                                 if mic_resp.has_focus() {
+                                    mic_resp.scroll_to_me(Some(egui::Align::Center));
                                     self.narrate_focused_widget(mic_resp.id, &mic_sub, Some(&t!("roles.button")));
                                 }
                                 let is_mic_key = mic_resp.has_focus() && ui.input(|i| {
@@ -3093,6 +3104,7 @@ impl OverlayApp {
                                     );
                                     let (sub_dwell, _) = self.dwell_state.update(sub_id, sub_resp.hovered());
                                     if sub_resp.has_focus() {
+                                        sub_resp.scroll_to_me(Some(egui::Align::Center));
                                         self.narrate_focused_widget(sub_resp.id, &sub_sub, Some(&t!("roles.button")));
                                     }
                                     let is_sub_key = sub_resp.has_focus() && ui.input(|i| {
@@ -3129,6 +3141,7 @@ impl OverlayApp {
                                 );
                                 let (file_dwell, _) = self.dwell_state.update(file_btn_id, file_resp.hovered());
                                 if file_resp.has_focus() {
+                                    file_resp.scroll_to_me(Some(egui::Align::Center));
                                     self.narrate_focused_widget(file_resp.id, &file_sub, Some(&t!("roles.button")));
                                 }
                                 let is_file_key = file_resp.has_focus() && ui.input(|i| {
@@ -3170,6 +3183,7 @@ impl OverlayApp {
                                     );
                                     let (eye_dwell, _) = self.dwell_state.update(eye_id, eye_resp.hovered());
                                     if eye_resp.has_focus() {
+                                        eye_resp.scroll_to_me(Some(egui::Align::Center));
                                         self.narrate_focused_widget(eye_resp.id, &eye_sub, Some(&t!("roles.button")));
                                     }
                                     let is_eye_key = eye_resp.has_focus() && ui.input(|i| {
@@ -3212,6 +3226,7 @@ impl OverlayApp {
                                     );
                                     let (kbd_dwell, _) = self.dwell_state.update(kbd_id, kbd_resp.hovered());
                                     if kbd_resp.has_focus() {
+                                        kbd_resp.scroll_to_me(Some(egui::Align::Center));
                                         self.narrate_focused_widget(kbd_resp.id, &kbd_sub, Some(&t!("roles.button")));
                                     }
                                     let is_kbd_key = kbd_resp.has_focus() && ui.input(|i| {
@@ -3269,6 +3284,7 @@ impl OverlayApp {
                                     );
                                     let (aac_dwell, _) = self.dwell_state.update(aac_id, aac_resp.hovered());
                                     if aac_resp.has_focus() {
+                                        aac_resp.scroll_to_me(Some(egui::Align::Center));
                                         self.narrate_focused_widget(aac_resp.id, &aac_sub, Some(&t!("roles.button")));
                                     }
                                     let is_aac_key = aac_resp.has_focus() && ui.input(|i| {
@@ -3316,6 +3332,7 @@ impl OverlayApp {
                                     );
                                     let (rhythm_dwell, _) = self.dwell_state.update(rhythm_id, rhythm_resp.hovered());
                                     if rhythm_resp.has_focus() {
+                                        rhythm_resp.scroll_to_me(Some(egui::Align::Center));
                                         self.narrate_focused_widget(rhythm_resp.id, &t!("instrument.btn_rhythm"), Some(&t!("roles.button")));
                                     }
                                     let is_rhythm_key = rhythm_resp.has_focus() && ui.input(|i| {
@@ -3360,6 +3377,7 @@ impl OverlayApp {
                                     );
                                     let (switch_dwell, _) = self.dwell_state.update(switch_id, switch_resp.hovered());
                                     if switch_resp.has_focus() {
+                                        switch_resp.scroll_to_me(Some(egui::Align::Center));
                                         self.narrate_focused_widget(switch_resp.id, &switch_sub, Some(&t!("roles.button")));
                                     }
                                     let is_switch_key = switch_resp.has_focus() && ui.input(|i| {
@@ -3394,6 +3412,7 @@ impl OverlayApp {
                                 );
                                 let (settings_dwell, _) = self.dwell_state.update(settings_id, settings_resp.hovered());
                                 if settings_resp.has_focus() {
+                                    settings_resp.scroll_to_me(Some(egui::Align::Center));
                                     self.narrate_focused_widget(settings_resp.id, &t!("ui.btn_settings"), Some(&t!("roles.button")));
                                 }
                                 let is_settings_key = settings_resp.has_focus() && ui.input(|i| {
@@ -3431,6 +3450,7 @@ impl OverlayApp {
                                 );
                                 let (clear_dwell, _) = self.dwell_state.update(clear_id, clear_resp.hovered());
                                 if clear_resp.has_focus() {
+                                    clear_resp.scroll_to_me(Some(egui::Align::Center));
                                     self.narrate_focused_widget(clear_resp.id, &t!("ui.btn_clear"), Some(&t!("roles.button")));
                                 }
                                 let is_clear_key = clear_resp.has_focus() && ui.input(|i| {
@@ -3455,6 +3475,8 @@ impl OverlayApp {
                                     self.live_transcript.clear();
                                     self.stop_speaking();
                                 }
+                                        });
+                                    });
 
                                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                                     self.draw_mini_equalizer(ui, time);

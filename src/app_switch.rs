@@ -1170,7 +1170,7 @@ impl OverlayApp {
             (p.x as i32, p.y as i32, self.current_win_w as i32, self.current_win_h as i32)
         };
 
-        let control_h: i32 = if !self.input_suggestions.is_empty() { 174 } else { 148 };
+        let control_h: i32 = if !self.input_suggestions.is_empty() { 186 } else { 160 };
         let control_top = win_y + win_h - control_h;
 
         // Zone 1 : Commandes & Actions (Dock)
