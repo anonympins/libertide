@@ -1774,6 +1774,7 @@ pub fn detect_ui_attached_content(text: &str) -> bool {
 pub fn fast_classify_intent(query: &str, screen_hint: Option<&str>) -> Vec<CommandTag> {
     let lower = query.to_lowercase();
 
+
     let is_img_ext = |s: &str| -> bool {
         s.contains(".png")
             || s.contains(".jpg")
@@ -2651,9 +2652,11 @@ Règles COMPAGNON CONVIVIAL, LUCIDE ET ÉTHIQUE :
 "#);
             }
             CommandTag::HomeAutomation => {
+                let entities_ctx = crate::home_automation::get_installed_entities_prompt_context();
                 prompt.push_str(r#"
 Règles DOMOTIQUE LOCALE, HOME ASSISTANT, KNX & BACNET (TAG HOME_AUTOMATION) :
 - Permet de contrôler directement l'environnement physique sans passer par un cloud externe (lumières, volets, lit médicalisé, chauffage, prises, climatisation, bus de terrain KNX et GTB/GTC BACnet).
+- RÈGLE D'ASSOCIATION DU MATÉRIEL : Utilise en priorité absolue le `entity_id` exact listé ci-dessous correspondant à l'appareil désigné par l'utilisateur.
 - Action "home_control" avec :
   * "domain": "light" | "cover" | "climate" | "switch" | "button" | "fan" | "knx" | "bacnet"
   * "service": "turn_on" | "turn_off" | "toggle" | "open_cover" | "close_cover" | "stop_cover" | "set_temperature" | "send" | "write_property"
@@ -2676,6 +2679,7 @@ Règles DOMOTIQUE LOCALE, HOME ASSISTANT, KNX & BACNET (TAG HOME_AUTOMATION) :
   * Régler le chauffage : {"action": "home_control", "domain": "climate", "service": "set_temperature", "entity_id": "climate.chambre", "data": {"temperature": 20.0}}
   * Relever le lit médicalisé : {"action": "home_control", "domain": "switch", "service": "turn_on", "entity_id": "switch.lit_medicalise_tete"}
 "#);
+                prompt.push_str(&entities_ctx);
             }
             CommandTag::AutostartManagement => {
                 prompt.push_str(r#"
