@@ -5,7 +5,6 @@ use std::sync::mpsc::Sender;
 use std::time::{Duration};
 use serde::{Deserialize, Serialize};
 use rust_i18n::t;
-
 #[cfg(windows)]
 use windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY;
 #[cfg(not(windows))]
@@ -43,7 +42,15 @@ pub fn get_installed_entities() -> Vec<HaEntitySummary> {
     let base_url = get_home_assistant_url();
     let endpoint = format!("{base_url}/api/states");
 
-    let client = match reqwest::blocking::Client::builder()
+    let rt = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(r) => r,
+        Err(_) => return Vec::new(),
+    };
+
+    let client = match reqwest::Client::builder()
         .timeout(Duration::from_millis(1500))
         .build()
     {
@@ -51,14 +58,16 @@ pub fn get_installed_entities() -> Vec<HaEntitySummary> {
         Err(_) => return Vec::new(),
     };
 
-    let resp = match client.get(&endpoint).bearer_auth(token.trim()).send() {
-        Ok(r) if r.status().is_success() => r,
-        _ => return Vec::new(),
-    };
-
-    let states_val: serde_json::Value = match resp.json() {
-        Ok(v) => v,
-        Err(_) => return Vec::new(),
+    let states_val: serde_json::Value = match rt.block_on(async {
+        let resp = client.get(&endpoint).bearer_auth(token.trim()).send().await.ok()?;
+        if resp.status().is_success() {
+            resp.json::<serde_json::Value>().await.ok()
+        } else {
+            None
+        }
+    }) {
+        Some(v) => v,
+        None => return Vec::new(),
     };
 
     let mut entities = Vec::new();
