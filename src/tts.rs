@@ -216,7 +216,7 @@ pub fn split_into_sentences(text: &str) -> Vec<String> {
     sentences
         .into_iter()
         .map(|s| {
-            s.trim_matches(|ch: char| ch == ':' || ch == ';' || ch == ',' || ch == '-' || ch == ' ' || ch == '.')
+            s.trim_matches(|ch: char| ch == ' ' || ch == '\t')
                 .to_string()
         })
         .filter(|s| s.chars().any(|c| c.is_alphanumeric()))
@@ -476,10 +476,12 @@ fn punctuation_pause_duration(sentence: &str) -> Duration {
     let s = sentence.trim_end();
     if s.ends_with('.') || s.ends_with('!') || s.ends_with('?') {
         Duration::from_millis(80)
-    } else if s.ends_with(';') || s.ends_with(':') {
-        Duration::from_millis(50)
+    } else if s.ends_with(';') || s.ends_with(':') || s.ends_with('—') {
+        Duration::from_millis(40)
+    } else if s.ends_with(',') {
+        Duration::from_millis(20)
     } else {
-        Duration::from_millis(35)
+        Duration::from_millis(5)
     }
 }
 
@@ -1464,12 +1466,19 @@ impl NativeVoiceCloneBackend {
                     }
                 }
             }
+
+            // Pipelining ultra-basse latence : si d'autres segments sont en attente,
+            // libérer le thread TTS avant la fin complète du buffer pour synthétiser en avance
+            if !sentence_queue.is_empty() && self.player.remaining_samples() <= 7000 {
+                return Ok(false);
+            }
         }
 
-        // Pause de purge pour laisser le DAC matériel vider ses derniers tampons
-        std::thread::sleep(Duration::from_millis(45));
-        set_tts_audio_level(0.0);
-        crate::ui::release_audio_duck_debounced(crate::ui::AUDIO_DUCK_DEBOUNCE);
+        if sentence_queue.is_empty() {
+            std::thread::sleep(Duration::from_millis(30));
+            set_tts_audio_level(0.0);
+            crate::ui::release_audio_duck_debounced(crate::ui::AUDIO_DUCK_DEBOUNCE);
+        }
         Ok(false)
     }
 }
@@ -1728,10 +1737,17 @@ impl HttpVoiceCloneBackend {
                     }
                 }
             }
+
+            if !sentence_queue.is_empty() && self.player.remaining_samples() <= 7000 {
+                return Ok(false);
+            }
         }
-        std::thread::sleep(Duration::from_millis(45));
-        set_tts_audio_level(0.0);
-        crate::ui::release_audio_duck_debounced(crate::ui::AUDIO_DUCK_DEBOUNCE);
+
+        if sentence_queue.is_empty() {
+            std::thread::sleep(Duration::from_millis(30));
+            set_tts_audio_level(0.0);
+            crate::ui::release_audio_duck_debounced(crate::ui::AUDIO_DUCK_DEBOUNCE);
+        }
         Ok(false)
     }
 }

@@ -5,7 +5,6 @@ use std::sync::mpsc::Sender;
 use std::time::{Duration};
 use serde::{Deserialize, Serialize};
 use rust_i18n::t;
-
 #[cfg(windows)]
 use windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY;
 #[cfg(not(windows))]
@@ -22,6 +21,97 @@ pub struct HaEntitySummary {
     pub friendly_name: Option<String>,
 }
 
+static INSTALLED_ENTITIES_CACHE: Mutex<Option<(std::time::Instant, Vec<HaEntitySummary>)>> = Mutex::new(None);
+
+/// Récupère et met en cache l'ensemble des entités domotiques installées sur le serveur Home Assistant
+pub fn get_installed_entities() -> Vec<HaEntitySummary> {
+    const CACHE_TTL: Duration = Duration::from_secs(60);
+    if let Ok(guard) = INSTALLED_ENTITIES_CACHE.lock() {
+        if let Some((time, ref list)) = *guard {
+            if time.elapsed() < CACHE_TTL && !list.is_empty() {
+                return list.clone();
+            }
+        }
+    }
+
+    let token = get_home_assistant_token();
+    if token.is_empty() {
+        return Vec::new();
+    }
+
+    let base_url = get_home_assistant_url();
+    let endpoint = format!("{base_url}/api/states");
+
+    let rt = match tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(r) => r,
+        Err(_) => return Vec::new(),
+    };
+
+    let client = match reqwest::Client::builder()
+        .timeout(Duration::from_millis(1500))
+        .build()
+    {
+        Ok(c) => c,
+        Err(_) => return Vec::new(),
+    };
+
+    let states_val: serde_json::Value = match rt.block_on(async {
+        let resp = client.get(&endpoint).bearer_auth(token.trim()).send().await.ok()?;
+        if resp.status().is_success() {
+            resp.json::<serde_json::Value>().await.ok()
+        } else {
+            None
+        }
+    }) {
+        Some(v) => v,
+        None => return Vec::new(),
+    };
+
+    let mut entities = Vec::new();
+    if let Some(arr) = states_val.as_array() {
+        for item in arr {
+            let entity_id = item.get("entity_id").and_then(|v| v.as_str()).unwrap_or("");
+            let domain = entity_id.split('.').next().unwrap_or("");
+            let is_controllable_domain = matches!(
+                domain,
+                "light" | "switch" | "cover" | "climate" | "fan" | "button" | "scene" | "lock"
+            );
+            if is_controllable_domain {
+                let state = item.get("state").and_then(|v| v.as_str()).unwrap_or("unknown").to_string();
+                let friendly_name = item.pointer("/attributes/friendly_name")
+                    .and_then(|v| v.as_str())
+                    .map(String::from);
+                entities.push(HaEntitySummary {
+                    entity_id: entity_id.to_string(),
+                    state,
+                    friendly_name,
+                });
+            }
+        }
+    }
+
+    if let Ok(mut guard) = INSTALLED_ENTITIES_CACHE.lock() {
+        *guard = Some((std::time::Instant::now(), entities.clone()));
+    }
+
+    entities
+}
+
+/// Formate la liste des équipements installés pour injection directe dans le prompt LLM
+pub fn get_installed_entities_prompt_context() -> String {
+    let entities = get_installed_entities();
+    if entities.is_empty() {
+        return String::new();
+    }
+    let lines: Vec<String> = entities.iter().take(40).map(|e| {
+        let name = e.friendly_name.as_deref().unwrap_or(&e.entity_id);
+        format!("- \"{}\" -> entity_id: \"{}\" (état actuel: {})", name, e.entity_id, e.state)
+    }).collect();
+    format!("\n[Appareils domotiques réels disponibles dans le logement] :\n{}\n", lines.join("\n"))
+}
 /// Récupère l'URL configurée de Home Assistant (ex: http://homeassistant.local:8123)
 pub fn get_home_assistant_url() -> String {
     std::env::var("HASS_URL")

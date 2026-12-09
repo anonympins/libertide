@@ -688,6 +688,9 @@ impl OverlayApp {
             app.earcons_enabled = false;
             crate::overlay::EARCONS_ENABLED.store(false, Ordering::Relaxed);
             crate::audio_player::set_auditory_beacon_map_enabled(false);
+            if !app.is_subtitles_open() {
+                app.start_live_subtitles(None);
+            }
         }
 
         if !app.detected_usb_vaults.is_empty() {
@@ -721,6 +724,21 @@ impl OverlayApp {
 
     pub fn is_libertide_window_id(&self, id: isize) -> bool {
         id == self.get_libertide_window_id() || id == -999
+    }
+
+    pub fn is_libertide_foreground(&self, ctx: &egui::Context) -> bool {
+        #[cfg(windows)]
+        {
+            use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+            let fg = unsafe { GetForegroundWindow() };
+            let mut fg_pid = 0u32;
+            unsafe { GetWindowThreadProcessId(fg, Some(&mut fg_pid)) };
+            (fg_pid == std::process::id() && fg_pid != 0) || ctx.input(|i| i.viewport().focused.unwrap_or(false))
+        }
+        #[cfg(not(windows))]
+        {
+            ctx.input(|i| i.viewport().focused.unwrap_or(false))
+        }
     }
 
     pub fn is_single_switch_mode(&self) -> bool {
@@ -766,6 +784,10 @@ impl OverlayApp {
                 || self.has_visual_disability()
                 || self.active_disability_presets.contains(&DisabilityPreset::Cognitive)
                 || self.dictation_mode)
+    }
+
+    pub fn should_show_subtitles_button(&self) -> bool {
+        self.has_deaf_disability() || !self.has_visual_disability()
     }
 
     pub fn toggle_dictation_mode(&mut self) {
@@ -1290,6 +1312,7 @@ impl eframe::App for OverlayApp {
         ctx.set_zoom_factor(self.zoom_factor);
 
         IS_CHAT_TAB_ACTIVE.store(self.active_tab == ActiveTab::Chat, Ordering::Relaxed);
+        crate::automation::set_tab_narration_enabled(self.is_narration_active() && !self.switch_access_mode);
         update_last_external_focus();
 
         let last_user_has_attached = self.chat_history.iter().rev()
@@ -1298,18 +1321,7 @@ impl eframe::App for OverlayApp {
         let has_attached_ui = self.attached_file_path.is_some() || last_user_has_attached;
         crate::overlay::set_ui_has_attached_file(has_attached_ui);
 
-        #[cfg(windows)]
-        let is_libertide_fg = {
-            use windows::core::w;
-            use windows::Win32::UI::WindowsAndMessaging::{FindWindowW, GetForegroundWindow};
-            let overlay = unsafe { FindWindowW(None, w!("Libertide overlay")).unwrap_or(windows::Win32::Foundation::HWND(std::ptr::null_mut())) };
-            let fg = unsafe { GetForegroundWindow() };
-            (!overlay.0.is_null() && fg == overlay) || ctx.input(|i| i.viewport().focused.unwrap_or(false))
-        };
-        #[cfg(not(windows))]
-        let is_libertide_fg = ctx.input(|i| {
-            i.viewport().focused.unwrap_or(false)
-        });
+        let is_libertide_fg = self.is_libertide_foreground(&ctx);
 
         // Focus sur Libertide (barre des tâches, Alt+Tab, etc.) : on reste en mode survol et on bascule sur Libertide
         if self.switch_access_mode {

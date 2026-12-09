@@ -1024,7 +1024,12 @@ impl SpeakerDiarizer {
     }
 
     /// Identifie le locuteur courant (1..=32) par clustering cosinus incrémental en ligne avec ancre
+    /// Si `allow_new_speaker` est faux (milieu de phrase), on force l'attribution à un profil existant
     pub fn identify_speaker(&mut self, samples: &[f32]) -> usize {
+        self.identify_speaker_conditioned(samples, true)
+    }
+
+    pub fn identify_speaker_conditioned(&mut self, samples: &[f32], allow_new_speaker: bool) -> usize {
         let now = Instant::now();
         // Persistance session : conservation des profils jusqu'à 1 heure d'inactivité
         const SESSION_PROFILE_TTL: Duration = Duration::from_secs(3600);
@@ -1114,6 +1119,11 @@ impl SpeakerDiarizer {
                 }
                 return p.id;
             }
+        }
+
+        // En cours de phrase (non finalisé), interdiction formelle de créer un nouveau locuteur
+        if !allow_new_speaker && !self.profiles.is_empty() {
+            return self.profiles[best_idx].id;
         }
 
         // Création d'un nouveau profil locuteur (jusqu'à 32 simultanément)
@@ -1988,6 +1998,7 @@ fn run_live_subtitles_loop(
     let is_transcribing = Arc::new(AtomicBool::new(false));
 
     let mut diarizer = SpeakerDiarizer::new();
+    let mut active_speaker_id: Option<usize> = None;
     // Worker dédié à l'inférence Whisper pour ne jamais bloquer la capture ni l'égaliseur
     {
         let whisper_instance = Arc::clone(&whisper_instance);
@@ -2028,7 +2039,17 @@ fn run_live_subtitles_loop(
                             && !is_hallucination_or_noise(&trimmed)
                         {
                             if diarize {
-                                let speaker_id = diarizer.identify_speaker(&samples);
+                                let has_sentence_ender = trimmed.ends_with('.')
+                                    || trimmed.ends_with('!')
+                                    || trimmed.ends_with('?')
+                                    || trimmed.ends_with('…');
+                                let can_create_speaker = is_final || has_sentence_ender;
+                                let speaker_id = diarizer.identify_speaker_conditioned(&samples, can_create_speaker);
+                                active_speaker_id = Some(speaker_id);
+                                if is_final {
+                                    // Réinitialiser le locuteur actif au terme du segment complet
+                                    active_speaker_id = None;
+                                }
                                 trimmed = format!("[Locuteur #{speaker_id}] {trimmed}");
                             }
                             if translate && !trimmed.contains("🌐") {

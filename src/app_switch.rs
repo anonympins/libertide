@@ -1,4 +1,5 @@
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
 use crate::automation::*;
@@ -11,6 +12,8 @@ use crate::overlay::play_earcon_spatial;
 use crate::OverlayApp;
 use crate::fs_util::{write_env_var_to_file};
 use crate::tts::sanitize_for_tts;
+
+static PROACTIVE_CHANGE_STATE: Mutex<Option<(isize, usize, Instant)>> = Mutex::new(None);
 
 /// Calcule un pseudo-identifiant de fenêtre négatif stable pour une fenêtre volante
 pub fn floating_card_pseudo_id(card_id: &str) -> isize {
@@ -225,8 +228,11 @@ impl OverlayApp {
 
     pub fn sync_switch_access_overlays(&self) {
         if self.switch_access_mode {
+            let active_wid = self.switch_active_window_id.unwrap_or(0);
+            self.notify_proactive_interface_change(active_wid, self.numbered_targets.len());
             match self.switch_step {
                 SwitchAccessStep::Windows => {
+                    let focused_idx = Some(self.switch_focus_index + 1);
                     if !self.switch_zones.is_empty() {
                         let zone_infos: Vec<ZoneOverlayInfo> = self.switch_zones.iter().enumerate().map(|(i, z)| {
                             ZoneOverlayInfo {
@@ -236,9 +242,8 @@ impl OverlayApp {
                                 is_focused: false,
                             }
                         }).collect();
-                        draw_screen_zones_and_targets(&zone_infos, &[], self.zoom_factor, None);
+                        draw_screen_zones_and_targets(&zone_infos, &self.numbered_targets, self.zoom_factor, focused_idx);
                     } else {
-                        let focused_idx = Some(self.switch_focus_index + 1);
                         draw_screen_numbered_badges(&self.numbered_targets, self.zoom_factor, focused_idx);
                     }
                 }
@@ -253,7 +258,7 @@ impl OverlayApp {
                                 is_focused: (self.switch_focus_index % num_zones) == i,
                             }
                         }).collect();
-                        draw_screen_zones_and_targets(&zone_infos, &[], self.zoom_factor, None);
+                    draw_screen_zones_and_targets(&zone_infos, &self.numbered_targets, self.zoom_factor, None);
                     } else if !self.numbered_targets.is_empty() {
                         let focused_idx = self.numbered_targets.first().map(|t| t.index);
                         draw_screen_numbered_badges(&self.numbered_targets, self.zoom_factor, focused_idx);
@@ -293,6 +298,42 @@ impl OverlayApp {
             }
         } else {
             clear_screen_numbered_badges();
+        }
+    }
+
+    /// Notifie de manière proactive les changements d'interface avec un debounce anti-surcharge
+    pub fn notify_proactive_interface_change(&self, window_id: isize, new_count: usize) {
+        if !self.switch_access_mode || new_count == 0 {
+            return;
+        }
+
+        const PROACTIVE_DEBOUNCE_SECS: u64 = 2;
+        let should_notify = {
+            let mut guard = PROACTIVE_CHANGE_STATE.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some((prev_win, prev_count, last_time)) = *guard {
+                if prev_win == window_id && prev_count == new_count {
+                    false
+                } else if last_time.elapsed() < Duration::from_secs(PROACTIVE_DEBOUNCE_SECS) {
+                    false
+                } else {
+                    *guard = Some((window_id, new_count, Instant::now()));
+                    true
+                }
+            } else {
+                *guard = Some((window_id, new_count, Instant::now()));
+                true
+            }
+        };
+
+        if should_notify {
+            play_earcon(Earcon::Navigation);
+            if is_auditory_scanning_enabled() && self.status != AgentStatus::Speaking {
+                let msg = format!("Interface actualisée : {} éléments disponibles.", new_count);
+                let _ = self.tts_sender.send(TtsCommand::Enqueue(sanitize_for_tts(&msg)));
+            }
+            if crate::audio_player::is_auditory_beacon_map_enabled() && !self.numbered_targets.is_empty() {
+                crate::window_util::trigger_screen_auditory_beacon_sweep(&self.numbered_targets);
+            }
         }
     }
 
@@ -510,6 +551,21 @@ impl OverlayApp {
                     };
                     if target_hwnd != 0 {
                         self.refresh_numbered_targets_for_window(target_hwnd);
+
+                        // Ré-échantillonnage différé pour capturer les menus déroulants après leur animation d'ouverture
+                        let req_tx = self.targets_request_tx.clone();
+                        self.scan_sequence_counter += 1;
+                        let follow_up_seq = self.scan_sequence_counter;
+                        std::thread::spawn(move || {
+                            std::thread::sleep(Duration::from_millis(180));
+                            let req = TargetsScanRequest {
+                                hwnd: target_hwnd,
+                                win_rect: None,
+                                previous: Vec::new(),
+                                sequence: follow_up_seq,
+                            };
+                            let _ = req_tx.send(req);
+                        });
                     }
                 }
                 #[cfg(not(windows))]
@@ -694,10 +750,13 @@ impl OverlayApp {
         self.numbered_last_hwnd = Some(cur_win.id);
         self.switch_zones.clear();
         self.switch_active_zone_index = None;
-        clear_screen_numbered_badges();
 
         let is_libertide = self.is_libertide_window_id(cur_win.id);
         let floating_card_match = self.find_floating_card_by_window_id(cur_win.id).cloned();
+
+        if !is_libertide && floating_card_match.is_none() {
+            self.refresh_numbered_targets_for_window(cur_win.id);
+        }
 
         #[cfg(windows)]
         let effective_title = {
@@ -1245,8 +1304,10 @@ impl OverlayApp {
         if self.should_show_mic_button() {
             btn_labels.push(("Microphone (🎙)", "bouton"));
         }
+        if self.should_show_subtitles_button() {
+            btn_labels.push(("Sous-titres en direct (💬)", "bouton"));
+        }
         btn_labels.extend_from_slice(&[
-            ("Sous-titres en direct (💬)", "bouton"),
             ("Joindre un fichier (📎)", "bouton"),
             ("Joindre un dossier (📁)", "bouton"),
             ("Mode Survol (🎯)", "bouton"),
@@ -1723,6 +1784,13 @@ impl OverlayApp {
         let is_different_win = self.numbered_last_hwnd != Some(hwnd_id)
             || self.switch_active_window_id != Some(hwnd_id)
             || !self.numbered_targets.iter().all(|t| t.window_id == Some(hwnd_id));
+
+        // Débounce anti-surcharge pour éviter la montée en charge CPU/GPU lors de rafraîchissements rapprochés
+        let user_navigating = self.last_switch_input.elapsed() < Duration::from_millis(600);
+        let debounce_threshold = Duration::from_millis(350);
+        if !is_different_win && (user_navigating || self.is_scan_in_progress) && self.numbered_last_refresh.elapsed() < debounce_threshold {
+            return;
+        }
 
         let previous_for_reconcile = if !is_different_win {
             self.numbered_targets.clone()

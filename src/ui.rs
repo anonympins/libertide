@@ -1138,6 +1138,208 @@ pub fn has_focused_textarea(_hwnd: HWND) -> bool {
 }
 
 #[cfg(windows)]
+pub fn get_focused_element_narration() -> Option<(String, [i32; 4])> {
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let Ok(uia): Result<IUIAutomation, _> = CoCreateInstance(&CUIAutomation, None, CLSCTX_INPROC_SERVER) else {
+            return None;
+        };
+        if let Ok(uia2) = uia.cast::<IUIAutomation2>() {
+            let _ = uia2.SetTransactionTimeout(150);
+            let _ = uia2.SetConnectionTimeout(150);
+        }
+        let Ok(focused) = uia.GetFocusedElement() else {
+            return None;
+        };
+
+        let overlay_hwnd = FindWindowW(None, w!("Libertide overlay")).unwrap_or(HWND(std::ptr::null_mut()));
+        if let Ok(native_handle) = focused.CurrentNativeWindowHandle() {
+            let h = HWND(native_handle.0 as _);
+            if !h.0.is_null() && h == overlay_hwnd {
+                return None;
+            }
+        }
+
+        let rect = focused.CurrentBoundingRectangle().map(|r| [r.left, r.top, r.right, r.bottom]).unwrap_or_default();
+        let class_name = focused.CurrentClassName().map(|b| b.to_string()).unwrap_or_default().to_lowercase();
+        let loc_type = focused.CurrentLocalizedControlType().map(|b| b.to_string()).unwrap_or_default().trim().to_string();
+        let ctype = focused.CurrentControlType().unwrap_or_default();
+
+        let is_root_web_area = class_name.contains("rootwebarea") || loc_type.eq_ignore_ascii_case("rootwebarea");
+        if is_root_web_area {
+            return None;
+        }
+
+        let raw_name = focused.CurrentName().map(|b| b.to_string()).unwrap_or_default();
+        let name = raw_name.trim().to_string();
+
+        let role = if ctype == UIA_ButtonControlTypeId || loc_type.to_lowercase().contains("bouton") || loc_type.to_lowercase().contains("button") {
+            "bouton"
+        } else if ctype == UIA_HyperlinkControlTypeId || loc_type.to_lowercase().contains("lien") || loc_type.to_lowercase().contains("link") {
+            "lien"
+        } else if ctype == UIA_EditControlTypeId || loc_type.to_lowercase().contains("saisie") || loc_type.to_lowercase().contains("input") {
+            "champ de saisie"
+        } else if ctype == UIA_DocumentControlTypeId || loc_type.to_lowercase().contains("zone de texte") || loc_type.to_lowercase().contains("textarea") {
+            "zone de texte"
+        } else if ctype == UIA_CheckBoxControlTypeId || loc_type.to_lowercase().contains("case") || loc_type.to_lowercase().contains("check") {
+            "case à cocher"
+        } else if ctype == UIA_RadioButtonControlTypeId || loc_type.to_lowercase().contains("radio") {
+            "bouton radio"
+        } else if ctype == UIA_ComboBoxControlTypeId || loc_type.to_lowercase().contains("déroulante") || loc_type.to_lowercase().contains("combobox") || loc_type.to_lowercase().contains("select") {
+            "liste déroulante"
+        } else if ctype == UIA_TabItemControlTypeId || ctype == UIA_TabControlTypeId || loc_type.to_lowercase().contains("onglet") || loc_type.to_lowercase().contains("tab") {
+            "onglet"
+        } else if ctype == UIA_SliderControlTypeId || loc_type.to_lowercase().contains("curseur") || loc_type.to_lowercase().contains("slider") {
+            "curseur"
+        } else if ctype == UIA_MenuItemControlTypeId || loc_type.to_lowercase().contains("menu") {
+            "élément de menu"
+        } else if ctype == UIA_ListItemControlTypeId || loc_type.to_lowercase().contains("liste") {
+            "élément de liste"
+        } else if !loc_type.is_empty() {
+            &loc_type
+        } else {
+            "contrôle"
+        };
+
+        let mut state_desc = String::new();
+
+        if let Ok(unk) = focused.GetCurrentPattern(UIA_TogglePatternId) {
+            if let Ok(tp) = unk.cast::<IUIAutomationTogglePattern>() {
+                if let Ok(state) = tp.CurrentToggleState() {
+                    match state.0 {
+                        1 => state_desc = "coché".to_string(),
+                        0 => state_desc = "décoché".to_string(),
+                        _ => {}
+                    }
+                }
+            }
+        }
+
+        if state_desc.is_empty() {
+            if let Ok(unk) = focused.GetCurrentPattern(UIA_SelectionItemPatternId) {
+                if let Ok(sip) = unk.cast::<IUIAutomationSelectionItemPattern>() {
+                    if let Ok(sel) = sip.CurrentIsSelected() {
+                        if sel.as_bool() {
+                            state_desc = "sélectionné".to_string();
+                        }
+                    }
+                }
+            }
+        }
+
+        if state_desc.is_empty() {
+            if let Ok(unk) = focused.GetCurrentPattern(UIA_ExpandCollapsePatternId) {
+                if let Ok(ecp) = unk.cast::<IUIAutomationExpandCollapsePattern>() {
+                    if let Ok(st) = ecp.CurrentExpandCollapseState() {
+                        match st.0 {
+                            0 => state_desc = "replié".to_string(),
+                            1 => state_desc = "développé".to_string(),
+                            _ => {}
+                        }
+                    }
+                }
+            }
+        }
+
+        let mut val_text = focused
+            .GetCurrentPattern(UIA_ValuePatternId)
+            .ok()
+            .and_then(|p| p.cast::<IUIAutomationValuePattern>().ok())
+            .and_then(|vp| vp.CurrentValue().ok())
+            .map(|b| b.to_string())
+            .unwrap_or_default()
+            .trim().to_string();
+
+        if val_text.is_empty() {
+            if let Ok(p) = focused.GetCurrentPattern(UIA_RangeValuePatternId) {
+                if let Ok(rvp) = p.cast::<IUIAutomationRangeValuePattern>() {
+                    if let Ok(v) = rvp.CurrentValue() {
+                        val_text = format!("{:.0}", v);
+                    }
+                }
+            }
+        }
+
+        let mut speech_parts = Vec::new();
+        if !name.is_empty() {
+            speech_parts.push(name);
+        }
+        speech_parts.push(role.to_string());
+        if !state_desc.is_empty() {
+            speech_parts.push(state_desc);
+        } else if !val_text.is_empty() && speech_parts.first() != Some(&val_text) {
+            let truncated_val: String = val_text.chars().take(60).collect();
+            speech_parts.push(format!("valeur: {truncated_val}"));
+        }
+
+        let speech = speech_parts.join(", ");
+        if speech.trim().is_empty() {
+            return None;
+        }
+
+        Some((speech, rect))
+    }
+}
+
+#[cfg(not(windows))]
+pub fn get_focused_element_narration() -> Option<(String, [i32; 4])> {
+    #[cfg(target_os = "macos")]
+    {
+        let elements = crate::automation::query_macos_ax_elements();
+        if let Some(first) = elements.into_iter().next() {
+            let role = match first.role.strip_prefix("AX").unwrap_or(&first.role) {
+                "TextField" => "champ de saisie",
+                "TextArea" => "zone de texte",
+                "Button" => "bouton",
+                "CheckBox" => "case à cocher",
+                "RadioButton" => "bouton radio",
+                "PopUpButton" | "ComboBox" => "liste déroulante",
+                "Link" => "lien",
+                "Tab" => "onglet",
+                _ => "contrôle",
+            };
+            let mut parts = Vec::new();
+            if !first.name.is_empty() {
+                parts.push(first.name);
+            }
+            parts.push(role.to_string());
+            if !first.value.is_empty() {
+                parts.push(format!("valeur: {}", first.value));
+            }
+            let speech = parts.join(", ");
+            return Some((speech, [first.x, first.y, first.x + first.width, first.y + first.height]));
+        }
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        let elements = crate::automation::query_atspi_elements();
+        if let Some(first) = elements.into_iter().find(|e| !e.value.is_empty() || e.role.contains("entry") || e.role.contains("text") || e.role.contains("button")) {
+            let role = match first.role.as_str() {
+                "entry" | "password-text" => "champ de saisie",
+                "push-button" => "bouton",
+                "link" => "lien",
+                "page-tab" => "onglet",
+                "check-box" => "case à cocher",
+                "radio-button" => "bouton radio",
+                "combo-box" => "liste déroulante",
+                _ => "contrôle",
+            };
+            let mut parts = Vec::new();
+            if !first.name.is_empty() {
+                parts.push(first.name);
+            }
+            parts.push(role.to_string());
+            if !first.value.is_empty() {
+                parts.push(format!("valeur: {}", first.value));
+            }
+            let speech = parts.join(", ");
+            return Some((speech, [first.x, first.y, first.x + first.width, first.y + first.height]));
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
 pub fn has_focused_text_input(_hwnd: HWND) -> bool {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);

@@ -55,6 +55,17 @@ static WINDOW_EVENT_NOTIFIER: (std::sync::Mutex<u64>, std::sync::Condvar) =
     (std::sync::Mutex::new(0), std::sync::Condvar::new());
 
 #[cfg(windows)]
+static MENU_EVENT_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+#[cfg(windows)]
+pub fn get_menu_event_counter() -> u64 {
+    MENU_EVENT_COUNTER.load(std::sync::atomic::Ordering::Relaxed)
+}
+
+#[cfg(not(windows))]
+pub fn get_menu_event_counter() -> u64 { 0 }
+
+#[cfg(windows)]
 static WIN_EVENT_HOOK_STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 #[cfg(windows)]
@@ -69,13 +80,22 @@ pub fn notify_window_event() {
 #[cfg(windows)]
 unsafe extern "system" fn win_event_proc(
     _hook: *mut std::ffi::c_void,
-    _event: u32,
+    event: u32,
     hwnd: HWND,
     id_object: i32,
     _id_child: i32,
     _event_thread: u32,
     _event_time: u32,
 ) {
+    const EVENT_SYSTEM_MENUSTART: u32 = 0x0004;
+    const EVENT_SYSTEM_MENUPOPUPEND: u32 = 0x0007;
+
+    if (EVENT_SYSTEM_MENUSTART..=EVENT_SYSTEM_MENUPOPUPEND).contains(&event) {
+        MENU_EVENT_COUNTER.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        notify_window_event();
+        return;
+    }
+
     const OBJID_WINDOW: i32 = 0;
     if id_object == OBJID_WINDOW && !hwnd.0.is_null() {
         notify_window_event();
@@ -92,6 +112,8 @@ pub fn ensure_window_event_hook() {
         .name("win_event_hook_worker".to_string())
         .spawn(move || {
             const EVENT_SYSTEM_FOREGROUND: u32 = 0x0003;
+            const EVENT_SYSTEM_MENUSTART: u32 = 0x0004;
+            const EVENT_SYSTEM_MENUPOPUPEND: u32 = 0x0007;
             const EVENT_OBJECT_CREATE: u32 = 0x8000;
             const EVENT_OBJECT_SHOW: u32 = 0x8002;
             const WINEVENT_OUTOFCONTEXT: u32 = 0x0000;
@@ -102,6 +124,16 @@ pub fn ensure_window_event_hook() {
                 let hook_fg = SetWinEventHook(
                     EVENT_SYSTEM_FOREGROUND,
                     EVENT_SYSTEM_FOREGROUND,
+                    std::ptr::null_mut(),
+                    Some(win_event_proc),
+                    0,
+                    0,
+                    flags,
+                );
+
+                let hook_menu = SetWinEventHook(
+                    EVENT_SYSTEM_MENUSTART,
+                    EVENT_SYSTEM_MENUPOPUPEND,
                     std::ptr::null_mut(),
                     Some(win_event_proc),
                     0,
@@ -132,6 +164,9 @@ pub fn ensure_window_event_hook() {
 
                 if !hook_fg.is_null() {
                     let _ = UnhookWinEvent(hook_fg);
+                }
+                if !hook_menu.is_null() {
+                    let _ = UnhookWinEvent(hook_menu);
                 }
                 if !hook_create.is_null() {
                     let _ = UnhookWinEvent(hook_create);
@@ -1549,6 +1584,60 @@ pub fn target_color_bgr(target: &crate::types::NumberedElementTarget, zones: &[Z
     }
 }
 
+/// Calcule la variance d'opacité (entre 0.35 et 1.0) pour un badge selon son importance sémantique,
+/// son focus actif, sa zone d'appartenance et la proximité spatiale au curseur ou au regard
+pub fn calculate_target_opacity(
+    target: &crate::types::NumberedElementTarget,
+    focused_index: Option<usize>,
+    zones: &[ZoneOverlayInfo],
+    cursor_pos: Option<(i32, i32)>,
+) -> f32 {
+    if focused_index == Some(target.index) {
+        return 1.0;
+    }
+
+    let mut base_opacity: f32 = 0.80;
+
+    let in_focused_zone = zones.iter().any(|z| {
+        z.is_focused
+            && target.click_x >= z.rect[0]
+            && target.click_x <= z.rect[2]
+            && target.click_y >= z.rect[1]
+            && target.click_y <= z.rect[3]
+    });
+
+    if in_focused_zone {
+        base_opacity = 0.95;
+    }
+
+    if let Some((cx, cy)) = cursor_pos {
+        let dx = (target.click_x - cx) as f32;
+        let dy = (target.click_y - cy) as f32;
+        let dist = dx.hypot(dy);
+        if dist < 180.0 {
+            let prox_factor = (1.0 - (dist / 180.0)).clamp(0.0, 1.0);
+            base_opacity = (base_opacity + prox_factor * 0.20).min(1.0);
+        }
+    }
+
+    base_opacity.clamp(0.80, 1.0)
+}
+
+#[cfg(windows)]
+pub fn blend_gdi_color_with_dark_bg(color_bgr: u32, opacity: f32) -> u32 {
+    let opacity = opacity.clamp(0.0, 1.0);
+    if opacity >= 0.98 {
+        return color_bgr;
+    }
+    let r = (color_bgr & 0xFF) as f32;
+    let g = ((color_bgr >> 8) & 0xFF) as f32;
+    let b = ((color_bgr >> 16) & 0xFF) as f32;
+    let br = (r * opacity + 20.0 * (1.0 - opacity)).round().clamp(0.0, 255.0) as u32;
+    let bg = (g * opacity + 22.0 * (1.0 - opacity)).round().clamp(0.0, 255.0) as u32;
+    let bb = (b * opacity + 28.0 * (1.0 - opacity)).round().clamp(0.0, 255.0) as u32;
+    br | (bg << 8) | (bb << 16)
+}
+
 #[cfg(windows)]
 const OVERLAY_COLOR_KEY: u32 = 0x001A0A2A; // Clé de couleur chromakey transparente (Dark Navy)
 
@@ -1654,8 +1743,8 @@ pub fn ensure_overlay_window() -> Option<*mut std::ffi::c_void> {
         );
 
         if !hwnd.is_null() {
-            // 3 = LWA_COLORKEY (1) | LWA_ALPHA (2) : permet la découpe chromatique + transparence douce à 190/255 (~75%)
-            let _ = SetLayeredWindowAttributes(hwnd, OVERLAY_COLOR_KEY, 190, 3);
+            // 3 = LWA_COLORKEY (1) | LWA_ALPHA (2) : découpe chromatique + opacité homogène à 80% (204/255)
+            let _ = SetLayeredWindowAttributes(hwnd, OVERLAY_COLOR_KEY, 204, 3);
             let _ = SetWindowPos(
                 hwnd,
                 -1 as isize as _, // HWND_TOPMOST
@@ -1864,10 +1953,13 @@ pub fn render_overlay_state(state: &OverlayDrawState) {
         if !state.targets.is_empty() {
             let null_brush = GetStockObject(5); // NULL_BRUSH
             let old_brush = SelectObject(mem_dc, null_brush);
+            let cursor_pos = get_global_cursor_pos();
 
             for (i, target) in state.targets.iter().enumerate() {
                 let is_focused = state.focused_index == Some(target.index) || state.focused_index == Some(i);
-                let color_bgr = target_color_bgr(target, &state.zones);
+                let opacity = calculate_target_opacity(target, state.focused_index, &state.zones, cursor_pos);
+                let raw_bgr = target_color_bgr(target, &state.zones);
+                let color_bgr = blend_gdi_color_with_dark_bg(raw_bgr, opacity);
                 let pen_w = if is_focused { 3 } else { 2 };
 
                 let tx0 = target.rect[0] - vx;
@@ -1912,6 +2004,7 @@ pub fn render_overlay_state(state: &OverlayDrawState) {
             const DT_CENTER: u32 = 0x00000001;
             const DT_VCENTER: u32 = 0x00000004;
             const DT_SINGLELINE: u32 = 0x00000020;
+            let cursor_pos = get_global_cursor_pos();
 
             for (i, target) in state.targets.iter().enumerate() {
                 let is_focused = state.focused_index == Some(target.index) || state.focused_index == Some(i);
@@ -1940,11 +2033,32 @@ pub fn render_overlay_state(state: &OverlayDrawState) {
                 let bx = screen_bx - vx;
                 let by = screen_by - vy;
 
-                let color_bgr = target_color_bgr(target, &state.zones);
+                let opacity = calculate_target_opacity(target, state.focused_index, &state.zones, cursor_pos);
+                let raw_color_bgr = target_color_bgr(target, &state.zones);
+                let color_bgr = blend_gdi_color_with_dark_bg(raw_color_bgr, opacity);
                 let brush = CreateSolidBrush(color_bgr);
                 SelectObject(mem_dc, brush);
 
-                let pen = if is_focused { pen_focused } else { pen_black };
+                let pen = if is_focused {
+                    pen_focused
+                } else if opacity < 0.65 {
+                    let dimmed_pen_bgr = blend_gdi_color_with_dark_bg(0x00000000, opacity);
+                    let dimmed_pen = CreatePen(0, 1, dimmed_pen_bgr);
+                    SelectObject(mem_dc, dimmed_pen);
+                    RoundRect(mem_dc, bx, by, bx + badge_w, by + h_val, h_val, h_val);
+                    SelectObject(mem_dc, pen_black);
+                    DeleteObject(dimmed_pen);
+                    DeleteObject(brush);
+                    let text_color = if opacity < 0.50 { 0x00404040 } else { 0x00202020 };
+                    SetTextColor(mem_dc, text_color);
+                    let label = if is_reader { "📖".to_string() } else { target.index.to_string() };
+                    let label_utf16: Vec<u16> = label.encode_utf16().collect();
+                    let mut text_rc = RECT { left: bx, top: by, right: bx + badge_w, bottom: by + h_val };
+                    DrawTextW(mem_dc, label_utf16.as_ptr(), label_utf16.len() as i32, &mut text_rc, DT_CENTER | DT_VCENTER | DT_SINGLELINE);
+                    continue;
+                } else {
+                    pen_black
+                };
                 SelectObject(mem_dc, pen);
 
                 RoundRect(mem_dc, bx, by, bx + badge_w, by + h_val, h_val, h_val);

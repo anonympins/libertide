@@ -502,8 +502,11 @@ impl OverlayApp {
                 self.stop_recording();
             }
             self.continuous_mode = false;
-            if !self.is_aac_open() {
+            if has_mute && !self.is_aac_open() {
                 self.open_aac_card();
+            }
+            if has_deaf && !self.is_subtitles_open() {
+                self.start_live_subtitles(None);
             }
         }
 
@@ -1478,6 +1481,33 @@ impl OverlayApp {
                                                     || apply_dwell_to_response(ui, &mut self.dwell_state, inst_id, &open_inst_btn)
                                                 {
                                                     self.open_instrument_card();
+                                                    self.show_api_key_modal = false;
+                                                    play_earcon(Earcon::Success);
+                                                }
+                                            }
+                                            if self.should_show_subtitles_button() {
+                                                let is_sub_on = self.is_subtitles_open();
+                                                let sub_label = if is_sub_on {
+                                                    t!("ui.btn_subtitles_active").to_string()
+                                                } else {
+                                                    t!("ui.btn_subtitles").to_string()
+                                                };
+                                                let sub_tooltip = if is_sub_on {
+                                                    t!("ui.btn_subtitles_active_tooltip").to_string()
+                                                } else {
+                                                    t!("ui.btn_subtitles_tooltip").to_string()
+                                                };
+                                                let sub_btn = ui.small_button(format!("💬 {}", sub_label))
+                                                    .on_hover_text(sub_tooltip);
+                                                let sub_id = ui.make_persistent_id("dwell_open_sub_btn");
+                                                if make_widget_accessible_and_activated(ui, &sub_btn, theme.accent)
+                                                    || apply_dwell_to_response(ui, &mut self.dwell_state, sub_id, &sub_btn)
+                                                {
+                                                    if is_sub_on {
+                                                        self.stop_live_subtitles();
+                                                    } else {
+                                                        self.start_live_subtitles(None);
+                                                    }
                                                     self.show_api_key_modal = false;
                                                     play_earcon(Earcon::Success);
                                                 }
@@ -3354,9 +3384,91 @@ impl OverlayApp {
                                         ui.label(egui::RichText::new(t!("keybindings.bci_desc")).size(10.5).color(theme.text_secondary));
                                         ui.add_space(4.0);
                                         ui.label(egui::RichText::new(t!("keybindings.bci_iir_filter_info")).size(10.0).color(egui::Color32::from_rgb(0, 230, 118)));
+                                        ui.add_space(6.0);
+
+                                        // 1. Ajustement du nombre de canaux actifs
+                                        let mut channel_count = crate::keyboard_hook::get_bci_channel_count();
+                                        let prev_channel_count = channel_count;
+                                        ui.horizontal(|ui| {
+                                            ui.label(egui::RichText::new("Canaux actifs").size(11.0).color(Color32::WHITE));
+                                            let slider = egui::Slider::new(&mut channel_count, 1..=crate::keyboard_hook::MAX_BCI_CHANNELS)
+                                                .suffix(" canaux")
+                                                .step_by(1.0);
+                                            ui.add(slider).on_hover_text("Nombre de canaux BCI / EMG / EOG échantillonnés et traités en parallèle");
+                                        });
+                                        if channel_count != prev_channel_count {
+                                            crate::keyboard_hook::set_bci_channel_count(channel_count);
+                                        }
+
+                                        ui.add_space(4.0);
+                                        ui.separator();
                                         ui.add_space(4.0);
 
-                                        // Seuil de sensibilité EMG
+                                        // 2. Routage individuel par canal
+                                        ui.label(egui::RichText::new("Routage individuel des canaux").size(11.0).color(Color32::WHITE).strong());
+                                        ui.add_space(2.0);
+
+                                        const BCI_AVAILABLE_ACTIONS: &[(Option<crate::types::SwitchKeyEvent>, &str)] = &[
+                                            (None, "Désactivé"),
+                                            (Some(crate::types::SwitchKeyEvent::Select), "Valider (Select)"),
+                                            (Some(crate::types::SwitchKeyEvent::Next), "Suivant (Next)"),
+                                            (Some(crate::types::SwitchKeyEvent::Prev), "Précédent (Prev)"),
+                                            (Some(crate::types::SwitchKeyEvent::Back), "Retour (Back)"),
+                                            (Some(crate::types::SwitchKeyEvent::Escape), "Échap (Escape)"),
+                                            (Some(crate::types::SwitchKeyEvent::GazeClick), "Clic regard"),
+                                            (Some(crate::types::SwitchKeyEvent::ScrollDown), "Défiler bas"),
+                                            (Some(crate::types::SwitchKeyEvent::ScrollUp), "Défiler haut"),
+                                            (Some(crate::types::SwitchKeyEvent::Scroll), "Défilement"),
+                                            (Some(crate::types::SwitchKeyEvent::ToggleSwitch), "Mode contacteur"),
+                                            (Some(crate::types::SwitchKeyEvent::ToggleDictation), "Dictée vocale"),
+                                            (Some(crate::types::SwitchKeyEvent::ToggleVoice), "Synthèse vocale"),
+                                            (Some(crate::types::SwitchKeyEvent::Clear), "Effacer"),
+                                            (Some(crate::types::SwitchKeyEvent::StopSpeech), "Arrêter voix"),
+                                        ];
+
+                                        for ch in 0..channel_count {
+                                            let cur_type = crate::keyboard_hook::get_bci_channel_type(ch);
+                                            let cur_action = crate::keyboard_hook::get_bci_channel_action(ch);
+
+                                            ui.horizontal(|ui| {
+                                                ui.label(egui::RichText::new(format!("Canal {}", ch + 1)).size(10.5).strong().color(theme.accent));
+
+                                                let type_label = match cur_type {
+                                                    crate::keyboard_hook::BciSignalType::Emg => "💪 EMG",
+                                                    crate::keyboard_hook::BciSignalType::EogBlink => "👁 EOG",
+                                                };
+                                                egui::ComboBox::from_id_salt(format!("combo_bci_ch_{ch}_type"))
+                                                    .selected_text(type_label)
+                                                    .width(85.0)
+                                                    .show_ui(ui, |ui| {
+                                                        if ui.selectable_label(cur_type == crate::keyboard_hook::BciSignalType::Emg, "💪 EMG (muscle)").clicked() {
+                                                            crate::keyboard_hook::set_bci_channel_type(ch, crate::keyboard_hook::BciSignalType::Emg);
+                                                        }
+                                                        if ui.selectable_label(cur_type == crate::keyboard_hook::BciSignalType::EogBlink, "👁 EOG (clignement)").clicked() {
+                                                            crate::keyboard_hook::set_bci_channel_type(ch, crate::keyboard_hook::BciSignalType::EogBlink);
+                                                        }
+                                                    });
+
+                                                let action_label = BCI_AVAILABLE_ACTIONS.iter().find(|(act, _)| *act == cur_action).map(|(_, l)| *l).unwrap_or("Désactivé");
+                                                egui::ComboBox::from_id_salt(format!("combo_bci_ch_{ch}_action"))
+                                                    .selected_text(action_label)
+                                                    .width(135.0)
+                                                    .show_ui(ui, |ui| {
+                                                        for &(act, label) in BCI_AVAILABLE_ACTIONS {
+                                                            if ui.selectable_label(cur_action == act, label).clicked() {
+                                                                crate::keyboard_hook::set_bci_channel_action(ch, act);
+                                                            }
+                                                        }
+                                                    });
+                                            });
+                                            ui.add_space(2.0);
+                                        }
+
+                                        ui.add_space(4.0);
+                                        ui.separator();
+                                        ui.add_space(4.0);
+
+                                        // 3. Seuil de sensibilité EMG
                                         let mut emg_th = crate::keyboard_hook::get_bci_emg_threshold();
                                         let prev_th = emg_th;
                                         ui.horizontal(|ui| {
@@ -3376,6 +3488,45 @@ impl OverlayApp {
                                         }
 
                                         ui.add_space(4.0);
+
+                                        // 4. Seuil et calibration temporelle EOG
+                                        let mut blink_th = crate::keyboard_hook::get_bci_blink_threshold();
+                                        let prev_blink_th = blink_th;
+                                        ui.horizontal(|ui| {
+                                            ui.label(egui::RichText::new("Seuil EOG").size(11.0).color(Color32::WHITE));
+                                            let slider = egui::Slider::new(&mut blink_th, 0.010..=0.400)
+                                                .step_by(0.005)
+                                                .custom_formatter(|v, _| format!("{:.3}", v));
+                                            ui.add(slider).on_hover_text("Seuil d'amplitude pour détecter un clignement volontaire");
+                                            let def_blink_btn = ui.small_button("Défaut");
+                                            let def_blink_id = ui.make_persistent_id("dwell_default_bci_blink_th");
+                                            if def_blink_btn.clicked() || apply_dwell_to_response(ui, &mut self.dwell_state, def_blink_id, &def_blink_btn) {
+                                                blink_th = 0.080;
+                                            }
+                                        });
+                                        if (blink_th - prev_blink_th).abs() > 0.001 {
+                                            crate::keyboard_hook::set_bci_blink_threshold(blink_th);
+                                        }
+
+                                        ui.add_space(2.0);
+
+                                        let (mut min_ms, mut max_ms) = crate::keyboard_hook::get_bci_blink_window_ms();
+                                        let (prev_min_ms, prev_max_ms) = (min_ms, max_ms);
+                                        ui.horizontal(|ui| {
+                                            ui.label(egui::RichText::new("Fenêtre EOG").size(11.0).color(Color32::WHITE));
+                                            let slider_min = egui::Slider::new(&mut min_ms, 80..=500).suffix(" ms min");
+                                            ui.add(slider_min).on_hover_text("Durée minimale pour exclure les clignements réflexes involontaires");
+                                            let slider_max = egui::Slider::new(&mut max_ms, (min_ms + 50)..=1500).suffix(" ms max");
+                                            ui.add(slider_max).on_hover_text("Durée maximale pour exclure les fermetures prolongées des yeux");
+                                        });
+                                        if min_ms != prev_min_ms || max_ms != prev_max_ms {
+                                            crate::keyboard_hook::set_bci_blink_window_ms(min_ms, max_ms);
+                                        }
+
+                                        ui.add_space(4.0);
+                                        ui.separator();
+                                        ui.add_space(4.0);
+
                                         ui.horizontal_wrapped(|ui| {
                                             ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
                                             ui.label(egui::RichText::new(t!("keybindings.bci_lsl_port", port = port).to_string()).size(10.5).color(theme.text_secondary));

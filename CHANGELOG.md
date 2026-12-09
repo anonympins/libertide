@@ -3,6 +3,42 @@
 All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
+## [0.9.6] - 2026-12-09
+
+### 🎙️⚡ Subtitle latency and speaker diarization stability (`audio.rs`)
+- **Sentence-aware speaker stability (`identify_speaker_conditioned`)**:
+  - Enforced conditional profile creation: ongoing speculative audio segments cannot create spurious new speaker profiles mid-sentence, preventing speaker ID flickering during live continuous dialogue.
+  - Profiles are only finalized and adapted upon detecting grammatical sentence terminators (`.`, `!`, `?`, `…`) or at final buffer commits.
+- **Sub-80 ms speculative sliding window**:
+  - Fine-tuned speculative window evaluation to 75 ms intervals with task coalescing, keeping system audio loopback captioning lag imperceptible while maintaining diarization fidelity.
+
+### 🧠⚡ EEG and BCI signal settings with multi-channel routing (`keyboard_hook.rs`, `app_settings.rs`)
+- **Per-channel BCI signal routing and calibration**:
+  - Configurable support for up to 8 independent Lab Streaming Layer (LSL) channels with dedicated signal modes: voluntary muscle contraction (`BciSignalType::Emg`) and intentional blinks (`BciSignalType::EogBlink`).
+  - Real-time biquad IIR filtering (20–450 Hz Butterworth bandpass + 50/60 Hz notch filters) paired with dynamic RMS threshold adjustment and refractory window settings to eliminate false positives from involuntary micro-twitches.
+  - Dedicated temporal window filtering (`min_ms` to `max_ms`) isolating voluntary sustained blinks from natural corneal reflex closures.
+
+### 👁️🎯 VLM visual navigation and subgoal decomposition (`local_llm.rs`, `agent_backend.rs`, `ocr.rs`)
+- **Visual navigation planning on non-accessible interfaces (`query_vlm_visual_navigation_plan`)**:
+  - Automatic decomposition of user goals into ordered subgoals with normalized screen coordinates (0..1000) for GUI targets lacking accessibility tree nodes (HTML5/WebGL canvas, Flutter views, games, remote desktop sessions).
+  - Dedicated `click_coordinates` actions returning structured JSON with visual target labels and subgoal descriptions.
+
+### 🏠🗣️ Home Assistant device discovery and LLM voice routing (`home_automation.rs`, `local_llm.rs`)
+- **Dynamic entity harvesting and context injection (`get_installed_entities`, `get_installed_entities_prompt_context`)**:
+  - Automatic discovery and cached enumeration of controllable Home Assistant entities (`light`, `cover`, `switch`, `climate`, `fan`, `button`, `scene`) via `/api/states`.
+  - Direct injection of actual hardware entity IDs and localized friendly names into the LLM system prompt, enabling zero-shot voice commands for appliances without hardcoded string matching.
+  - Multilingual domain and service normalization supporting natural phrasing across all 9 supported locales.
+
+### 🧭🌐 Optimized webpage navigation and context pruning for local models (`local_llm.rs`, `screen_summary.rs`)
+- **Loop-free webpage exploration and search deduplication**:
+- Enhanced intent classification for `CommandTag::WebpageAnalysis` and `CommandTag::NavigateInWebpage` preventing redundant `navigate_to_url` loops when already on the search results or target domain.
+- Prioritized active window DOM text extraction, filtering out background application trees and reserving up to 85% of the token context for web documents and attached source code.
+
+### 🔀⌨️ Accessible tab navigation and subwindow keyboard focus (`app_ui.rs`, `app_switch.rs`, `commands.rs`)
+- **Direct subwindow keyboard navigation in hover mode**:
+  - Enabled clean, conflict-free keyboard navigation (`Tab` / `Shift+Tab`, arrows, `Enter`, `Escape`) inside Libertide floating cards and communication boards without losing hover mode state.
+  - Added browser tab navigation enhancements and immediate focus isolation when switching between active viewports.
+
 ## [0.9.5] - 2026-12-07
 
 ### 🌐⚡ Direct URL Web Navigation & Fast Heuristic Intent Routing (`local_llm.rs`, `commands.rs`, `automation.rs`)

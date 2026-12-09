@@ -2595,7 +2595,9 @@ pub fn render_accessible_icon_button(
     active_color: Option<egui::Color32>,
     hover_color: Option<egui::Color32>,
 ) -> egui::Response {
-    let (rect, response) = ui.allocate_exact_size(ACCESSIBILITY_BTN_SIZE, egui::Sense::click());
+    let btn_id = ui.make_persistent_id(sub_label).with(icon);
+    let rect = ui.allocate_space(ACCESSIBILITY_BTN_SIZE).1;
+    let response = ui.interact(rect, btn_id, egui::Sense::click());
     let layer_id = ui.layer_id();
     ui.memory_mut(|m| m.interested_in_focus(response.id, layer_id));
 
