@@ -399,6 +399,169 @@ fn score_element_importance(e: &UiaElementInfo) -> i32 {
     score
 }
 
+pub fn badges_overlap(a: &NumberedElementTarget, b: &NumberedElementTarget) -> bool {
+    if let (Some(wa), Some(wb)) = (a.window_id, b.window_id) {
+        if wa != wb {
+            return false;
+        }
+    }
+
+    let ax = a.rect[0];
+    let ay = a.rect[1];
+    let bx = b.rect[0];
+    let by = b.rect[1];
+
+    let badge_collision = (ax - bx).abs() < 42 && (ay - by).abs() < 28;
+    let click_collision = (a.click_x - b.click_x).abs() <= 24 && (a.click_y - b.click_y).abs() <= 24;
+
+    if badge_collision || click_collision {
+        return true;
+    }
+
+    // Principe d'absorbance géométrique (recouvrement partiel ou inclusion)
+    let inter_w = (a.rect[2].min(b.rect[2]) - a.rect[0].max(b.rect[0])).max(0);
+    let inter_h = (a.rect[3].min(b.rect[3]) - a.rect[1].max(b.rect[1])).max(0);
+    let inter_area = inter_w * inter_h;
+
+    let a_w = (a.rect[2] - a.rect[0]).max(1);
+    let a_h = (a.rect[3] - a.rect[1]).max(1);
+    let b_w = (b.rect[2] - b.rect[0]).max(1);
+    let b_h = (b.rect[3] - b.rect[1]).max(1);
+    let min_area = (a_w * a_h).min(b_w * b_h);
+
+    if inter_area > 0 && (inter_area as f32 / min_area as f32) >= 0.35 {
+        return true;
+    }
+
+    // Principe d'absorbance : fusion en dessous de 8px de distance
+    let dist_x = (a.rect[0].max(b.rect[0]) - a.rect[2].min(b.rect[2])).max(0);
+    let dist_y = (a.rect[1].max(b.rect[1]) - a.rect[3].min(b.rect[3])).max(0);
+
+    if dist_x < 8 && dist_y < 8 {
+        return true;
+    }
+
+    false
+}
+
+fn role_interactivity_rank(role: &str) -> i32 {
+    let r = role.to_lowercase();
+    if r.contains("zone de texte") || r.contains("champ de saisie") || r.contains("input") || r.contains("entry") || r.contains("textarea") {
+        100
+    } else if r.contains("bouton") || r.contains("button") {
+        90
+    } else if r.contains("lien") || r.contains("link") {
+        80
+    } else if r.contains("onglet") || r.contains("tab") {
+        70
+    } else if r.contains("liste") || r.contains("select") || r.contains("combobox") || r.contains("option") {
+        60
+    } else if r.contains("case") || r.contains("checkbox") || r.contains("toggle") {
+        50
+    } else if r.contains("curseur") || r.contains("slider") {
+        40
+    } else if r.contains("lecteur") || r.contains("media") {
+        30
+    } else if r.contains("lecture textuelle") {
+        20
+    } else if r.contains("visuel") || r.contains("ocr") {
+        10
+    } else if r.contains("étiquette") || r.contains("texte") || r.contains("label") {
+        5
+    } else {
+        1
+    }
+}
+
+fn merge_two_targets(existing: &mut NumberedElementTarget, target: NumberedElementTarget) {
+    let t_name = target.name.trim();
+    let e_name = existing.name.trim();
+
+    let is_generic = |n: &str| -> bool {
+        n.is_empty()
+            || n.starts_with("Élément")
+            || n.starts_with("Contrôle")
+            || n == "Bouton"
+            || n == "Texte"
+            || n == "Lien"
+            || n == "Champ de saisie"
+    };
+
+    if is_generic(e_name) && !is_generic(t_name) {
+        existing.name = t_name.to_string();
+    } else if !is_generic(e_name) && !is_generic(t_name) {
+        let e_low = e_name.to_lowercase();
+        let t_low = t_name.to_lowercase();
+        if !e_low.contains(&t_low) && !t_low.contains(&e_low) {
+            if target.rect[1] + 6 < existing.rect[1]
+                || (target.rect[1] <= existing.rect[1] + 6 && target.rect[0] < existing.rect[0])
+            {
+                existing.name = format!("{t_name} {e_name}");
+            } else {
+                existing.name = format!("{e_name} {t_name}");
+            }
+        }
+    }
+
+    if existing.value.trim().is_empty() && !target.value.trim().is_empty() {
+        existing.value = target.value;
+    } else if !target.value.trim().is_empty() && !existing.value.contains(&target.value) {
+        existing.value = format!("{} {}", existing.value.trim(), target.value.trim());
+    }
+
+    if existing.shortcut.trim().is_empty() && !target.shortcut.trim().is_empty() {
+        existing.shortcut = target.shortcut;
+    }
+
+    if role_interactivity_rank(&target.role) > role_interactivity_rank(&existing.role) {
+        existing.role = target.role;
+        existing.click_x = target.click_x;
+        existing.click_y = target.click_y;
+    }
+
+    existing.rect[0] = existing.rect[0].min(target.rect[0]);
+    existing.rect[1] = existing.rect[1].min(target.rect[1]);
+    existing.rect[2] = existing.rect[2].max(target.rect[2]);
+    existing.rect[3] = existing.rect[3].max(target.rect[3]);
+
+    if role_interactivity_rank(&existing.role) <= 10 {
+        existing.click_x = (existing.rect[0] + existing.rect[2]) / 2;
+        existing.click_y = (existing.rect[1] + existing.rect[3]) / 2;
+    }
+
+    existing.prediction_score = existing.prediction_score.max(target.prediction_score);
+}
+
+pub fn deduplicate_and_merge_targets(targets: &mut Vec<NumberedElementTarget>) {
+    if targets.len() <= 1 {
+        return;
+    }
+    let mut merged: Vec<NumberedElementTarget> = Vec::with_capacity(targets.len());
+
+    for target in targets.drain(..) {
+        if let Some(existing) = merged.iter_mut().find(|m| badges_overlap(m, &target)) {
+            merge_two_targets(existing, target);
+        } else {
+            merged.push(target);
+        }
+    }
+
+    // Deuxième passe de consolidation pour fusionner les chaînes d'éléments absorbés
+    let mut consolidated: Vec<NumberedElementTarget> = Vec::with_capacity(merged.len());
+    for item in merged {
+        if let Some(existing) = consolidated.iter_mut().find(|c| badges_overlap(c, &item)) {
+            merge_two_targets(existing, item);
+        } else {
+            consolidated.push(item);
+        }
+    }
+
+    for (i, t) in consolidated.iter_mut().enumerate() {
+        t.index = i + 1;
+    }
+    *targets = consolidated;
+}
+
 #[cfg(windows)]
 pub fn collect_numbered_targets_for_window(hwnd: HWND) -> Vec<NumberedElementTarget> {
     if hwnd.0.is_null() || is_window_hung(hwnd) {
@@ -420,6 +583,15 @@ pub fn collect_numbered_targets_for_window(hwnd: HWND) -> Vec<NumberedElementTar
     let win_title = resolve_human_friendly_window_title(&raw_title, &exe_name);
 
     let elements = list_interactive_elements(hwnd);
+    let mut elements = elements;
+
+    // Intégration des options de menu contextuel ou popup actif s'il existe
+    let menu_hwnd = unsafe { FindWindowW(None, w!("#32768")).unwrap_or(HWND(std::ptr::null_mut())) };
+    if !menu_hwnd.0.is_null() && unsafe { IsWindowVisible(menu_hwnd).as_bool() } {
+        let menu_items = list_interactive_elements(menu_hwnd);
+        elements.extend(menu_items);
+    }
+
     let potential_targets: Vec<UiaElementInfo> = elements
         .into_iter()
         .filter(|e| {
@@ -621,6 +793,7 @@ pub fn collect_numbered_targets_for_window(hwnd: HWND) -> Vec<NumberedElementTar
             t.index = i + 1;
         }
     }
+    deduplicate_and_merge_targets(&mut targets);
 
     targets
 }
@@ -784,6 +957,7 @@ pub fn spawn_targets_worker(
                 let mut targets = collect_numbered_targets_for_active_window();
 
                 reconcile_numbered_targets(&mut targets, &req.previous);
+                deduplicate_and_merge_targets(&mut targets);
 
                 // 1. Envoi et affichage immédiat des cibles OCR + UIA
                 let _ = result_tx.send(TargetsScanResult {
@@ -835,6 +1009,7 @@ pub fn spawn_targets_worker(
                                         t.window_id = Some(hwnd_val);
                                         base_targets.push(t);
                                     }
+                                    deduplicate_and_merge_targets(&mut base_targets);
                                     let _ = result_tx_vlm.send(TargetsScanResult {
                                         hwnd: hwnd_val,
                                         win_rect: win_rect_val,
@@ -874,6 +1049,8 @@ trigger_window_scan_async(hwnd: HWND) {
 
             // 1. Passe immédiate : UIA + OCR local direct
             let targets = collect_numbered_targets_for_window(hwnd);
+            let mut targets = targets;
+            deduplicate_and_merge_targets(&mut targets);
             if SCAN_EPOCH.load(Ordering::SeqCst) != epoch {
                 return;
             }
@@ -918,6 +1095,7 @@ trigger_window_scan_async(hwnd: HWND) {
                                     t.window_id = Some(hwnd_val);
                                     base_targets.push(t);
                                 }
+                                deduplicate_and_merge_targets(&mut base_targets);
                                 if SWITCH_HOOK_ENABLED.load(Ordering::Relaxed) {
                                     draw_screen_numbered_badges(&base_targets, 1.0, None);
                                     trigger_repaint();
@@ -1678,6 +1856,16 @@ static LAST_FOCUS_UPDATE: Mutex<Option<Instant>> = Mutex::new(None);
 pub static IS_IMMERSION_ACTIVE: AtomicBool = AtomicBool::new(false);
 pub static IS_DICTATION_ACTIVE: AtomicBool = AtomicBool::new(false);
 pub static IS_CHAT_TAB_ACTIVE: AtomicBool = AtomicBool::new(false);
+pub static EXTERNAL_TAB_NARRATION_ENABLED: AtomicBool = AtomicBool::new(false);
+
+pub fn set_tab_narration_enabled(enabled: bool) {
+    EXTERNAL_TAB_NARRATION_ENABLED.store(enabled, Ordering::Relaxed);
+}
+
+pub fn is_tab_narration_enabled() -> bool {
+    EXTERNAL_TAB_NARRATION_ENABLED.load(Ordering::Relaxed)
+}
+
 pub static IMMERSION_SCREEN_HISTORY: Mutex<Vec<String>> = Mutex::new(Vec::new());
 pub const LIBERTIDE_EXTRA_INFO: usize = 0x4C494254; // 'LIBT'
 pub static IS_USER_TYPING: AtomicBool = AtomicBool::new(false);
@@ -1782,6 +1970,32 @@ pub fn update_last_external_focus() {
                 }
             }
         }
+
+        if is_tab_narration_enabled() {
+            if let Some((narration_text, rect)) = crate::ui::get_focused_element_narration() {
+                static LAST_EXTERNAL_NARRATED: Mutex<Option<(String, [i32; 4])>> = Mutex::new(None);
+                let mut changed = false;
+                if let Ok(mut last) = LAST_EXTERNAL_NARRATED.lock() {
+                    let is_same = if let Some((ref prev_text, ref prev_rect)) = *last {
+                        (prev_rect[0] == rect[0]
+                            && prev_rect[1] == rect[1]
+                            && prev_rect[2] == rect[2]
+                            && prev_rect[3] == rect[3]
+                            && rect != [0, 0, 0, 0])
+                            || prev_text == &narration_text
+                    } else {
+                        false
+                    };
+                    if !is_same {
+                        changed = true;
+                        *last = Some((narration_text.clone(), rect));
+                    }
+                }
+                if changed {
+                    enqueue_tts_speech(&narration_text);
+                }
+            }
+        }
     }
 }
 
@@ -1841,6 +2055,27 @@ pub fn update_last_external_focus() {
         if let Some(act) = crate::window_util::get_active_macos_window() {
             if let Ok(mut lock) = LAST_EXTERNAL_TARGET_UNIX.lock() {
                 *lock = Some(act);
+            }
+        }
+        if is_tab_narration_enabled() {
+            if let Some((narration_text, rect)) = crate::ui::get_focused_element_narration() {
+                static LAST_EXTERNAL_NARRATED_MAC: Mutex<Option<(String, [i32; 4])>> = Mutex::new(None);
+                let mut changed = false;
+                if let Ok(mut last) = LAST_EXTERNAL_NARRATED_MAC.lock() {
+                    let is_same = if let Some((ref prev_text, ref prev_rect)) = *last {
+                        (prev_rect[0] == rect[0] && prev_rect[1] == rect[1] && prev_rect[2] == rect[2] && prev_rect[3] == rect[3] && rect != [0, 0, 0, 0])
+                            || prev_text == &narration_text
+                    } else {
+                        false
+                    };
+                    if !is_same {
+                        changed = true;
+                        *last = Some((narration_text.clone(), rect));
+                    }
+                }
+                if changed {
+                    enqueue_tts_speech(&narration_text);
+                }
             }
         }
     }

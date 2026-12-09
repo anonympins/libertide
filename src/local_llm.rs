@@ -893,10 +893,16 @@ pub async fn query_vlm_multimodal(
     let explicit_key = crate::fs_util::get_secret("QWENVL_API_KEY")
         .unwrap_or_default();
 
-    let vlm_client = reqwest::Client::builder()
-        .timeout(Duration::from_secs(45))
-        .build()
-        .unwrap_or_else(|_| reqwest::Client::new());
+    static SHARED_VLM_HTTP_CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    let vlm_client = SHARED_VLM_HTTP_CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .pool_idle_timeout(Duration::from_secs(120))
+            .pool_max_idle_per_host(8)
+            .tcp_keepalive(Duration::from_secs(30))
+            .timeout(Duration::from_secs(45))
+            .build()
+            .unwrap_or_default()
+    });
 
     if let Some(endpoint) = explicit_endpoint.as_deref() {
         println!("[VLM] [Route 1] Tentative sur l'endpoint configuré : {} (modèle: {})", endpoint, explicit_model);
@@ -2137,7 +2143,7 @@ pub fn build_routed_system_prompt(tags: &[CommandTag], lang_name: &str) -> Strin
 r#"Tu es l'agent d'exploration Libertide multiplateforme (Windows, macOS, Linux).
 LANGUE : Réponds toujours dans la langue de la consigne utilisateur (par défaut : {lang_name}).
 
-RÈGLES DE NARRATION & COMPORTEMENT :
+Règles de narration et comportement :
 - CONCENTRATION : Réponds uniquement à l'intention de l'utilisateur. Ignore les contrôles secondaires.
 - NON-RÉCITATION DE L'INTERFACE : Ne décris JAMAIS la structure de l'écran ni les contrôles (boutons, badges #N, menus) dans "narration".
 - FOND VS FORME : Intéresse-toi au sens/fond du contenu affiché, sans commenter les changements superficiels (onglets, focus) ni donner de conseils triviaux ("Pensez à sauvegarder").
@@ -2392,7 +2398,7 @@ Règles URGENCE & SANTÉ :
             }
             CommandTag::MotorAndSwitchAccess => {
                 prompt.push_str(r#"
-Règles ACCESSIBILITÉ MOTRICE & CONTACTEURS (HANDICAP MOTEUR FORT / COMMANDE OCULAIRE) :
+Règles d'accessibilité motrice et contacteurs (handicap moteur fort / commande oculaire) :
 - Priorité absolue au ciblage direct par numéro de badge via l'action "click_numbered_target" (index: N), sans requérir de pointage souris précis.
 - Propose systématiquement des suggestions claires et espacées dans "quick_suggestions" activables d'un seul clic ou au survol prolongé (Dwell).
 - En cas de tremblements ou gestes involontaires supposés, n'exécute pas d'actions destructrices sans confirmation dans "quick_suggestions".

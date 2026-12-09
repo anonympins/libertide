@@ -347,6 +347,7 @@ impl OverlayApp {
                                     && self.status != AgentStatus::EmergencyStopped
                                     && (!self.is_hidden || self.switch_access_mode)
                                     && !AGENT_BUSY.load(Ordering::SeqCst)
+                                    && !self.is_libertide_foreground(ctx)
                                 {
                                     let play_indicator = self.dictation_mode;
                                 self.start_recording(Some(ctx), play_indicator);
@@ -573,6 +574,7 @@ impl OverlayApp {
                         && (!self.show_api_key_modal || self.has_visual_disability())
                         && !self.voice_is_recording_sample
                         && !AGENT_BUSY.load(Ordering::SeqCst)
+                        && !self.is_libertide_foreground(ctx)
                         && self.whisper_ready
                     {
                         self.start_recording(ctx, true);
@@ -1786,10 +1788,15 @@ impl OverlayApp {
                                     let fresh_zone_targets: Vec<NumberedElementTarget> = result.targets
                                         .iter()
                                         .filter(|t| {
-                                            t.click_x >= z_min_x
+                                            (t.click_x >= z_min_x
                                                 && t.click_x <= z_max_x
                                                 && t.click_y >= z_min_y
-                                                && t.click_y <= z_max_y
+                                                && t.click_y <= z_max_y)
+                                                // Intégrer également les nouveaux menus déroulants et popups débordant de la zone
+                                                || t.role.contains("menu")
+                                                || t.role.contains("option")
+                                                || (t.rect[1] >= zone.rect[1] && t.rect[1] <= zone.rect[3] + 450
+                                                    && t.rect[0] >= zone.rect[0] - 60 && t.rect[2] <= zone.rect[2] + 350)
                                         })
                                         .cloned()
                                         .collect();
@@ -1811,17 +1818,11 @@ impl OverlayApp {
                                 self.numbered_targets = result.targets.clone();
                             }
                         } else if self.switch_step == SwitchAccessStep::Windows {
-                            return;
+                            self.numbered_targets = result.targets.clone();
+                            self.sync_switch_access_overlays();
                         } else if self.switch_step == SwitchAccessStep::Zones {
-                            if let Some(cur_zone) = self.switch_zones.get(self.switch_focus_index % self.switch_zones.len().max(1)) {
-                                let mut active_targets = cur_zone.targets.clone();
-                                for (i, t) in active_targets.iter_mut().enumerate() {
-                                    t.index = i + 1;
-                                }
-                                self.numbered_targets = active_targets;
-                            } else {
-                                self.numbered_targets = result.targets.clone();
-                            }
+                            self.numbered_targets = result.targets.clone();
+                            self.sync_switch_access_overlays();
                         }
                     }
                     if self.switch_step == SwitchAccessStep::Elements && self.switch_focus_index >= self.numbered_targets.len() {
@@ -1988,7 +1989,7 @@ impl OverlayApp {
                             self.refresh_numbered_targets_for_window(target_hwnd.0 as isize);
                         }
                     } else if (!user_navigating || !self.switch_access_mode) && !self.is_scan_in_progress {
-                        let scan_interval = if self.switch_access_mode { Duration::from_millis(5000) } else { Duration::from_millis(2500) };
+                        let scan_interval = if self.switch_access_mode { Duration::from_millis(1200) } else { Duration::from_millis(2000) };
                         let should_periodic_refresh = self.numbered_last_refresh.elapsed() >= scan_interval;
                         if should_periodic_refresh && (!self.switch_access_mode || self.switch_step != SwitchAccessStep::Windows) {
                             self.refresh_numbered_targets_for_window(target_hwnd.0 as isize);
@@ -2781,7 +2782,7 @@ impl OverlayApp {
                                             .color(badge_color),
                                     )
                                         .truncate()
-                                        .sense(if self.status == AgentStatus::Speaking || self.switch_access_mode { egui::Sense::click() } else { egui::Sense::hover() }),
+                                        .sense(egui::Sense::click()),
                                 );
                                 if self.status == AgentStatus::Speaking {
                                     if badge_resp.hovered() {
@@ -4565,9 +4566,16 @@ impl OverlayApp {
                             );
                         }
 
+                        let cursor_pos = crate::window_util::get_global_cursor_pos();
                         let badge_h = (28.0 * self.zoom_factor).clamp(24.0, 48.0);
                         for target in &state.targets {
                             let is_focused = state.focused_index == Some(target.index);
+                            let opacity = crate::window_util::calculate_target_opacity(
+                                target,
+                                state.focused_index,
+                                &state.zones,
+                                cursor_pos,
+                            );
                             let hex = if target.value.starts_with('#') {
                                 target.value.as_str()
                             } else {
@@ -4576,7 +4584,8 @@ impl OverlayApp {
                             let cr = u8::from_str_radix(&hex[1..3], 16).unwrap_or(255);
                             let cg = u8::from_str_radix(&hex[3..5], 16).unwrap_or(214);
                             let cb = u8::from_str_radix(&hex[5..7], 16).unwrap_or(0);
-                            let b_color = egui::Color32::from_rgb(cr, cg, cb);
+                            let alpha = (255.0 * opacity).clamp(180.0, 255.0).round() as u8;
+                            let b_color = egui::Color32::from_rgba_unmultiplied(cr, cg, cb, alpha);
 
                             let bx = target.rect[0] as f32 / ppp;
                             let by = (target.rect[1] as f32 / ppp - badge_h / 2.0).max(2.0);
@@ -4589,11 +4598,18 @@ impl OverlayApp {
                             };
                             let badge_rect = egui::Rect::from_min_size(egui::pos2(bx, by), egui::vec2(badge_w, badge_h));
 
-                            let stroke = if is_focused {
-                                egui::Stroke::new(3.5, egui::Color32::BLACK)
+                            let stroke_alpha = (255.0 * opacity).clamp(60.0, 255.0).round() as u8;
+                            let stroke_w = if is_focused {
+                                3.5
+                            } else if opacity < 0.65 {
+                                1.0
                             } else {
-                                egui::Stroke::new(1.8, egui::Color32::BLACK)
+                                1.8
                             };
+                            let stroke = egui::Stroke::new(
+                                stroke_w,
+                                egui::Color32::from_rgba_unmultiplied(0, 0, 0, stroke_alpha),
+                            );
                             painter.rect(
                                 badge_rect,
                                 egui::CornerRadius::same((badge_h / 2.0).round() as u8),
@@ -4607,12 +4623,13 @@ impl OverlayApp {
                             } else {
                                 target.index.to_string()
                             };
+                            let text_alpha = (255.0 * opacity).clamp(90.0, 255.0).round() as u8;
                             painter.text(
                                 badge_rect.center(),
                                 egui::Align2::CENTER_CENTER,
                                 label,
                                 egui::FontId::proportional(badge_h * 0.55),
-                                egui::Color32::BLACK,
+                                egui::Color32::from_rgba_unmultiplied(0, 0, 0, text_alpha),
                             );
                         }
                     }

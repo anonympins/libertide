@@ -1,3 +1,4 @@
+use crate::Instant;
 use crate::automation::NumberedElementTarget;
 #[cfg(windows)]
 use windows::core::Interface;
@@ -102,6 +103,20 @@ fn apply_window_occlusion_mask(target_hwnd: HWND, rect: [i32; 4], buffer: &mut [
             return BOOL(1);
         }
 
+        // Ne jamais masquer les menus déroulants et contextuels de la fenêtre cible
+        let mut target_pid = 0u32;
+        let _ = GetWindowThreadProcessId(ctx.target_hwnd, Some(&mut target_pid));
+        if target_pid != 0 && pid == target_pid {
+            return BOOL(1);
+        }
+        let owner = windows::Win32::UI::WindowsAndMessaging::GetWindow(
+            hwnd,
+            windows::Win32::UI::WindowsAndMessaging::GW_OWNER,
+        ).unwrap_or(HWND(std::ptr::null_mut()));
+        if !owner.0.is_null() && owner == ctx.target_hwnd {
+            return BOOL(1);
+        }
+
         // Les fenêtres d'overlay ou masquées de Libertide ne doivent jamais occulter la capture
         if is_libertide && ((ex_style & 0x00080000 /* WS_EX_LAYERED */) != 0) {
             ctx.passed_target = true;
@@ -178,9 +193,13 @@ pub fn capture_window_rgba(hwnd: HWND, rect: [i32; 4]) -> Option<(Vec<u8>, u32, 
         let hbm = CreateCompatibleBitmap(hdc_screen, w as i32, h as i32);
         let old_bm = SelectObject(hdc_mem, hbm);
 
+        // Vérifier si un menu contextuel Win32 ou popup est actuellement affiché
+        let menu_hwnd = windows::Win32::UI::WindowsAndMessaging::FindWindowW(windows::core::w!("#32768"), None).unwrap_or(HWND(std::ptr::null_mut()));
+        let has_menu_popup = !menu_hwnd.0.is_null() && IsWindowVisible(menu_hwnd).as_bool();
+
         // 1. Essai de capture isolée via PrintWindow (PW_RENDERFULLCONTENT = 2)
         let mut isolated_success = false;
-        if !hwnd.is_invalid() && !crate::window_util::is_window_hung(hwnd) {
+        if !has_menu_popup && !hwnd.is_invalid() && !crate::window_util::is_window_hung(hwnd) {
             const PW_RENDERFULLCONTENT: u32 = 2;
             isolated_success = PrintWindow(hwnd, hdc_mem, PW_RENDERFULLCONTENT).as_bool();
         }
@@ -1747,6 +1766,34 @@ struct VlmElement {
     point: Option<[f32; 2]>,
 }
 
+static VLM_GROUNDING_IN_FLIGHT: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+static LAST_GROUNDING_SAMPLE_HASH: std::sync::Mutex<Option<(u64, std::time::Instant)>> = std::sync::Mutex::new(None);
+
+fn get_shared_vlm_client() -> &'static reqwest::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::Client> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(|| {
+        reqwest::Client::builder()
+            .pool_idle_timeout(Duration::from_secs(120))
+            .pool_max_idle_per_host(4)
+            .tcp_keepalive(Duration::from_secs(30))
+            .timeout(Duration::from_millis(4000))
+            .build()
+            .unwrap_or_default()
+    })
+}
+
+fn get_shared_vlm_runtime() -> Option<&'static tokio::runtime::Runtime> {
+    static RT: std::sync::OnceLock<Option<tokio::runtime::Runtime>> = std::sync::OnceLock::new();
+    RT.get_or_init(|| {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(1)
+            .enable_all()
+            .thread_name("vlm_grounding_worker")
+            .build()
+            .ok()
+    }).as_ref()
+}
+
 /// Exécute le GUI Grounding visuel via Qwen2-VL pour découvrir les icônes muettes et composants canvas
 pub fn detect_vlm_grounding_targets(
     pixels: &[u8],
@@ -1758,6 +1805,43 @@ pub fn detect_vlm_grounding_targets(
     if w < 20 || h < 20 || pixels.is_empty() {
         return Vec::new();
     }
+
+    // Échantillonnage de hachage rapide pour éliminer les inférences redondantes sur image identique (anti-montée en charge)
+    let total_px = (w * h) as usize;
+    let mut frame_hash: u64 = 0xcbf29ce484222325;
+    if total_px > 0 && pixels.len() >= total_px * 4 {
+        let step = (total_px / 64).max(1);
+        for i in (0..total_px).step_by(step) {
+            let idx = i * 4;
+            if idx + 2 < pixels.len() {
+                let sample = (pixels[idx] as u64) | ((pixels[idx + 1] as u64) << 8) | ((pixels[idx + 2] as u64) << 16);
+                frame_hash = (frame_hash ^ sample).wrapping_mul(0x100000001b3);
+            }
+        }
+    }
+
+    {
+        let mut last_hash = LAST_GROUNDING_SAMPLE_HASH.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((prev_h, prev_t)) = *last_hash {
+            if prev_h == frame_hash && prev_t.elapsed() < Duration::from_millis(2500) {
+                return Vec::new();
+            }
+        }
+        *last_hash = Some((frame_hash, Instant::now()));
+    }
+
+    // Prévention de la montée en charge : une seule requête de grounding concurrente
+    if VLM_GROUNDING_IN_FLIGHT.compare_exchange(false, true, std::sync::atomic::Ordering::SeqCst, std::sync::atomic::Ordering::SeqCst).is_err() {
+        return Vec::new();
+    }
+
+    struct GroundingGuard;
+    impl Drop for GroundingGuard {
+        fn drop(&mut self) {
+            VLM_GROUNDING_IN_FLIGHT.store(false, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+    let _guard = GroundingGuard;
 
     let max_dim = 960u32;
     let (target_w, target_h) = if w > max_dim || h > max_dim {
@@ -1804,15 +1888,11 @@ pub fn detect_vlm_grounding_targets(
     let api_key = crate::fs_util::get_secret("QWENVL_API_KEY")
         .unwrap_or_default();
 
-    let handle = std::thread::spawn(move || {
-        let Ok(rt) = tokio::runtime::Builder::new_current_thread().enable_all().build() else {
+    let elements = {
+        let Some(rt) = get_shared_vlm_runtime() else {
             return Vec::new();
         };
-
-        let client = match reqwest::Client::builder().timeout(Duration::from_millis(3500)).build() {
-            Ok(c) => c,
-            Err(_) => return Vec::new(),
-        };
+        let client = get_shared_vlm_client();
 
         let body = serde_json::json!({
             "model": model_name,
@@ -1850,9 +1930,7 @@ pub fn detect_vlm_grounding_targets(
         });
 
         res.unwrap_or_default()
-    });
-
-    let elements = handle.join().unwrap_or_default();
+    };
 
     convert_vlm_elements_to_targets(elements, window_rect, existing_targets)
 }
