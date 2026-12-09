@@ -36,6 +36,7 @@ pub struct StreamingJsonNarration {
     sentence_buffer: String,
     unicode_hex: String,
     in_unicode: bool,
+    is_first_segment: bool,
 }
 
 impl StreamingJsonNarration {
@@ -46,6 +47,7 @@ impl StreamingJsonNarration {
             sentence_buffer: String::new(),
             unicode_hex: String::new(),
             in_unicode: false,
+            is_first_segment: true,
         }
     }
 
@@ -227,6 +229,17 @@ impl StreamingJsonNarration {
                                     if trimmed.len() >= 3 {
                                         out.sentences.push(trimmed);
                                         self.sentence_buffer.clear();
+                                        self.is_first_segment = false;
+                                    }
+                                }
+                            } else if self.is_first_segment && (c == ' ' || c == ',' || c == ';' || c == ':') {
+                                let words_count = self.sentence_buffer.split_whitespace().count();
+                                if words_count >= 3 {
+                                    let trimmed = self.sentence_buffer.trim().to_string();
+                                    if !trimmed.is_empty() {
+                                        out.sentences.push(trimmed);
+                                        self.sentence_buffer.clear();
+                                        self.is_first_segment = false;
                                     }
                                 }
                             } else if c == '\n' {
@@ -234,18 +247,21 @@ impl StreamingJsonNarration {
                                 if trimmed.len() >= 8 {
                                     out.sentences.push(trimmed);
                                     self.sentence_buffer.clear();
+                                    self.is_first_segment = false;
                                 }
-                            } else if (c == ',' || c == ';' || c == ':' || c == '—') && self.sentence_buffer.len() >= 45 {
+                            } else if (c == ',' || c == ';' || c == ':' || c == '—') && self.sentence_buffer.len() >= 25 {
                                 let trimmed = self.sentence_buffer.trim().to_string();
-                                if trimmed.split_whitespace().count() >= 6 {
+                                if trimmed.split_whitespace().count() >= 4 {
                                     out.sentences.push(trimmed);
                                     self.sentence_buffer.clear();
+                                    self.is_first_segment = false;
                                 }
-                            } else if c == ' ' && self.sentence_buffer.len() >= 120 {
+                            } else if c == ' ' && self.sentence_buffer.len() >= 55 {
                                 let trimmed = self.sentence_buffer.trim().to_string();
-                                if trimmed.split_whitespace().count() >= 12 {
+                                if trimmed.split_whitespace().count() >= 8 {
                                     out.sentences.push(trimmed);
                                     self.sentence_buffer.clear();
+                                    self.is_first_segment = false;
                                 }
                             }
                         }
@@ -306,6 +322,17 @@ impl StreamingJsonNarration {
                                 if trimmed.len() >= 3 {
                                     out.sentences.push(trimmed);
                                     self.sentence_buffer.clear();
+                                        self.is_first_segment = false;
+                                    }
+                                }
+                            } else if self.is_first_segment && (c == ' ' || c == ',' || c == ';' || c == ':') {
+                                let words_count = self.sentence_buffer.split_whitespace().count();
+                                if words_count >= 3 {
+                                    let trimmed = self.sentence_buffer.trim().to_string();
+                                    if !trimmed.is_empty() {
+                                        out.sentences.push(trimmed);
+                                        self.sentence_buffer.clear();
+                                        self.is_first_segment = false;
                                 }
                             }
                         } else if c == '\n' {
@@ -313,18 +340,21 @@ impl StreamingJsonNarration {
                             if trimmed.len() >= 8 {
                                 out.sentences.push(trimmed);
                                 self.sentence_buffer.clear();
-                            }
-                        } else if (c == ',' || c == ';' || c == ':' || c == '—') && self.sentence_buffer.len() >= 45 {
+                                    self.is_first_segment = false;
+                                }
+                            } else if (c == ',' || c == ';' || c == ':' || c == '—') && self.sentence_buffer.len() >= 25 {
                             let trimmed = self.sentence_buffer.trim().to_string();
-                            if trimmed.split_whitespace().count() >= 6 {
+                                if trimmed.split_whitespace().count() >= 4 {
                                 out.sentences.push(trimmed);
                                 self.sentence_buffer.clear();
-                            }
-                        } else if c == ' ' && self.sentence_buffer.len() >= 120 {
+                                    self.is_first_segment = false;
+                                }
+                            } else if c == ' ' && self.sentence_buffer.len() >= 55 {
                             let trimmed = self.sentence_buffer.trim().to_string();
-                            if trimmed.split_whitespace().count() >= 12 {
+                                if trimmed.split_whitespace().count() >= 8 {
                                 out.sentences.push(trimmed);
                                 self.sentence_buffer.clear();
+                                    self.is_first_segment = false;
                             }
                         }
                     }
@@ -344,6 +374,7 @@ impl StreamingJsonNarration {
         self.sentence_buffer.clear();
         self.unicode_hex.clear();
         self.in_unicode = false;
+        self.is_first_segment = true;
         self.state = NarrationParseState::Finished;
         if !remaining.is_empty() {
             out.sentences.push(remaining);
@@ -1761,7 +1792,7 @@ impl CommandTag {
             Self::WindowManagementOrImmersion => "Organisation de l'espace de travail, redimensionnement, déplacement, disposition en mosaïque ou mode immersion fenêtrée. Actions : arrange_window, tile_windows, activate_immersion, focus_window.",
             Self::ScreenReadingOrSummary => "Lecture et résumé du contenu textuel de l'écran ou d'un fichier ouvert dans un éditeur (ex: 'de quoi parle la page ?', 'résume le document'). Actions : read_editor_content, show_floating_card, scroll.",
             Self::FloatingCardOrForm => "Affichage et fermeture de fenêtres volantes transparentes (fiches d'information Markdown, formulaires de critères, tableaux de données). Actions : show_floating_card, close_floating_card.",
-            Self::LiveSubtitles => "Sous-titres en direct et retranscription textuelle continue du flux audio système. Action : live_subtitles.",
+            Self::LiveSubtitles => "Sous-titres en direct et retranscription textuelle continue du flux audio système pour les personnes sourdes ou malentendantes. Action : live_subtitles.",
             Self::EmergencyOrHealth => "Situation d'urgence vitale, malaise, détresse respiratoire ou appel immédiat aux secours (15, 18, 112). Actions : mute_audio, alerte soignant, set_reasoning_passes.",
             Self::GeneralChitChat => "Salutations polies, discussion conviviale générale et échanges sans action mécanique sur l'ordinateur. Actions : aucune (actions: []).",
             Self::MotorAndSwitchAccess => "Accessibilité pour grand handicap moteur : navigation par contacteur unique, défilement automatique, numérotation par badges (#1, #2). Actions : click_numbered_target, toggle_numbered_targets.",
@@ -2195,6 +2226,7 @@ Règles de narration et comportement :
 - NON-RÉCITATION DE L'INTERFACE : Ne décris JAMAIS la structure de l'écran ni les contrôles (boutons, badges #N, menus) dans "narration".
 - FOND VS FORME : Intéresse-toi au sens/fond du contenu affiché, sans commenter les changements superficiels (onglets, focus) ni donner de conseils triviaux ("Pensez à sauvegarder").
 - BANNIS LES CLICHÉS : Proscris les formules de veille passive ("Je vois que tu travailles sur...", "L'horloge vient de..."). Sois naturel, vivant et concis.
+- Narration en streaming basse latence : Rédige le début de ta narration avec des mots d'action percutants et clairs dès les 3 premiers mots (ex: 'J'ouvre la page...', 'Je règle le volume...'), sans formule introductive superflue, afin que la synthèse vocale démarre instantanément en flux continu.
 - ANALYSE D'ÉCRAN : Si l'utilisateur demande d'analyser, lire ou résumer l'écran/la fenêtre en cours, tu DOIS OBLIGATOIREMENT fournir la synthèse directement dans "narration" (actions: [], nextPass: false). Interdiction formelle de renvoyer une narration vide.
 - FORMATAGE MARKDOWN DU TEXTE : Tu peux formater la "narration" avec du Markdown soigné (listes à puces `- `, texte en **gras**, titres `### `, tableaux) pour rendre les éléments descriptifs plus lisibles.
 - LIENS D'ACTIONS INTERACTIFS : Pour proposer une action directement cliquable dans le texte, utilise le tag [link="action:Consigne"]Libellé[/link].
@@ -2432,7 +2464,8 @@ Règles FENÊTRES VOLANTES & LIENS :
             }
             CommandTag::LiveSubtitles => {
                 prompt.push_str(r#"
-Règles SOUS-TITRES EN DIRECT :
+Règles sous-titres en direct (personnes sourdes et malentendantes) :
+- Pour toute demande liée aux personnes sourdes ou malentendantes, à l'audition ou aux sous-titres : active immédiatement les sous-titres en direct avec {"action": "live_subtitles", "enabled": true, "target_window": null}.
 - Activer : "live_subtitles" ("enabled": true, "target_window": null).
 - Désactiver : "live_subtitles" ("enabled": false).
 "#);

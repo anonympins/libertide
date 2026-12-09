@@ -502,8 +502,11 @@ impl OverlayApp {
                 self.stop_recording();
             }
             self.continuous_mode = false;
-            if !self.is_aac_open() {
+            if has_mute && !self.is_aac_open() {
                 self.open_aac_card();
+            }
+            if has_deaf && !self.is_subtitles_open() {
+                self.start_live_subtitles(None);
             }
         }
 
@@ -1478,6 +1481,33 @@ impl OverlayApp {
                                                     || apply_dwell_to_response(ui, &mut self.dwell_state, inst_id, &open_inst_btn)
                                                 {
                                                     self.open_instrument_card();
+                                                    self.show_api_key_modal = false;
+                                                    play_earcon(Earcon::Success);
+                                                }
+                                            }
+                                            if self.should_show_subtitles_button() {
+                                                let is_sub_on = self.is_subtitles_open();
+                                                let sub_label = if is_sub_on {
+                                                    t!("ui.btn_subtitles_active").to_string()
+                                                } else {
+                                                    t!("ui.btn_subtitles").to_string()
+                                                };
+                                                let sub_tooltip = if is_sub_on {
+                                                    t!("ui.btn_subtitles_active_tooltip").to_string()
+                                                } else {
+                                                    t!("ui.btn_subtitles_tooltip").to_string()
+                                                };
+                                                let sub_btn = ui.small_button(format!("💬 {}", sub_label))
+                                                    .on_hover_text(sub_tooltip);
+                                                let sub_id = ui.make_persistent_id("dwell_open_sub_btn");
+                                                if make_widget_accessible_and_activated(ui, &sub_btn, theme.accent)
+                                                    || apply_dwell_to_response(ui, &mut self.dwell_state, sub_id, &sub_btn)
+                                                {
+                                                    if is_sub_on {
+                                                        self.stop_live_subtitles();
+                                                    } else {
+                                                        self.start_live_subtitles(None);
+                                                    }
                                                     self.show_api_key_modal = false;
                                                     play_earcon(Earcon::Success);
                                                 }

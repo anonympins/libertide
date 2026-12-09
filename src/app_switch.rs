@@ -1304,8 +1304,10 @@ impl OverlayApp {
         if self.should_show_mic_button() {
             btn_labels.push(("Microphone (🎙)", "bouton"));
         }
+        if self.should_show_subtitles_button() {
+            btn_labels.push(("Sous-titres en direct (💬)", "bouton"));
+        }
         btn_labels.extend_from_slice(&[
-            ("Sous-titres en direct (💬)", "bouton"),
             ("Joindre un fichier (📎)", "bouton"),
             ("Joindre un dossier (📁)", "bouton"),
             ("Mode Survol (🎯)", "bouton"),

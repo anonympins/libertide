@@ -3163,8 +3163,8 @@ impl OverlayApp {
                                     self.toggle_recording(Some(ui.ctx()));
                                 }
 
-                                // 2b. Sous-titres en direct (masqué si déficience visuelle)
-                                if !self.has_visual_disability() {
+                                // 2b. Sous-titres en direct
+                                if self.should_show_subtitles_button() {
                                     let sub_id = ui.make_persistent_id("dwell_btn_subtitles");
                                     let sub_prog = self.dwell_state.get_progress(sub_id);
                                     let is_sub_on = self.is_subtitles_open();

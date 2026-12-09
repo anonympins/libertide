@@ -1472,17 +1472,12 @@ impl BciChannelProcessor {
             return false;
         }
         let s1 = self.eog_hp.process(raw);
-        let filtered = self.eog_lp.process(s1);
-        let amp = filtered.abs();
+        let _ = self.eog_lp.process(s1);
+        let amp = raw.abs();
 
         if amp >= threshold {
             if self.blink_active_since.is_none() {
                 self.blink_active_since = Some(now);
-            } else if let Some(start) = self.blink_active_since {
-                // Rejet des fermetures d'yeux anormalement longues (> max_ms + 150 ms)
-                if now.duration_since(start) > Duration::from_millis(max_ms + 150) {
-                    self.blink_active_since = None;
-                }
             }
             false
         } else if amp < threshold * 0.65 {

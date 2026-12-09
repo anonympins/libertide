@@ -322,6 +322,13 @@ impl AudioPlayer {
         let _ = self.sender.send((gen, stereo_samples, sample_rate, AudioPlaybackMode::StereoInterleaved));
     }
 
+    pub fn remaining_samples(&self) -> usize {
+        self.ring_buffer
+            .lock()
+            .map(|b| b.len())
+            .unwrap_or_else(|e| e.into_inner().len())
+    }
+
     pub fn stop(&self) {
         self.generation.fetch_add(1, Ordering::SeqCst);
         self.queued_count.store(0, Ordering::SeqCst);

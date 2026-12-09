@@ -688,6 +688,9 @@ impl OverlayApp {
             app.earcons_enabled = false;
             crate::overlay::EARCONS_ENABLED.store(false, Ordering::Relaxed);
             crate::audio_player::set_auditory_beacon_map_enabled(false);
+            if !app.is_subtitles_open() {
+                app.start_live_subtitles(None);
+            }
         }
 
         if !app.detected_usb_vaults.is_empty() {
@@ -781,6 +784,10 @@ impl OverlayApp {
                 || self.has_visual_disability()
                 || self.active_disability_presets.contains(&DisabilityPreset::Cognitive)
                 || self.dictation_mode)
+    }
+
+    pub fn should_show_subtitles_button(&self) -> bool {
+        self.has_deaf_disability() || !self.has_visual_disability()
     }
 
     pub fn toggle_dictation_mode(&mut self) {
