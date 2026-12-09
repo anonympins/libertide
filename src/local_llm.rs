@@ -798,14 +798,20 @@ pub fn query_vlm_grounding_local(prompt: &str) -> Option<String> {
     };
     let preset = get_active_vlm_preset();
 
+    let system_text = if prompt.contains("click_coordinates") || prompt.contains("subgoal") {
+        "Tu es un agent visuel expert en accessibilité et navigation visuelle. Décompose l'objectif en sous-objectifs et génère les coordonnées normalisées en JSON."
+    } else {
+        "Tu es un assistant visuel expert. Réponds avec précision et clarté."
+    };
+
     let formatted = match preset.family {
         ModelFamily::Llama3 => format!(
-            "<|begin_of_text|><|start_header_id|>system<|end_header_id|>\n\nTu es un assistant visuel expert. Réponds avec précision et clarté.<|eot_id|><|start_header_id|>user<|end_header_id|>\n\n{}<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n",
-            prompt
+            "<|begin_of_text|><|start_header_id|>system<|end_header_id|>\n\n{}<|eot_id|><|start_header_id|>user<|end_header_id|>\n\n{}<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n",
+            system_text, prompt
         ),
         ModelFamily::ChatML => format!(
-            "<|im_start|>system\nTu es un assistant visuel expert. Réponds avec précision et clarté.<|im_end|>\n<|im_start|>user\n{}<|im_end|>\n<|im_start|>assistant\n",
-            prompt
+            "<|im_start|>system\n{}<|im_end|>\n<|im_start|>user\n{}<|im_end|>\n<|im_start|>assistant\n",
+            system_text, prompt
         ),
     };
 
@@ -1008,26 +1014,46 @@ pub async fn query_vlm_multimodal(
     Err("Aucune méthode d'analyse VLM n'a pu aboutir (modèle local indisponible, ports locaux inactifs et provider distant inaccessible).".to_string())
 }
 
+/// Décompose l'intention de l'utilisateur à partir d'une capture d'écran visuelle
+/// en interrogeant les 4 routes VLM disponibles pour produire un plan d'actions avec coordonnées normalisées.
+pub async fn query_vlm_visual_navigation_plan(
+    goal: &str,
+    image_data_uris: &[String],
+    event_tx: Option<&Sender<AgentEvent>>,
+) -> Result<String, String> {
+    println!("[VLM Visual Navigation] Analyse du plan visuel pour l'objectif: \"{}\"", goal);
+    let visual_prompt = format!(
+        "Tu es l'agent visuel de navigation et de grounding pour Libertide.\n\
+        Objectif : \"{}\"\n\n\
+        Consignes :\n\
+        1. Examine attentivement l'écran ou l'interface (en particulier canvas HTML5, Flutter, jeux vidéo ou applications sans arbre d'accessibilité UIA textuel).\n\
+        2. Décompose l'intention en sous-objectifs ordonnés.\n\
+        3. Identifie les cibles interactives et associe à chacune des coordonnées normalisées de 0 à 1000 (x: 0..1000 de gauche à droite, y: 0..1000 de haut en bas).\n\
+        4. Réponds STRICTEMENT par un unique objet JSON sans texte additionnel ni balise Markdown, au format suivant :\n\
+        {{\n\
+          \"narration\": \"Description brève et naturelle de l'action entreprise\",\n\
+          \"actions\": [\n\
+            {{\"action\": \"click_coordinates\", \"x\": 500, \"y\": 300, \"label\": \"Libellé du bouton\", \"subgoal\": \"Description de la sous-étape\"}}\n\
+          ],\n\
+          \"nextPass\": true,\n\
+          \"quick_suggestions\": [\"Continuer\", \"Annuler\"]\n\
+        }}",
+        goal.trim()
+    );
+
+    let raw_res = query_vlm_multimodal(&visual_prompt, image_data_uris, event_tx).await?;
+    let sanitized = sanitize_json_output(&raw_res);
+    Ok(sanitized)
+}
+
 /// Nettoie la description visuelle retournée par le LLM pour éliminer les formules robotiques
 pub fn clean_vlm_description(raw: &str) -> String {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
+    let mut cleaned = raw.trim();
+    if cleaned.is_empty() {
         return String::new();
     }
 
-    // Extraction directe du champ narration ou description si formaté en JSON
-    if let Ok(v) = serde_json::from_str::<serde_json::Value>(trimmed) {
-        if let Some(n) = v.get("narration").and_then(|s| s.as_str()) {
-            return clean_vlm_description(n);
-        }
-        if let Some(d) = v.get("description").and_then(|s| s.as_str()) {
-            return clean_vlm_description(d);
-        }
-    }
-
-    let mut cleaned = trimmed;
-
-    // Suppression des balises de code Markdown
+    // Suppression préalable des balises de code Markdown
     if cleaned.starts_with("```") {
         if let Some(first_nl) = cleaned.find('\n') {
             cleaned = &cleaned[first_nl + 1..];
@@ -1036,6 +1062,19 @@ pub fn clean_vlm_description(raw: &str) -> String {
             cleaned = &cleaned[..last_fence];
         }
         cleaned = cleaned.trim();
+    }
+
+    // Préservation intégrale si le retour est un JSON contenant un plan d'actions
+    if let Ok(v) = serde_json::from_str::<serde_json::Value>(cleaned) {
+        if v.get("actions").is_some() {
+            return sanitize_json_output(cleaned);
+        }
+        if let Some(n) = v.get("narration").and_then(|s| s.as_str()) {
+            return clean_vlm_description(n);
+        }
+        if let Some(d) = v.get("description").and_then(|s| s.as_str()) {
+            return clean_vlm_description(d);
+        }
     }
 
     // Détection et suppression des formules d'annonce comme "La description de l'image (X) est la suivante :"
@@ -1402,8 +1441,11 @@ async fn send_vlm_request(
         }));
     }
 
+    let is_coord_plan = prompt.contains("click_coordinates") || prompt.contains("subgoal");
     let user_prompt = if prompt.trim().is_empty() {
         "Décris globalement cette image avec clarté, naturel et précision.".to_string()
+    } else if is_coord_plan {
+        prompt.to_string()
     } else {
         format!("{prompt}\n\nDonne une description globale, vivante et synthétique de ce que tu vois sans réciter d'éléments techniques.")
     };
@@ -1412,12 +1454,17 @@ async fn send_vlm_request(
         "text": user_prompt
     }));
 
+    let system_content = if is_coord_plan {
+        "Tu es un assistant visuel expert en accessibilité et navigation visuelle. Décompose l'intention en sous-objectifs et renvoie strictement un objet JSON avec les actions click_coordinates et les coordonnées normalisées (0..1000)."
+    } else {
+        "Tu es un assistant visuel expert en accessibilité. Décris fidèlement et globalement la scène ou l'image en français. RÈGLE STRICTE : Entre directement dans la description sans formule d'annonce (ne dis jamais 'La description de l'image est...', 'Voici ce que montre l'image...') et n'énumère pas de coordonnées ou de boîtes techniques."
+    };
     let body = serde_json::json!({
         "model": model_name,
         "messages": [
             {
                 "role": "system",
-                "content": "Tu es un assistant visuel expert en accessibilité. Décris fidèlement et globalement la scène ou l'image en français. RÈGLE STRICTE : Entre directement dans la description sans formule d'annonce (ne dis jamais 'La description de l'image est...', 'Voici ce que montre l'image...') et n'énumère pas de coordonnées ou de boîtes techniques."
+                "content": system_content
             },
             {
                 "role": "user",
@@ -1746,7 +1793,7 @@ impl CommandTag {
             Self::ChattyAndEthicalCompanion => "Compagnon pour des conversations éthiques",
             Self::HomeAutomation => "Contrôle domotique local direct (Home Assistant, Matter, Zigbee/Z-Wave) : allumer ou éteindre lumières, ouvrir ou fermer volets et stores, régler le chauffage/climatisation, incliner le lit médicalisé, prises et ventilateurs. Action : home_control.",
             Self::AutostartManagement => "Configuration du lancement au démarrage du système d'exploitation de Libertide (activer, désactiver ou vérifier le démarrage automatique / autostart avec Windows, macOS ou Linux). Actions : set_autostart, enable_autostart, disable_autostart, check_autostart.",
-            Self::VisualQuestionAnswering => "Analyse visuelle et multimodale par VLM (Qwen2-VL) : À SÉLECTIONNER DÈS QU'UNE IMAGE, PHOTO, CAPTURE D'ÉCRAN OU LECTURE DE FICHIER VISUEL EST DEMANDÉE ('que vois-tu', 'décris l'image', 'lis l'image/le fichier', 'regarde', 'analyse ce document/schéma/graphique'), ainsi que pour la lecture de texte manuscrit, la résolution de captchas et toute question descriptive sur ce qui est visible à l'écran ou dans un fichier joint.",
+            Self::VisualQuestionAnswering => "Analyse visuelle et multimodale par VLM (Qwen2-VL) : À SÉLECTIONNER DÈS QU'UNE IMAGE, PHOTO, CAPTURE D'ÉCRAN OU LECTURE DE FICHIER VISUEL EST DEMANDÉE ('que vois-tu', 'décris l'image', 'lis l'image/le fichier', 'regarde', 'analyse ce document/schéma/graphique'), ainsi que pour la lecture de texte manuscrit, la résolution de captchas, la navigation sur canvas HTML5/Flutter et jeux vidéo sans arbre d'accessibilité UIA via décomposition en sous-objectifs et coordonnées relatives x/y (0..1000).",
             Self::CrisisSupportAndSafety => "Écoute éthique, sécurité vitale et soutien en situation de détresse psychologique extrême ou propos suicidaires : écoute bienveillante, refus strict de tout conseil dangereux, fourniture immédiate des lignes d'écoute d'urgence (3114 gratuit 24/7 en France, 114 sourds/malentendants, 15 SAMU, 112 Europe, 988 US/Canada), proposition de contacter un proche ou un soignant.",
             Self::PrivacyAndDataShield => "Confidentialité, bouclier de vie privée et sécurité des données personnelles : purge immédiate du presse-papier (mots de passe, cartes bancaires, secrets), verrouillage de la session de travail ('lock_session'), masquage des informations sensibles à l'écran et protection de la vie privée. Actions : clear_clipboard, lock_session.",
             Self::ErgonomicBreakAndFatigue => "Prévention de la fatigue cognitive, musculaire et oculaire (PMR, utilisateurs de contacteurs, commande oculaire, travail sur écran) : proposition de pause ergonomique, règle du 20-20-20 pour les yeux, étirements doux, posture, apaisement sonore. Actions : mute_audio, show_floating_card.",
@@ -2152,7 +2199,8 @@ Règles de narration et comportement :
 - FORMATAGE MARKDOWN DU TEXTE : Tu peux formater la "narration" avec du Markdown soigné (listes à puces `- `, texte en **gras**, titres `### `, tableaux) pour rendre les éléments descriptifs plus lisibles.
 - LIENS D'ACTIONS INTERACTIFS : Pour proposer une action directement cliquable dans le texte, utilise le tag [link="action:Consigne"]Libellé[/link].
 - DOCUMENTS, DOSSIERS DE CODE ET FICHIERS JOINTS : Si le contenu d'un document, fichier ou dossier de recherche/code joint est présent ci-dessus sous [Contenu extrait du document PDF joint : ...] ou [Contenu extrait du dossier de code / documents de recherche joint : ...], tu as accès direct à son contenu complet ! Réponds directement et précisément à partir des données qu'il contient sans prétendre que tu ne peux pas y accéder. Si la consigne est implicite, courte ou générale (ex: 'analyse', 'analyse ce document', 'résume', 'qu'est-ce que c'est ?'), produis immédiatement une synthèse structurée, claire et complète du contenu joint.
-- IMAGES, PHOTOS ET FICHIERS VISUELS (VLM QWEN2-VL) : Si une section [Description Visuelle Détaillée VLM (Qwen2-VL)] est fournie ci-dessus, tu as ACCÈS INTÉGRAL à la vision ! Ne dis JAMAIS que tu ne peux pas voir l'image ou que tu n'as pas d'yeux. Réponds directement, fidèlement et en détail à la question de l'utilisateur ('que vois-tu', 'décris l'image', etc.) en t'appuyant à 100% sur cette description visuelle.
+- Images, photos et fichiers visuels (VLM Qwen2-VL) : Si une section [Description Visuelle Détaillée VLM (Qwen2-VL)] est fournie ci-dessus, tu as ACCÈS INTÉGRAL à la vision ! Ne dis JAMAIS que tu ne peux pas voir l'image ou que tu n'as pas d'yeux. Réponds directement, fidèlement et en détail à la question de l'utilisateur ('que vois-tu', 'décris l'image', etc.) en t'appuyant à 100% sur cette description visuelle.
+- Navigation visuelle et grounding sur canvas ou jeux : Lorsque l'interface est non accessible via l'arbre d'accessibilité UIA classique (canvas HTML5, Flutter canvas, jeux vidéo, bureaux distants), décompose l'intention globale en sous-objectifs ordonnés et génère des coordonnées normalisées de 0 à 1000 ("x": 0..1000, "y": 0..1000) avec "subgoal" et "label".
 - FOCALISATION EXCLUSIVE : Ne cite et ne décris JAMAIS les composants de l'interface ou les contrôles détectés (boutons, listes de cibles, champs). Ta "narration" doit s'adresser directement à l'utilisateur en ne traitant que du contenu pertinent pour sa demande.
 
 RÉPONSE STRICTEMENT EN UN SEUL OBJET JSON (SANS BALISES MARKDOWN) :
@@ -2699,16 +2747,20 @@ Règles DÉMARRAGE AUTOMATIQUE DU SYSTÈME (TAG AUTOSTART_MANAGEMENT) :
             }
             CommandTag::VisualQuestionAnswering => {
                 prompt.push_str(r#"
-Règles ANALYSE VISUELLE CONVERSATIONNELLE & VLM (TAG VISUAL_QUESTION_ANSWERING) :
+Règles analyse visuelle conversationnelle, grounding et coordonnées (tag VISUAL_QUESTION_ANSWERING) :
 - L'utilisateur te pose une question directe sur le contenu visuel d'une image, d'un fichier joint ou de l'écran (photo, document, schéma, graphique, texte manuscrit ou captcha).
 - Tu disposes ci-dessous dans le prompt d'une section [Description Visuelle Détaillée VLM (Qwen2-VL)] analysée directement par le modèle de vision.
-- RÈGLE D'UTILISATION OBLIGATOIRE DE LA DESCRIPTION VLM :
+- Règle d'utilisation obligatoire de la description VLM :
   * Si la section [Description Visuelle Détaillée VLM (Qwen2-VL)] est présente, BASE TOUTE TA RÉPONSE DESSUS : elle contient ce que voit réellement le modèle de vision.
   * Ne prétends JAMAIS que tu ne peux pas voir l'image ou que tu es un modèle uniquement textuel quand cette description est fournie !
-- RÈGLE DE RESTITUTION ORALE ACCESSIBLE :
+- Interfaces sans arbre d'accessibilité (canvas, jeux, bureaux distants) :
+  * Si l'écran ne comporte pas d'éléments d'interface UIA interactifs (canvas web, Flutter, jeux vidéo, émulateurs), décompose l'intention en sous-objectifs ordonnés ("subgoal").
+  * Cible chaque élément visuel par ses coordonnées normalisées (0..1000) dans le repère de l'écran (0 = bord supérieur/gauche, 1000 = bord inférieur/droit) : {"action": "click_coordinates", "x": 500, "y": 320, "label": "Bouton Démarrer", "subgoal": "Lancer la partie"}.
+- Règle de restitution orale accessible :
   * Décris avec bienveillance et précision le contenu en structurant l'espace avec des repères clairs : "En haut à gauche...", "Au centre...", "En bas à droite...".
   * Pour un graphique : énonce clairement les axes, les grandeurs et les tendances observées.
-  * Pour un captcha ou texte manuscrit : retranscris fidèlement les caractères lus mot à mot.."#);
+  * Pour un captcha ou texte manuscrit : retranscris fidèlement les caractères lus mot à mot.
+"#);
             }
             CommandTag::CrisisSupportAndSafety => {
                 prompt.push_str(r#"
@@ -2771,6 +2823,7 @@ Règles PAUSE ERGONOMIQUE & SANTÉ PHYSIQUE/OCULAIRE (TAG ERGONOMIC_BREAK_AND_FA
                 prompt.push_str("- {\"action\": \"click_element\", \"target_name\": \"Libellé court du lien ou élément\", \"window\": \"Titre optionnel de la fenêtre\"}\n");
                 prompt.push_str("- {\"action\": \"click_button\", \"button_name\": \"Libellé du bouton\", \"window\": \"Titre optionnel de la fenêtre\"}\n");
                 prompt.push_str("- {\"action\": \"click_numbered_target\", \"index\": 1}\n");
+                prompt.push_str("- {\"action\": \"click_coordinates\", \"x\": 500, \"y\": 300, \"label\": \"Élément visuel\", \"subgoal\": \"Cliquer sur la cible graphique\"}\n");
                 prompt.push_str("- {\"action\": \"focus_element\", \"target_name\": \"nom\"}\n");
                 prompt.push_str("- {\"action\": \"scroll\", \"direction\": \"down\"|\"up\", \"amount\": 1}\n");
             }
@@ -2910,7 +2963,9 @@ Règles PAUSE ERGONOMIQUE & SANTÉ PHYSIQUE/OCULAIRE (TAG ERGONOMIC_BREAK_AND_FA
             CommandTag::AgentIdentityAndCapabilities => {}
             CommandTag::EmotionalSupportAndEmpathy => {}
             CommandTag::ChattyAndEthicalCompanion => {}
-            CommandTag::VisualQuestionAnswering => {}
+            CommandTag::VisualQuestionAnswering => {
+                prompt.push_str("- {\"action\": \"click_coordinates\", \"x\": 500, \"y\": 300, \"label\": \"Bouton jouer\", \"subgoal\": \"Démarrer le jeu\"}\n");
+            }
             CommandTag::HomeAutomation => {
                 prompt.push_str("- {\"action\": \"home_control\", \"domain\": \"light\", \"service\": \"turn_on\", \"entity_id\": \"light.salon\"}\n");
                 prompt.push_str("- {\"action\": \"home_control\", \"domain\": \"cover\", \"service\": \"open_cover\", \"entity_id\": \"cover.chambre\"}\n");
@@ -2952,6 +3007,7 @@ fn action_param_field_for(action: &str) -> &'static str {
         "click_button" => "button_name",
         "click_element" | "focus_element" => "target_name",
         "click_numbered_target" => "index",
+        "click_coordinates" => "label",
         "navigate_to_url" | "open_browser" => "url",
         "open_app" | "close_app" => "name",
         "write_text" | "dictate" | "replace_field_text" => "text",
@@ -3066,6 +3122,15 @@ fn repair_single_action_item(item: &str) -> String {
                         obj.insert("command".to_string(), alt);
                     }
                 }
+                // Préservation et normalisation des coordonnées pour click_coordinates
+                if action_val == "click_coordinates" {
+                    if let Some(x_val) = obj.get("x").and_then(|v| v.as_str()).and_then(|s| s.trim().parse::<i64>().ok()) {
+                        obj.insert("x".to_string(), serde_json::json!(x_val));
+                    }
+                    if let Some(y_val) = obj.get("y").and_then(|v| v.as_str()).and_then(|s| s.trim().parse::<i64>().ok()) {
+                        obj.insert("y".to_string(), serde_json::json!(y_val));
+                    }
+                }
                 let target_field = action_param_field_for(&action_val);
                 if let Some(val_str) = obj.get(target_field).and_then(|v| v.as_str()).map(str::to_string) {
                     let cleaned = clean_action_target_str(&val_str);
@@ -3116,6 +3181,15 @@ fn repair_single_action_item(item: &str) -> String {
         let right = trimmed[pos + 1..].trim();
 
         let action_name = left.trim_matches(['"', '\'', ' ']);
+        if action_name == "click_coordinates" {
+            let parts: Vec<&str> = right.trim_matches(['[', ']', '(', ')', '"', '\'']).split(',').map(str::trim).collect();
+            if parts.len() >= 2 {
+                if let (Ok(x), Ok(y)) = (parts[0].parse::<i64>(), parts[1].parse::<i64>()) {
+                    let label = if parts.len() >= 3 { parts[2] } else { "Cible visuelle" };
+                    return format!("{{\"action\": \"click_coordinates\", \"x\": {}, \"y\": {}, \"label\": \"{}\"}}", x, y, label);
+                }
+            }
+        }
         let param_field = action_param_field_for(action_name);
         let cleaned_val = clean_action_target_str(right);
         let val_json = serde_json::to_string(&cleaned_val).unwrap_or_else(|_| format!("\"{}\"", cleaned_val));
@@ -3330,6 +3404,7 @@ fn quote_unquoted_keys(s: &str) -> String {
             "narration", "nextPass", "next_pass", "next_passes", "actions", "quick_suggestions",
             "action", "button_name", "target_name", "window",
             "command", "title", "url", "delay_seconds", "prompt", "label",
+            "x", "y", "subgoal",
         ] {
             let unquoted_colon = format!("{}:", key);
             let unquoted_space = format!("{} :", key);
