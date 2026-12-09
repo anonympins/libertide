@@ -606,6 +606,10 @@ fn parse_and_dispatch_companion_action(raw_action: &str) -> bool {
             inject_switch_event(SwitchKeyEvent::Clear);
             true
         }
+        "scroll" | "defilement" | "défilement" => {
+            inject_switch_event(SwitchKeyEvent::Scroll);
+            true
+        }
         _ => {
             if let Ok(val) = serde_json::from_str::<serde_json::Value>(&cleaned) {
                 if let Some(act) = val.get("action").or_else(|| val.get("event")).and_then(|v| v.as_str()) {
@@ -1085,9 +1089,15 @@ pub fn stop_companion_switch_server() {
 pub static BCI_LSL_RUNNING: AtomicBool = AtomicBool::new(false);
 pub static BCI_LSL_CONNECTED: AtomicBool = AtomicBool::new(false);
 pub static BCI_LSL_PACKETS_COUNT: AtomicU64 = AtomicU64::new(0);
+pub static BCI_CHANNEL_COUNT: AtomicU32 = AtomicU32::new(4);
 pub static BCI_EMG_THRESHOLD: AtomicU32 = AtomicU32::new(0.065f32.to_bits());
+pub static BCI_BLINK_THRESHOLD: AtomicU32 = AtomicU32::new(0.080f32.to_bits());
+pub static BCI_BLINK_MIN_MS: AtomicU64 = AtomicU64::new(200);
+pub static BCI_BLINK_MAX_MS: AtomicU64 = AtomicU64::new(600);
 pub static BCI_LSL_PORT: AtomicU32 = AtomicU32::new(16572);
 pub static LAST_BCI_EVENT: Mutex<Option<(String, Instant)>> = Mutex::new(None);
+
+pub const MAX_BCI_CHANNELS: usize = 8;
 
 /// Section de filtre biquad IIR 2e ordre (Direct Form II Transposed)
 #[derive(Clone, Debug)]
@@ -1263,6 +1273,236 @@ impl EmgBandpassNotchFilter {
     }
 }
 
+/// Type de modalité physiologique pour un canal BCI donné
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub enum BciSignalType {
+    Emg,
+    EogBlink,
+}
+
+impl BciSignalType {
+    pub fn from_str_lenient(s: &str) -> Self {
+        match s.trim().to_lowercase().as_str() {
+            "eog" | "blink" | "eog_blink" | "clignement" => BciSignalType::EogBlink,
+            _ => BciSignalType::Emg,
+        }
+    }
+
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            BciSignalType::Emg => "emg",
+            BciSignalType::EogBlink => "eog_blink",
+        }
+    }
+}
+
+pub fn switch_event_to_key_str(event: SwitchKeyEvent) -> &'static str {
+    match event {
+        SwitchKeyEvent::Select => "select",
+        SwitchKeyEvent::Next => "next",
+        SwitchKeyEvent::Prev => "prev",
+        SwitchKeyEvent::Back => "back",
+        SwitchKeyEvent::Escape => "escape",
+        SwitchKeyEvent::GazeClick => "gaze_click",
+        SwitchKeyEvent::ToggleSwitch => "toggle_switch",
+        SwitchKeyEvent::ToggleDictation => "toggle_dictation",
+        SwitchKeyEvent::ToggleVoice => "toggle_voice",
+        SwitchKeyEvent::Clear => "clear",
+        SwitchKeyEvent::ScrollDown => "scroll_down",
+        SwitchKeyEvent::ScrollUp => "scroll_up",
+        SwitchKeyEvent::Scroll => "scroll",
+        SwitchKeyEvent::StopSpeech => "stop_speech",
+    }
+}
+
+pub fn key_str_to_switch_event(s: &str) -> Option<SwitchKeyEvent> {
+    match s.trim().to_lowercase().as_str() {
+        "select" | "valider" | "choisir" => Some(SwitchKeyEvent::Select),
+        "next" | "suivant" | "step" => Some(SwitchKeyEvent::Next),
+        "prev" | "precedent" | "précédent" => Some(SwitchKeyEvent::Prev),
+        "back" | "retour" => Some(SwitchKeyEvent::Back),
+        "escape" | "echap" | "échap" => Some(SwitchKeyEvent::Escape),
+        "gaze" | "gaze_click" => Some(SwitchKeyEvent::GazeClick),
+        "switch" | "toggle_switch" => Some(SwitchKeyEvent::ToggleSwitch),
+        "dictation" | "toggle_dictation" => Some(SwitchKeyEvent::ToggleDictation),
+        "voice" | "toggle_voice" => Some(SwitchKeyEvent::ToggleVoice),
+        "clear" | "effacer" => Some(SwitchKeyEvent::Clear),
+        "scrolldown" | "scroll_down" => Some(SwitchKeyEvent::ScrollDown),
+        "scrollup" | "scroll_up" => Some(SwitchKeyEvent::ScrollUp),
+        "scroll" | "defiler" | "défiler" => Some(SwitchKeyEvent::Scroll),
+        "stopspeech" | "stop_speech" => Some(SwitchKeyEvent::StopSpeech),
+        "none" | "disabled" | "off" => None,
+        _ => None,
+    }
+}
+
+pub static BCI_CHANNEL_ACTIONS: Mutex<[Option<SwitchKeyEvent>; MAX_BCI_CHANNELS]> = Mutex::new([
+    Some(SwitchKeyEvent::Select),
+    Some(SwitchKeyEvent::Next),
+    Some(SwitchKeyEvent::Prev),
+    Some(SwitchKeyEvent::Back),
+    None,
+    None,
+    None,
+    None,
+]);
+
+pub static BCI_CHANNEL_TYPES: Mutex<[BciSignalType; MAX_BCI_CHANNELS]> = Mutex::new([
+    BciSignalType::Emg,
+    BciSignalType::Emg,
+    BciSignalType::Emg,
+    BciSignalType::EogBlink,
+    BciSignalType::Emg,
+    BciSignalType::Emg,
+    BciSignalType::Emg,
+    BciSignalType::Emg,
+]);
+
+pub fn get_bci_channel_count() -> usize {
+    (BCI_CHANNEL_COUNT.load(Ordering::Relaxed) as usize).clamp(1, MAX_BCI_CHANNELS)
+}
+
+pub fn set_bci_channel_count(count: usize) {
+    let clamped = count.clamp(1, MAX_BCI_CHANNELS);
+    BCI_CHANNEL_COUNT.store(clamped as u32, Ordering::Relaxed);
+    let s = clamped.to_string();
+    let _ = write_env_var_to_file(".env", "BCI_CHANNEL_COUNT", &s);
+    std::env::set_var("BCI_CHANNEL_COUNT", s);
+}
+
+pub fn get_bci_channel_action(channel: usize) -> Option<SwitchKeyEvent> {
+    if channel >= MAX_BCI_CHANNELS {
+        return None;
+    }
+    let lock = BCI_CHANNEL_ACTIONS.lock().unwrap_or_else(|e| e.into_inner());
+    lock[channel]
+}
+
+pub fn set_bci_channel_action(channel: usize, action: Option<SwitchKeyEvent>) {
+    if channel >= MAX_BCI_CHANNELS {
+        return;
+    }
+    {
+        let mut lock = BCI_CHANNEL_ACTIONS.lock().unwrap_or_else(|e| e.into_inner());
+        lock[channel] = action;
+    }
+    let env_key = format!("BCI_CH{}_ACTION", channel);
+    let env_val = action.map(switch_event_to_key_str).unwrap_or("none");
+    let _ = write_env_var_to_file(".env", &env_key, env_val);
+    std::env::set_var(env_key, env_val);
+}
+
+pub fn get_bci_channel_type(channel: usize) -> BciSignalType {
+    if channel >= MAX_BCI_CHANNELS {
+        return BciSignalType::Emg;
+    }
+    let lock = BCI_CHANNEL_TYPES.lock().unwrap_or_else(|e| e.into_inner());
+    lock[channel]
+}
+
+pub fn set_bci_channel_type(channel: usize, sig_type: BciSignalType) {
+    if channel >= MAX_BCI_CHANNELS {
+        return;
+    }
+    {
+        let mut lock = BCI_CHANNEL_TYPES.lock().unwrap_or_else(|e| e.into_inner());
+        lock[channel] = sig_type;
+    }
+    let env_key = format!("BCI_CH{}_TYPE", channel);
+    let env_val = sig_type.as_str();
+    let _ = write_env_var_to_file(".env", &env_key, env_val);
+    std::env::set_var(env_key, env_val);
+}
+
+pub fn get_bci_blink_threshold() -> f32 {
+    let val = f32::from_bits(BCI_BLINK_THRESHOLD.load(Ordering::Relaxed));
+    if val < 0.005 { 0.080 } else { val }
+}
+
+pub fn set_bci_blink_threshold(th: f32) {
+    let clamped = th.clamp(0.005, 0.800);
+    BCI_BLINK_THRESHOLD.store(clamped.to_bits(), Ordering::Relaxed);
+    let s = format!("{:.4}", clamped);
+    let _ = write_env_var_to_file(".env", "BCI_BLINK_THRESHOLD", &s);
+    std::env::set_var("BCI_BLINK_THRESHOLD", s);
+}
+
+pub fn get_bci_blink_window_ms() -> (u64, u64) {
+    let min_ms = BCI_BLINK_MIN_MS.load(Ordering::Relaxed).clamp(80, 500);
+    let max_ms = BCI_BLINK_MAX_MS.load(Ordering::Relaxed).clamp(min_ms + 50, 1500);
+    (min_ms, max_ms)
+}
+
+pub fn set_bci_blink_window_ms(min_ms: u64, max_ms: u64) {
+    let min_c = min_ms.clamp(80, 500);
+    let max_c = max_ms.clamp(min_c + 50, 1500);
+    BCI_BLINK_MIN_MS.store(min_c, Ordering::Relaxed);
+    BCI_BLINK_MAX_MS.store(max_c, Ordering::Relaxed);
+    let _ = write_env_var_to_file(".env", "BCI_BLINK_MIN_MS", &min_c.to_string());
+    let _ = write_env_var_to_file(".env", "BCI_BLINK_MAX_MS", &max_c.to_string());
+    std::env::set_var("BCI_BLINK_MIN_MS", min_c.to_string());
+    std::env::set_var("BCI_BLINK_MAX_MS", max_c.to_string());
+}
+
+/// État de traitement temps réel autonome par canal BCI
+#[derive(Clone, Debug)]
+pub struct BciChannelProcessor {
+    pub emg_filter: EmgBandpassNotchFilter,
+    pub eog_hp: BiquadSection,
+    pub eog_lp: BiquadSection,
+    pub baseline_rms: f32,
+    pub last_trigger: Instant,
+    pub blink_active_since: Option<Instant>,
+}
+
+impl BciChannelProcessor {
+    pub fn new(sample_rate: f32) -> Self {
+        Self {
+            emg_filter: EmgBandpassNotchFilter::new(sample_rate),
+            eog_hp: BiquadSection::new_highpass(sample_rate, 0.5, 0.7071),
+            eog_lp: BiquadSection::new_lowpass(sample_rate, 12.0, 0.7071),
+            baseline_rms: 0.005,
+            last_trigger: Instant::now() - Duration::from_secs(2),
+            blink_active_since: None,
+        }
+    }
+
+    pub fn process_blink_sample(&mut self, raw: f32, min_ms: u64, max_ms: u64, threshold: f32, now: Instant) -> bool {
+        if !raw.is_finite() {
+            return false;
+        }
+        let s1 = self.eog_hp.process(raw);
+        let filtered = self.eog_lp.process(s1);
+        let amp = filtered.abs();
+
+        if amp >= threshold {
+            if self.blink_active_since.is_none() {
+                self.blink_active_since = Some(now);
+            } else if let Some(start) = self.blink_active_since {
+                // Rejet des fermetures d'yeux anormalement longues (> max_ms + 150 ms)
+                if now.duration_since(start) > Duration::from_millis(max_ms + 150) {
+                    self.blink_active_since = None;
+                }
+            }
+            false
+        } else if amp < threshold * 0.65 {
+            // Retour sous l'hystérésis : évaluation temporelle de la phase haute
+            if let Some(start) = self.blink_active_since.take() {
+                let dur = now.duration_since(start);
+                if dur >= Duration::from_millis(min_ms) && dur <= Duration::from_millis(max_ms) {
+                    if now.duration_since(self.last_trigger) >= Duration::from_millis(380) {
+                        self.last_trigger = now;
+                        return true;
+                    }
+                }
+            }
+            false
+        } else {
+            false
+        }
+    }
+}
+
 pub fn get_bci_sample_rate() -> f32 {
     std::env::var("BCI_SAMPLE_RATE")
         .ok()
@@ -1308,10 +1548,9 @@ pub fn set_bci_lsl_port(port: u16) {
 /// Analyse un paquet LSL (marqueur textuel, JSON ou tableau de floats bruts EEG/EMG)
 fn process_bci_lsl_packet(
     payload: &[u8],
-    last_trigger: &mut Instant,
-    baseline_rms: &mut f32,
-    emg_filter: &mut EmgBandpassNotchFilter,
+    channel_processors: &mut [BciChannelProcessor; MAX_BCI_CHANNELS],
 ) {
+    let channel_count = get_bci_channel_count();
     BCI_LSL_PACKETS_COUNT.fetch_add(1, Ordering::Relaxed);
     BCI_LSL_CONNECTED.store(true, Ordering::Relaxed);
     let now = Instant::now();
@@ -1333,8 +1572,8 @@ fn process_bci_lsl_packet(
             || lower == "click";
 
         if is_p300_or_select {
-            if now.duration_since(*last_trigger) >= Duration::from_millis(350) {
-                *last_trigger = now;
+            if now.duration_since(channel_processors[0].last_trigger) >= Duration::from_millis(350) {
+                channel_processors[0].last_trigger = now;
                 inject_switch_event(SwitchKeyEvent::Select);
                 if let Ok(mut last) = LAST_BCI_EVENT.lock() {
                     *last = Some((format!("Marqueur LSL: \"{}\"", clean.chars().take(24).collect::<String>()), now));
@@ -1343,8 +1582,8 @@ fn process_bci_lsl_packet(
             }
             return;
         } else if lower.contains("next") || lower.contains("right") {
-            if now.duration_since(*last_trigger) >= Duration::from_millis(250) {
-                *last_trigger = now;
+            if now.duration_since(channel_processors[1].last_trigger) >= Duration::from_millis(250) {
+                channel_processors[1].last_trigger = now;
                 inject_switch_event(SwitchKeyEvent::Next);
                 if let Ok(mut last) = LAST_BCI_EVENT.lock() {
                     *last = Some(("Commande BCI: Suivant".to_string(), now));
@@ -1352,8 +1591,8 @@ fn process_bci_lsl_packet(
             }
             return;
         } else if lower.contains("prev") || lower.contains("left") {
-            if now.duration_since(*last_trigger) >= Duration::from_millis(250) {
-                *last_trigger = now;
+            if now.duration_since(channel_processors[2].last_trigger) >= Duration::from_millis(250) {
+                channel_processors[2].last_trigger = now;
                 inject_switch_event(SwitchKeyEvent::Prev);
                 if let Ok(mut last) = LAST_BCI_EVENT.lock() {
                     *last = Some(("Commande BCI: Précédent".to_string(), now));
@@ -1361,8 +1600,8 @@ fn process_bci_lsl_packet(
             }
             return;
         } else if lower.contains("back") || lower.contains("escape") {
-            if now.duration_since(*last_trigger) >= Duration::from_millis(300) {
-                *last_trigger = now;
+            if now.duration_since(channel_processors[3].last_trigger) >= Duration::from_millis(300) {
+                channel_processors[3].last_trigger = now;
                 inject_switch_event(SwitchKeyEvent::Back);
                 if let Ok(mut last) = LAST_BCI_EVENT.lock() {
                     *last = Some(("Commande BCI: Retour".to_string(), now));
@@ -1372,42 +1611,84 @@ fn process_bci_lsl_packet(
         }
     }
 
-    // 2. Traitement des flux binaires bruts de micro-contractions musculaires EMG (flotteurs 32-bit LE/BE)
-    if payload.len() >= 16 && (payload.len() % 4 == 0) {
+    // 2. Traitement des flux binaires bruts multi-canaux entrelacés (flotteurs 32-bit LE)
+    if payload.len() >= 4 && (payload.len() % 4 == 0) {
         let num_floats = payload.len() / 4;
-        let mut sum_sq = 0.0f32;
-        let mut sum = 0.0f32;
-        let mut valid_count = 0.0f32;
-
-        for i in 0..num_floats {
-            let b: [u8; 4] = payload[i * 4..(i + 1) * 4].try_into().unwrap_or_default();
-            let val = f32::from_le_bytes(b);
-            if val.is_finite() {
-                let filtered = emg_filter.process(val);
-                sum += filtered;
-                sum_sq += filtered * filtered;
-                valid_count += 1.0;
-            }
+        let active_channels = channel_count.min(num_floats);
+        let num_frames = num_floats / active_channels;
+        if num_frames == 0 {
+            return;
         }
 
-        if valid_count > 0.0 {
-            let mean = sum / valid_count;
-            let variance = ((sum_sq / valid_count) - (mean * mean)).max(0.0);
-        let rms = variance.sqrt();
+        let emg_threshold = get_bci_emg_threshold();
+        let blink_threshold = get_bci_blink_threshold();
+        let (blink_min_ms, blink_max_ms) = get_bci_blink_window_ms();
 
-        // Suivi adaptatif doux du bruit de fond
-        *baseline_rms = *baseline_rms * 0.95 + rms * 0.05;
-        let net_rms = (rms - *baseline_rms).max(0.0);
-        let threshold = get_bci_emg_threshold();
-
-        if net_rms >= threshold && now.duration_since(*last_trigger) >= Duration::from_millis(380) {
-            *last_trigger = now;
-            inject_switch_event(SwitchKeyEvent::Select);
-            if let Ok(mut last) = LAST_BCI_EVENT.lock() {
-                *last = Some((format!("Contraction EMG filtrée (RMS: {:.3} > {:.3})", net_rms, threshold), now));
+        for ch in 0..active_channels {
+            let target_action = get_bci_channel_action(ch);
+            if target_action.is_none() {
+                continue;
             }
-            crate::overlay::play_earcon(crate::overlay::Earcon::Success);
-        }
+            let action = target_action.unwrap();
+            let sig_type = get_bci_channel_type(ch);
+            let proc = &mut channel_processors[ch];
+
+            match sig_type {
+                BciSignalType::Emg => {
+                    let mut sum = 0.0f32;
+                    let mut sum_sq = 0.0f32;
+                    let mut valid = 0.0f32;
+
+                    for frame in 0..num_frames {
+                        let idx = (frame * active_channels + ch) * 4;
+                        let b: [u8; 4] = payload[idx..idx + 4].try_into().unwrap_or_default();
+                        let val = f32::from_le_bytes(b);
+                        if val.is_finite() {
+                            let filtered = proc.emg_filter.process(val);
+                            sum += filtered;
+                            sum_sq += filtered * filtered;
+                            valid += 1.0;
+                        }
+                    }
+
+                    if valid > 0.0 {
+                        let mean = sum / valid;
+                        let variance = ((sum_sq / valid) - (mean * mean)).max(0.0);
+                        let rms = variance.sqrt();
+
+                        proc.baseline_rms = proc.baseline_rms * 0.95 + rms * 0.05;
+                        let net_rms = (rms - proc.baseline_rms).max(0.0);
+
+                        if net_rms >= emg_threshold && now.duration_since(proc.last_trigger) >= Duration::from_millis(380) {
+                            proc.last_trigger = now;
+                            inject_switch_event(action);
+                            if let Ok(mut last) = LAST_BCI_EVENT.lock() {
+                                *last = Some((format!("Canal #{} EMG [{:?}] (RMS: {:.3} > {:.3})", ch + 1, action, net_rms, emg_threshold), now));
+                            }
+                            crate::overlay::play_earcon(crate::overlay::Earcon::Success);
+                        }
+                    }
+                }
+                BciSignalType::EogBlink => {
+                    let mut blink_triggered = false;
+                    for frame in 0..num_frames {
+                        let idx = (frame * active_channels + ch) * 4;
+                        let b: [u8; 4] = payload[idx..idx + 4].try_into().unwrap_or_default();
+                        let val = f32::from_le_bytes(b);
+                        if proc.process_blink_sample(val, blink_min_ms, blink_max_ms, blink_threshold, now) {
+                            blink_triggered = true;
+                            break;
+                        }
+                    }
+                    if blink_triggered {
+                        inject_switch_event(action);
+                        if let Ok(mut last) = LAST_BCI_EVENT.lock() {
+                            *last = Some((format!("Canal #{} Clignement volontaire EOG [{:?}]", ch + 1, action), now));
+                        }
+                        crate::overlay::play_earcon(crate::overlay::Earcon::Success);
+                    }
+                }
+            }
         }
     }
 }
@@ -1418,6 +1699,7 @@ pub fn start_bci_lsl_receiver() {
     }
 
     let port = get_bci_lsl_port();
+    let sample_rate = get_bci_sample_rate();
 
     // 1. Thread d'écoute UDP (Broadcast / Multicast LSL)
     std::thread::Builder::new()
@@ -1438,14 +1720,12 @@ pub fn start_bci_lsl_receiver() {
             };
 
             let mut buf = [0u8; 4096];
-            let mut last_trigger = Instant::now() - Duration::from_secs(1);
-            let mut baseline_rms = 0.005f32;
-            let mut emg_filter = EmgBandpassNotchFilter::new(get_bci_sample_rate());
+            let mut processors = std::array::from_fn(|_| BciChannelProcessor::new(sample_rate));
 
             while BCI_LSL_RUNNING.load(Ordering::Relaxed) {
                 match socket.recv_from(&mut buf) {
                     Ok((len, _src)) if len > 0 => {
-                        process_bci_lsl_packet(&buf[..len], &mut last_trigger, &mut baseline_rms, &mut emg_filter);
+                        process_bci_lsl_packet(&buf[..len], &mut processors);
                     }
                     _ => {
                         std::thread::sleep(Duration::from_millis(15));
@@ -1473,13 +1753,11 @@ pub fn start_bci_lsl_receiver() {
                 if let Ok((mut stream, _)) = listener.accept() {
                     let _ = stream.set_read_timeout(Some(Duration::from_millis(200)));
                     let mut buf = [0u8; 1024];
-                    let mut last_trigger = Instant::now() - Duration::from_secs(1);
-                    let mut baseline = 0.005f32;
-                    let mut emg_filter = EmgBandpassNotchFilter::new(get_bci_sample_rate());
+                    let mut processors = std::array::from_fn(|_| BciChannelProcessor::new(sample_rate));
                     while BCI_LSL_RUNNING.load(Ordering::Relaxed) {
                         match stream.read(&mut buf) {
                             Ok(n) if n > 0 => {
-                                process_bci_lsl_packet(&buf[..n], &mut last_trigger, &mut baseline, &mut emg_filter);
+                                process_bci_lsl_packet(&buf[..n], &mut processors);
                             }
                             Ok(_) => break,
                             Err(ref e) if e.kind() == std::io::ErrorKind::WouldBlock || e.kind() == std::io::ErrorKind::TimedOut => {
@@ -1827,6 +2105,38 @@ pub fn load_keybindings() {
     if let Some(th_str) = std::env::var("BCI_EMG_THRESHOLD").ok().or_else(|| read_env_var_from_file(".env", "BCI_EMG_THRESHOLD")) {
         if let Ok(th) = th_str.trim().parse::<f32>() {
             BCI_EMG_THRESHOLD.store(th.to_bits(), Ordering::Relaxed);
+        }
+    }
+    if let Some(ch_str) = std::env::var("BCI_CHANNEL_COUNT").ok().or_else(|| read_env_var_from_file(".env", "BCI_CHANNEL_COUNT")) {
+        if let Ok(cnt) = ch_str.trim().parse::<u32>() {
+            BCI_CHANNEL_COUNT.store(cnt.clamp(1, MAX_BCI_CHANNELS as u32), Ordering::Relaxed);
+        }
+    }
+    if let Some(bth_str) = std::env::var("BCI_BLINK_THRESHOLD").ok().or_else(|| read_env_var_from_file(".env", "BCI_BLINK_THRESHOLD")) {
+        if let Ok(bth) = bth_str.trim().parse::<f32>() {
+            BCI_BLINK_THRESHOLD.store(bth.to_bits(), Ordering::Relaxed);
+        }
+    }
+    if let Some(min_str) = std::env::var("BCI_BLINK_MIN_MS").ok().or_else(|| read_env_var_from_file(".env", "BCI_BLINK_MIN_MS")) {
+        if let Ok(min_ms) = min_str.trim().parse::<u64>() {
+            BCI_BLINK_MIN_MS.store(min_ms, Ordering::Relaxed);
+        }
+    }
+    if let Some(max_str) = std::env::var("BCI_BLINK_MAX_MS").ok().or_else(|| read_env_var_from_file(".env", "BCI_BLINK_MAX_MS")) {
+        if let Ok(max_ms) = max_str.trim().parse::<u64>() {
+            BCI_BLINK_MAX_MS.store(max_ms, Ordering::Relaxed);
+        }
+    }
+    for i in 0..MAX_BCI_CHANNELS {
+        let k_act = format!("BCI_CH{}_ACTION", i);
+        let k_typ = format!("BCI_CH{}_TYPE", i);
+        if let Some(act_str) = std::env::var(&k_act).ok().or_else(|| read_env_var_from_file(".env", &k_act)) {
+            let parsed_act = key_str_to_switch_event(&act_str);
+            if let Ok(mut acts) = BCI_CHANNEL_ACTIONS.lock() { acts[i] = parsed_act; }
+        }
+        if let Some(typ_str) = std::env::var(&k_typ).ok().or_else(|| read_env_var_from_file(".env", &k_typ)) {
+            let parsed_typ = BciSignalType::from_str_lenient(&typ_str);
+            if let Ok(mut typs) = BCI_CHANNEL_TYPES.lock() { typs[i] = parsed_typ; }
         }
     }
     if let Some(p_str) = std::env::var("LSL_BCI_PORT").ok().or_else(|| read_env_var_from_file(".env", "LSL_BCI_PORT")) {
@@ -3418,5 +3728,35 @@ mod tests {
 
         // La fréquence 50 Hz doit être fortement atténuée par rapport au signal utile 150 Hz
         assert!(rms_50 < rms_150 * 0.25, "Le bruit secteur 50 Hz n'a pas été suffisamment atténué : rms_50={}, rms_150={}", rms_50, rms_150);
+    }
+
+    #[test]
+    fn test_eog_blink_duration_filter() {
+        let mut proc = BciChannelProcessor::new(1000.0);
+        let t0 = Instant::now();
+
+        // Clignement réflexe court (100 ms) : doit être rejeté
+        for _ in 0..100 {
+            let trig = proc.process_blink_sample(0.20, 200, 600, 0.08, t0);
+            assert!(!trig);
+        }
+        let trig_reflex = proc.process_blink_sample(0.01, 200, 600, 0.08, t0 + Duration::from_millis(100));
+        assert!(!trig_reflex, "Un clignement réflexe < 200 ms ne doit pas déclencher d'action");
+
+        // Clignement volontaire soutenu (350 ms) : doit déclencher l'action
+        let t1 = t0 + Duration::from_secs(1);
+        for i in 0..350 {
+            proc.process_blink_sample(0.20, 200, 600, 0.08, t1 + Duration::from_millis(i));
+        }
+        let trig_volontaire = proc.process_blink_sample(0.01, 200, 600, 0.08, t1 + Duration::from_millis(351));
+        assert!(trig_volontaire, "Un clignement volontaire soutenu (350 ms) doit déclencher l'action");
+
+        // Fermeture prolongée / sommeil (> 750 ms) : doit être ignorée
+        let t2 = t1 + Duration::from_secs(2);
+        for i in 0..800 {
+            proc.process_blink_sample(0.20, 200, 600, 0.08, t2 + Duration::from_millis(i));
+        }
+        let trig_longue = proc.process_blink_sample(0.01, 200, 600, 0.08, t2 + Duration::from_millis(801));
+        assert!(!trig_longue, "Une fermeture prolongée > 600 ms ne doit pas déclencher de clic intempestif");
     }
 }
