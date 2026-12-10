@@ -94,7 +94,7 @@
         }
 
         .badge {
-            display: inline-block;
+            display: inline-flex;
             background: rgba(0, 229, 255, 0.12);
             border: 1px solid var(--border);
             color: var(--accent);
@@ -332,6 +332,95 @@
         .card p {
             color: var(--text-muted);
             font-size: 0.95rem;
+        }
+
+        /* Section Guide de démarrage rapide */
+        .quickstart-section {
+            margin: 2rem 0 4rem;
+            text-align: center;
+        }
+        .quickstart-grid {
+            display: grid;
+            grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+            gap: 1.5rem;
+            margin-top: 1.5rem;
+            text-align: left;
+        }
+        .step-card {
+            background: var(--card-bg);
+            border: 1px solid var(--border);
+            border-radius: 12px;
+            padding: 1.5rem;
+            position: relative;
+            transition: transform 0.2s ease, border-color 0.2s ease;
+        }
+        .step-card:hover {
+            transform: translateY(-3px);
+            border-color: var(--accent);
+        }
+        .step-number {
+            display: inline-flex;
+            align-items: center;
+            justify-content: center;
+            width: 32px;
+            height: 32px;
+            border-radius: 50%;
+            background: var(--accent);
+            color: #000;
+            font-weight: 800;
+            font-size: 0.95rem;
+            margin-bottom: 0.75rem;
+        }
+        .step-card h3 {
+            font-size: 1.15rem;
+            color: #fff;
+            margin-bottom: 0.4rem;
+        }
+        .step-card p {
+            color: var(--text-muted);
+            font-size: 0.9rem;
+            line-height: 1.45;
+        }
+
+        /* Section Tableau des raccourcis essentiels */
+        .shortcuts-section {
+            margin: 2rem 0 4rem;
+        }
+        .shortcuts-table-wrapper {
+            overflow-x: auto;
+            margin-top: 1.5rem;
+            border: 1px solid var(--border);
+            border-radius: 12px;
+            background: var(--card-bg);
+        }
+        .shortcuts-table {
+            width: 100%;
+            border-collapse: collapse;
+            font-size: 0.9rem;
+        }
+        .shortcuts-table th, .shortcuts-table td {
+            padding: 0.85rem 1.1rem;
+            text-align: left;
+            border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+        }
+        .shortcuts-table th {
+            background: rgba(0, 229, 255, 0.08);
+            color: var(--accent);
+            font-weight: 700;
+        }
+        .shortcuts-table tr:last-child td {
+            border-bottom: none;
+        }
+        .key-badge {
+            display: inline-block;
+            padding: 0.2rem 0.55rem;
+            background: #1a2230;
+            border: 1px solid var(--border);
+            border-radius: 6px;
+            font-family: monospace;
+            font-size: 0.85rem;
+            color: var(--highlight);
+            font-weight: 700;
         }
 
         /* Section Open Source & Confidentialité */
@@ -613,7 +702,7 @@
         </p>
 
         <div class="cta-group">
-            <a id="main-download-btn" href="https://github.com/anonympins/libertide/releases/download/libertide-0.9.4/libertide-windows-x64.zip" class="btn btn-primary">
+            <a id="main-download-btn" href="https://github.com/anonympins/libertide/releases/download/libertide-0.9.6/libertide-windows-x64.zip" class="btn btn-primary">
                 ⬇ Télécharger pour Windows (x64)
             </a>
             <a href="https://github.com/anonympins/libertide" class="btn btn-secondary" data-i18n="githubBtn">
@@ -623,10 +712,10 @@
 
         <div class="download-platforms" id="download-platforms">
             <span class="download-platforms-label" id="other-platforms-label">Autres versions :</span>
-            <a id="dl-link-win" href="https://github.com/anonympins/libertide/releases/download/libertide-0.9.4/libertide-windows-x64.zip" class="platform-link">🪟 Windows (.zip)</a>
-            <a id="dl-link-mac" href="https://github.com/anonympins/libertide/releases/download/libertide-0.9.4/libertide-macos-arm64.tar.gz" class="platform-link">🍎 macOS (.tar.gz)</a>
-            <a id="dl-link-linux" href="https://github.com/anonympins/libertide/releases/download/libertide-0.9.4/libertide-linux-x64.tar.gz" class="platform-link">🐧 Linux (.tar.gz)</a>
-            <span class="platform-version-tag" id="platform-version-display">v0.9.4</span>
+            <a id="dl-link-win" href="https://github.com/anonympins/libertide/releases/download/libertide-0.9.6/libertide-windows-x64.zip" class="platform-link">🪟 Windows (.zip)</a>
+            <a id="dl-link-mac" href="https://github.com/anonympins/libertide/releases/download/libertide-0.9.6/libertide-macos-arm64.tar.gz" class="platform-link">🍎 macOS (.tar.gz)</a>
+            <a id="dl-link-linux" href="https://github.com/anonympins/libertide/releases/download/libertide-0.9.6/libertide-linux-x64.tar.gz" class="platform-link">🐧 Linux (.tar.gz)</a>
+            <span class="platform-version-tag" id="platform-version-display">v0.9.6</span>
         </div>
 
         <div class="downloads-badge-wrapper">
@@ -681,6 +770,7 @@
 
         </section>
 
+        <!-- Grille des fonctionnalités -->
         <section class="features-grid">
 
             <div class="card">
@@ -688,6 +778,22 @@
                 <h3 data-i18n="feat4Title">Dictée vocale 100% locale (Whisper)</h3>
                 <p data-i18n="feat4Desc">
                     Dictez vos textes, courriels et documents sans latence. Aucune donnée vocale ou médicale ne transite par le cloud.
+                </p>
+            </div>
+
+            <div class="card">
+                <div class="card-icon">⚡</div>
+                <h3 data-i18n="featSubtitlesTitle">Sous-titres en direct & diarisation acoustique</h3>
+                <p data-i18n="featSubtitlesDesc">
+                    Transcription instantanée (&lt; 80 ms) du son système avec identification automatique des locuteurs par empreinte spectrale et code couleur de timbre.
+                </p>
+            </div>
+
+            <div class="card">
+                <div class="card-icon">🎧</div>
+                <h3 data-i18n="featRadarTitle">Cartographie auditive binaurale 3D & radar d'écran</h3>
+                <p data-i18n="featRadarDesc">
+                    Balayage radar spatialisant les boutons, liens et fenêtres en audio 3D (ITD/ILD) sur échelle pentatonique pour les utilisateurs non-voyants.
                 </p>
             </div>
 
@@ -747,6 +853,50 @@
                 <p data-i18n="featVaultDesc">
                     Exportez et importez vos profils, calibrages oculaires, échantillons vocaux et macros chiffrés en AES-256-GCM sur clé USB ou fichier .vault sans aucun cloud.
                 </p>
+            </div>
+        </section>
+
+        <!-- Section Tableau des raccourcis essentiels et commandes de secours -->
+        <section class="shortcuts-section">
+            <h2 class="section-title" data-i18n="shortcutsTitle">Raccourcis essentiels et commandes de secours</h2>
+            <p class="section-subtitle" data-i18n="shortcutsSubtitle">Des raccourcis universels pour garder le contrôle de votre environnement en toutes circonstances.</p>
+            <div class="shortcuts-table-wrapper">
+                <table class="shortcuts-table">
+                    <thead>
+                    <tr>
+                        <th data-i18n="thKey">Touche</th>
+                        <th data-i18n="thAction">Action & effet</th>
+                        <th data-i18n="thUsage">Contexte d'utilisation</th>
+                    </tr>
+                    </thead>
+                    <tbody>
+                    <tr>
+                        <td><span class="key-badge">Échap</span></td>
+                        <td data-i18n="scEscAction">Arrêt d'urgence immédiat / sortie de niveau</td>
+                        <td data-i18n="scEscUsage">Interrompt toute synthèse ou action en cours, annule la calibration</td>
+                    </tr>
+                    <tr>
+                        <td><span class="key-badge">F7</span></td>
+                        <td data-i18n="scF7Action">Basculer le mode survol et contacteur</td>
+                        <td data-i18n="scF7Usage">Active ou désactive la navigation par balayage et les badges dorés</td>
+                    </tr>
+                    <tr>
+                        <td><span class="key-badge">F8</span> / <span class="key-badge">Pause</span></td>
+                        <td data-i18n="scF8Action">Basculer la dictée vocale</td>
+                        <td data-i18n="scF8Usage">Démarre ou arrête la saisie vocale directe dans le champ actif</td>
+                    </tr>
+                    <tr>
+                        <td><span class="key-badge">F9</span></td>
+                        <td data-i18n="scF9Action">Changer de voix de synthèse</td>
+                        <td data-i18n="scF9Usage">Fait défiler les profils vocaux (Denise, Henri, Hortense, voix clonée)</td>
+                    </tr>
+                    <tr>
+                        <td><span class="key-badge">F4</span></td>
+                        <td data-i18n="scF4Action">Effacer l'historique et le contexte</td>
+                        <td data-i18n="scF4Usage">Réinitialise la mémoire conversationnelle et interrompt la parole</td>
+                    </tr>
+                    </tbody>
+                </table>
             </div>
         </section>
 
@@ -997,6 +1147,33 @@
             feat7Desc: "Analyse d'écran visuelle, résumé et assistance contextuelle propulsés par des modèles multimodaux (VLM) s'exécutant 100% en local, sans cloud.",
             feat6Title: "Clavier virtuel & tableau CAA",
             feat6Desc: "Saisie assistée avec auto-balayage, prédiction de mots contextuelle et communication alternative par pictogrammes ARASAAC.",
+            featSubtitlesTitle: "Sous-titres en direct & diarisation acoustique",
+            featSubtitlesDesc: "Transcription instantanée (< 80 ms) du son système avec identification automatique des locuteurs par empreinte spectrale et code couleur de timbre.",
+            featRadarTitle: "Cartographie auditive binaurale 3D & radar d'écran",
+            featRadarDesc: "Balayage radar spatialisant les boutons, liens et fenêtres en audio 3D (ITD/ILD) sur échelle pentatonique pour les utilisateurs non-voyants.",
+            quickstartTitle: "Guide d'utilisation et démarrage rapide en 3 étapes",
+            quickstartSubtitle: "Prenez en main Libertide en quelques secondes, sans installation complexe ni matériel propriétaire.",
+            step1Title: "Choisissez votre modalité d'interaction",
+            step1Desc: "Activez le regard par webcam (L2CS-Net), la voix 100% locale (Whisper), les contacteurs physiques ou transformez votre smartphone en contacteur sans fil instantané.",
+            step2Title: "Lancez l'overlay sans configuration",
+            step2Desc: "Libertide détecte automatiquement vos fenêtres, superpose des badges numérotés et calibre le modèle sans nécessiter de serveur tiers.",
+            step3Title: "Pilotez votre ordinateur et votre environnement",
+            step3Desc: "Naviguez sur le web, rédigez vos textes, lancez vos vidéos et ajustez votre lit médicalisé ou vos lumières d'un simple mot ou regard.",
+            shortcutsTitle: "Raccourcis essentiels et commandes de secours",
+            shortcutsSubtitle: "Des raccourcis universels pour garder le contrôle de votre environnement en toutes circonstances.",
+            thKey: "Touche",
+            thAction: "Action & effet",
+            thUsage: "Contexte d'utilisation",
+            scEscAction: "Arrêt d'urgence immédiat / sortie de niveau",
+            scEscUsage: "Interrompt toute synthèse ou action en cours, annule la calibration",
+            scF7Action: "Basculer le mode survol et contacteur",
+            scF7Usage: "Active ou désactive la navigation par balayage et les badges dorés",
+            scF8Action: "Basculer la dictée vocale",
+            scF8Usage: "Démarre ou arrête la saisie vocale directe dans le champ actif",
+            scF9Action: "Changer de voix de synthèse",
+            scF9Usage: "Fait défiler les profils vocaux (Denise, Henri, Hortense, voix clonée)",
+            scF4Action: "Effacer l'historique et le contexte",
+            scF4Usage: "Réinitialise la mémoire conversationnelle et interrompt la parole",
             featVaultTitle: "Coffre-fort chiffré portable (zero-cloud)",
             featVaultDesc: "Exportez et importez vos profils, calibrages oculaires, échantillons vocaux et macros chiffrés en AES-256-GCM sur clé USB ou fichier .vault sans aucun cloud.",
             galleryTitle: "Aperçu de Libertide en action",
@@ -1075,6 +1252,33 @@
             feat7Desc: "On-screen visual analysis, contextual summaries, and smart assistance powered by multimodal models (VLMs) running 100% locally with zero cloud dependencies.",
             feat6Title: "On-Screen Keyboard & AAC Board",
             feat6Desc: "Assisted typing with automatic scanning, contextual word prediction, and augmentative alternative communication with ARASAAC pictograms.",
+            featSubtitlesTitle: "Live Subtitles & Acoustic Speaker Diarization",
+            featSubtitlesDesc: "Sub-80ms real-time loopback transcription with automatic speaker profiling via spectral timbre fingerprints and chromatic badges.",
+            featRadarTitle: "3D Binaural Auditory Beacon Map",
+            featRadarDesc: "Panoramic screen radar sweep spatialize interactive controls into 3D binaural beacons (ITD/ILD) for blind and low-vision users.",
+            quickstartTitle: "Quick Start Guide in 3 Steps",
+            quickstartSubtitle: "Get started with Libertide in seconds without complex setup or proprietary gear.",
+            step1Title: "Choose your input modality",
+            step1Desc: "Use webcam eye-tracking (L2CS-Net), offline voice recognition (Whisper), physical switches, or turn any phone into a wireless companion switch.",
+            step2Title: "Launch the overlay with zero configuration",
+            step2Desc: "Libertide discovers windows automatically, overlays high-contrast badges, and calibrates without third-party servers.",
+            step3Title: "Control your computer and smart environment",
+            step3Desc: "Browse the web, type documents, watch streams, and adjust hospital beds or lights with simple voice or gaze commands.",
+            shortcutsTitle: "Essential Shortcuts & Emergency Keys",
+            shortcutsSubtitle: "Universal key bindings to stay in full control under any circumstance.",
+            thKey: "Key",
+            thAction: "Action & effect",
+            thUsage: "Usage context",
+            scEscAction: "Emergency stop / level exit",
+            scEscUsage: "Interrupts speech or running actions, cancels gaze calibration",
+            scF7Action: "Toggle switch access & hover mode",
+            scF7Usage: "Enables or disables hierarchical switch navigation and badges",
+            scF8Action: "Toggle voice dictation",
+            scF8Usage: "Starts or stops continuous speech injection into active input fields",
+            scF9Action: "Cycle narrator voice",
+            scF9Usage: "Switches between Denise, Henri, Hortense, and cloned voice models",
+            scF4Action: "Clear context & reset history",
+            scF4Usage: "Resets conversational memory and cuts off current speech",
             featVaultTitle: "Encrypted Portable Vault (Zero-Cloud)",
             featVaultDesc: "Export and import your user profiles, eye calibrations, voice samples, and macros encrypted with AES-256-GCM on USB drives or .vault files with zero cloud.",
             galleryTitle: "Libertide in Action",
@@ -1153,6 +1357,33 @@
             feat7Desc: "Visuelle Bildschirmanalyse, Zusammenfassungen und intelligente Assistenz über multimodale Modelle (VLMs), die zu 100 % lokal ohne Cloud-Übertragung laufen.",
             feat6Title: "Virtuelle Tastatur & UK-Tafel",
             feat6Desc: "Unterstützte Texteingabe mit automatischem Scanning, kontextueller Wortvorhersage und unterstützter Kommunikation über ARASAAC-Piktogramme.",
+            featSubtitlesTitle: "Live-Untertitel & akustische Sprecher-Diarisierung",
+            featSubtitlesDesc: "Echtzeit-Transkription (< 80 ms) von Systemaudio mit automatischer Sprechererkennung über spektrale Stimmprofile.",
+            featRadarTitle: "3D-Binaurale Hörkarte & Bildschirm-Radar",
+            featRadarDesc: "Räumlicher 3D-Audio-Scan für Sehbehinderte mit pentatonischer Tonleiterdarstellung der Bildschirmelemente.",
+            quickstartTitle: "Schnellstartanleitung in 3 Schritten",
+            quickstartSubtitle: "Starten Sie Libertide in Sekundenschnelle ohne aufwendige Konfiguration.",
+            step1Title: "Wählen Sie Ihre Interaktionsart",
+            step1Desc: "Nutzen Sie Webcam-Blicksteuerung, Offline-Spracheingabe, Taster oder Ihr Smartphone als Funktaster.",
+            step2Title: "Starten Sie das Overlay ohne Einrichtung",
+            step2Desc: "Libertide erkennt Fenster automatisch und legt nummerierte Badges ohne externe Server an.",
+            step3Title: "Steuern Sie Ihren PC und Ihr Pflegebett",
+            step3Desc: "Surfen Sie im Web, diktieren Sie Texte und verstellen Sie Ihr Pflegebett mit Stimme oder Blick.",
+            shortcutsTitle: "Wichtige Tastenkombinationen & Notfallbefehle",
+            shortcutsSubtitle: "Universelle Tastenkürzel für jederzeitige volle Kontrolle.",
+            thKey: "Taste",
+            thAction: "Aktion & Wirkung",
+            thUsage: "Verwendungskontext",
+            scEscAction: "Sofortiger Not-Halt / Ebene verlassen",
+            scEscUsage: "Bricht Sprachausgabe oder Aktionen ab, beendet Blickkalibrierung",
+            scF7Action: "Taster- und Schaltermodus umschalten",
+            scF7Usage: "Aktiviert oder deaktiviert Scanning-Navigation und Badges",
+            scF8Action: "Sprachdiktat umschalten",
+            scF8Usage: "Startet oder stoppt Texteingabe in das aktive Feld",
+            scF9Action: "Stimme wechseln",
+            scF9Usage: "Wechselt zwischen installierten Stimmen und Klonstimme",
+            scF4Action: "Verlauf und Kontext leeren",
+            scF4Usage: "Setzt den Gesprächsspeicher zurück und stoppt Sprachausgabe",
             featVaultTitle: "Verschlüsselter portabler Tresor (Zero-Cloud)",
             featVaultDesc: "Exportieren und importieren Sie Benutzerprofile, Blickkalibrierungen, Sprachproben und Makros AES-256-GCM-verschlüsselt auf USB-Sticks oder .vault-Dateien ohne Cloud.",
             galleryTitle: "Libertide in Aktion",
@@ -1231,6 +1462,33 @@
             feat7Desc: "Análisis visual de pantalla, resúmenes y asistencia inteligente mediante modelos multimodales (VLM) ejecutados 100% en local, sin depender de la nube.",
             feat6Title: "Teclado en Pantalla y Tablero CAA",
             feat6Desc: "Escritura asistida con barrido automático, predicción contextual de palabras y comunicación aumentativa con pictogramas ARASAAC.",
+            featSubtitlesTitle: "Subtítulos en directo y diarización acústica",
+            featSubtitlesDesc: "Transcripción ultrarrápida (< 80 ms) del audio del sistema con identificación de hablantes por huella espectral.",
+            featRadarTitle: "Mapa auditivo binaural 3D y radar de pantalla",
+            featRadarDesc: "Barrido acústico espacial 3D (ITD/ILD) en escala pentatónica para usuarios con discapacidad visual.",
+            quickstartTitle: "Guía de inicio rápido en 3 pasos",
+            quickstartSubtitle: "Comience a usar Libertide en segundos, sin instalaciones complejas ni equipos costosos.",
+            step1Title: "Elija su modalidad de interacción",
+            step1Desc: "Active el control ocular por cámara web, dictado local, conmutadores físicos o su smartphone como pulsador inalámbrico.",
+            step2Title: "Inicie la interfaz sin configuración previa",
+            step2Desc: "Libertide detecta automáticamente las ventanas y superpone números interactivos sin servidores externos.",
+            step3Title: "Controle su ordenador y su entorno médico",
+            step3Desc: "Navegue por internet, redacte documentos y regule su cama articulada con una mirada o una palabra.",
+            shortcutsTitle: "Atajos esenciales y comandos de emergencia",
+            shortcutsSubtitle: "Teclas universales para mantener el control absoluto en todo momento.",
+            thKey: "Tecla",
+            thAction: "Acción y efecto",
+            thUsage: "Contexto de uso",
+            scEscAction: "Parada de emergencia / salir de nivel",
+            scEscUsage: "Detiene la voz o acciones en curso y cancela la calibración",
+            scF7Action: "Alternar modo conmutador y sobrevuelo",
+            scF7Usage: "Activa o desactiva la navegación por barrido y las placas numeradas",
+            scF8Action: "Alternar dictado por voz",
+            scF8Usage: "Inicia o detiene la escritura por voz en el campo de texto activo",
+            scF9Action: "Cambiar voz de narración",
+            scF9Usage: "Alterna entre voces masculinas, femeninas y modelos clonados",
+            scF4Action: "Borrar historial y memoria de contexto",
+            scF4Usage: "Reinicia el contexto de conversación e interrumpe la voz",
             featVaultTitle: "Cofre Portátil Cifrado (Zero-Cloud)",
             featVaultDesc: "Exporte e importe sus perfiles, calibraciones oculares, muestras de voz y macros cifrados en AES-256-GCM en memorias USB o archivos .vault sin nube.",
             galleryTitle: "Libertide en acción",
@@ -1309,6 +1567,33 @@
             feat7Desc: "Analisi visiva dello schermo, sintesi e assistenza contestuale tramite modelli multimodali (VLM) eseguiti al 100% in locale, senza cloud né condivisione dati.",
             feat6Title: "Tastiera a Schermo & Tabella CAA",
             feat6Desc: "Digitazione assistita con scansione automatica, predizione contestuale delle parole e comunicazione aumentativa alternativa con pittogrammi ARASAAC.",
+            featSubtitlesTitle: "Sottotitoli in tempo reale e diarizzazione acustica",
+            featSubtitlesDesc: "Trascrizione istantanea (< 80 ms) dell'audio di sistema con identificazione degli interlocutori via timbro vocale.",
+            featRadarTitle: "Mappa acustica binaurale 3D e radar schermo",
+            featRadarDesc: "Scansione acustica 3D (ITD/ILD) su scala pentatonica per orientare gli utenti non vedenti.",
+            quickstartTitle: "Guida introduttiva rapida in 3 passaggi",
+            quickstartSubtitle: "Inizia a usare Libertide in pochi secondi, senza configurazioni complesse.",
+            step1Title: "Scegli la modalità di interazione",
+            step1Desc: "Usa l'eye-tracking via webcam, la dettatura locale, i sensori o il tuo smartphone come pulsante senza fili.",
+            step2Title: "Avvia l'overlay senza configurazione",
+            step2Desc: "Libertide riconosce automaticamente le finestre aperte e sovrappone badge numerati senza server cloud.",
+            step3Title: "Controlla il tuo PC e la stanza medica",
+            step3Desc: "Esplora il web, scrivi testi e inclina il letto ospedaliero con un solo sguardo o comando vocale.",
+            shortcutsTitle: "Scorciatoie essenziali e comandi di emergenza",
+            shortcutsSubtitle: "Tasti universali per mantenere il pieno controllo in qualsiasi situazione.",
+            thKey: "Tasto",
+            thAction: "Azione ed effetto",
+            thUsage: "Contesto d'uso",
+            scEscAction: "Arresto di emergenza immediato / indietro",
+            scEscUsage: "Interrompe la voce o azioni in corso, annulla la calibrazione",
+            scF7Action: "Attiva/disattiva modalità sensore e scansione",
+            scF7Usage: "Abilita o disabilita la navigazione a scansione e i badge dorati",
+            scF8Action: "Attiva/disattiva dettatura vocale",
+            scF8Usage: "Avvia o ferma l'inserimento vocale nel campo di testo attivo",
+            scF9Action: "Cambia profilo vocale",
+            scF9Usage: "Ruota tra le voci installate e la sintesi clonata",
+            scF4Action: "Cancella cronologia e contesto",
+            scF4Usage: "Ripristina la memoria della sessione e arresta l'audio",
             featVaultTitle: "Cassaforte Portatile Crittografata (Zero-Cloud)",
             featVaultDesc: "Esporta e importa profili utente, calibrazioni oculari, campioni vocali e macro crittografati in AES-256-GCM su chiavette USB o file .vault senza cloud.",
             galleryTitle: "Libertide in azione",
@@ -1387,6 +1672,33 @@
             feat7Desc: "画面の視覚認識、要約、文脈に応じた操作アシストをオンデバイスのマルチモーダルモデル（VLM）で実現。外部クラウド通信なしで動作します。",
             feat6Title: "スクリーンキーボード＆AACボード",
             feat6Desc: "自動スキャン入力、文脈に応じた単語予測、ARASAACピクトグラムによる代替コミュニケーション（AAC）をサポート。",
+            featSubtitlesTitle: "リアルタイム字幕＆話者音響識別",
+            featSubtitlesDesc: "80ミリ秒未満のシステム音声文字起こしと、音響指紋による話者のカラー自動分類表示。",
+            featRadarTitle: "3D立体音響スクリーンマップ＆音声レーダー",
+            featRadarDesc: "視覚障がい者向けに画面の各要素をペンタトニックスケールと立体音響で把握できるレーダースイープ。",
+            quickstartTitle: "3ステップ簡単スタートガイド",
+            quickstartSubtitle: "高価な専用ハードウェアや面倒な設定なしに、数秒で使い始められます。",
+            step1Title: "操作方法を選択",
+            step1Desc: "Webカメラ視線操作、完全ローカル音声認識、1ボタンスイッチ、またはスマホ連携から選択。",
+            step2Title: "設定不要でオーバーレイを起動",
+            step2Desc: "Libertideが自動でウィンドウを認識し、画面上に金色の番号バッジを表示します。",
+            step3Title: "パソコンと室内環境を自由自在に操作",
+            step3Desc: "声や視線だけでWebブラウジング、文章作成、介護ベッドのリクライニングや照明を操作。",
+            shortcutsTitle: "主要ショートカットと緊急停止コマンド",
+            shortcutsSubtitle: "いかなる状況でも確実に操作をコントロールできる共通キー設定。",
+            thKey: "キー",
+            thAction: "動作と効果",
+            thUsage: "使用場面",
+            scEscAction: "緊急停止 / 上位階層へ戻る",
+            scEscUsage: "音声読み上げや動作を即時中断し、視線調整を中止",
+            scF7Action: "スイッチ操作・ホバーモード切替",
+            scF7Usage: "番号バッジとスキャンナビゲーションのオン／オフ",
+            scF8Action: "音声入力切替",
+            scF8Usage: "アクティブな入力欄への音声テキスト入力を開始／停止",
+            scF9Action: "読み上げ音声切替",
+            scF9Usage: "登録音声やクローン音声モデルを順次ローテーション",
+            scF4Action: "履歴とコンテキストの消去",
+            scF4Usage: "会話コンテキストをリセットし、読み上げ音声を即座に消音",
             featVaultTitle: "暗号化ポータブル保管庫（Zero-Cloud Vault）",
             featVaultDesc: "AES-256-GCM暗号化により、ユーザープロファイル、視線調整、音声サンプル、マクロをUSBメモリや.vaultファイルへクラウドを介さず安全に出入力。",
             galleryTitle: "Libertideの実際の動作画面",
@@ -1465,6 +1777,33 @@
             feat7Desc: "Análise visual de tela, resumos e assistência inteligente através de modelos multimodais (VLM) executados 100% localmente, sem envio de dados para a nuvem.",
             feat6Title: "Teclado Virtual e Prancha de CAA",
             feat6Desc: "Digitação assistida com varredura automática, predição contextual de palavras e comunicação alternativa com pictogramas ARASAAC.",
+            featSubtitlesTitle: "Legendas em tempo real e diarização acústica",
+            featSubtitlesDesc: "Transcrição instantânea (< 80 ms) do áudio do sistema com identificação automática dos interlocutores por timbre.",
+            featRadarTitle: "Mapa auditivo binaural 3D e radar de tela",
+            featRadarDesc: "Varredura acústica 3D (ITD/ILD) em escala pentatônica para orientação de utilizadores com deficiência visual.",
+            quickstartTitle: "Guia de início rápido em 3 passos",
+            quickstartSubtitle: "Comece a usar o Libertide em segundos, sem configurações complexas nem hardware caro.",
+            step1Title: "Escolha a sua modalidade de interação",
+            step1Desc: "Use rastreamento ocular por webcam, ditado local, acionadores físicos ou o seu telemóvel como botão sem fios.",
+            step2Title: "Inicie o overlay sem configuração",
+            step2Desc: "O Libertide deteta automaticamente as janelas abertas e sobrepõe números sem necessidade de servidores.",
+            step3Title: "Controle o seu computador e o ambiente hospitalar",
+            step3Desc: "Navegue na web, dite textos e incline a cama articulada com um simples comando vocal ou olhar.",
+            shortcutsTitle: "Atalhos essenciais e teclas de emergência",
+            shortcutsSubtitle: "Teclas universais para manter o controlo absoluto em qualquer situação.",
+            thKey: "Tecla",
+            thAction: "Ação e efeito",
+            thUsage: "Contexto de uso",
+            scEscAction: "Paragem de emergência / sair de nível",
+            scEscUsage: "Interrompe a voz ou ações em curso e cancela a calibração ocular",
+            scF7Action: "Alternar modo acionador e sobrevoo",
+            scF7Usage: "Ativa ou desativa a navegação por varredura e os badges numerados",
+            scF8Action: "Alternar ditado por voz",
+            scF8Usage: "Inicia ou interrompe a inserção de texto por voz no campo ativo",
+            scF9Action: "Mudar de voz de síntese",
+            scF9Usage: "Alterna entre vozes instaladas e o modelo de voz clonada",
+            scF4Action: "Limpar histórico e contexto",
+            scF4Usage: "Redefine a memória de conversa e silencia a voz imediatamente",
             featVaultTitle: "Cofre Portátil Criptografado (Zero-Cloud)",
             featVaultDesc: "Exporte e importe seus perfis, calibrações oculares, amostras de voz e macros criptografados em AES-256-GCM em pen drives ou arquivos .vault sem nuvem.",
             galleryTitle: "Libertide em ação",
@@ -1543,6 +1882,33 @@
             feat7Desc: "Визуальный анализ экрана, контекстные подсказки и резюме на базе мультимодальных моделей (VLM), работающих на 100% локально без использования облака.",
             feat6Title: "Экранная клавиатура и таблица ААК",
             feat6Desc: "Ассистивный ввод с автосканированием, контекстным предсказанием слов и альтернативной коммуникацией на базе пиктограмм ARASAAC.",
+            featSubtitlesTitle: "Субтитры в реальном времени и акустическая диаризация",
+            featSubtitlesDesc: "Мгновенное распознавание системного звука (< 80 мс) с автоматическим разделением дикторов по тембру голоса.",
+            featRadarTitle: "3D-бинауральная звуковая карта и радар экрана",
+            featRadarDesc: "Панорамное звуковое сканирование для незрячих пользователей с пентатонической шкалой высоты элементов.",
+            quickstartTitle: "Краткое руководство в 3 шага",
+            quickstartSubtitle: "Начните работу с Libertide за считанные секунды без долгой настройки и дорогого оборудования.",
+            step1Title: "Выберите способ управления",
+            step1Desc: "Используйте айтрекинг по веб-камере, локальный голосовой ввод, кнопки-переключатели или смартфон.",
+            step2Title: "Запустите оверлей без предварительной настройки",
+            step2Desc: "Libertide автоматически обнаружит окна и наложит номерные бейджи без внешних серверов.",
+            step3Title: "Управляйте компьютером и комфортом в комнате",
+            step3Desc: "Ищите информацию в интернете, пишите текст и регулируйте медицинскую кровать голосом или взглядом.",
+            shortcutsTitle: "Основные сочетания клавиш и команды помощи",
+            shortcutsSubtitle: "Универсальные клавиши для сохранения контроля в любой ситуации.",
+            thKey: "Клавиша",
+            thAction: "Действие и результат",
+            thUsage: "Назначение",
+            scEscAction: "Экстренная остановка / шаг назад",
+            scEscUsage: "Прерывает речь и текущие команды, отменяет калибровку взгляда",
+            scF7Action: "Включение/выключение режима переключателя",
+            scF7Usage: "Активирует или скрывает экранные номерные бейджи и сканирование",
+            scF8Action: "Включение/выключение голосового ввода",
+            scF8Usage: "Запускает или останавливает диктовку текста в активное поле",
+            scF9Action: "Смена голоса ассистента",
+            scF9Usage: "Переключает доступные системные и клонированные голоса",
+            scF4Action: "Очистка контекста и диалога",
+            scF4Usage: "Сбрасывает историю переписки и немедленно выключает звук речи",
             featVaultTitle: "Шифрованное переносное хранилище (Zero-Cloud Vault)",
             featVaultDesc: "Экспортируйте и импортируйте профили пользователей, калибровку глаз, голосовые сэмплы и макросы с шифрованием AES-256-GCM на USB-накопителях или в файлах .vault без облака.",
             galleryTitle: "Libertide в действии",
@@ -1621,6 +1987,33 @@
             feat7Desc: "支持屏幕视觉分析、上下文总结与智能问答，多模态模型 100% 在本地离线运行，无需云端，保护隐私安全。",
             feat6Title: "虚拟键盘与 AAC 辅助沟通板",
             feat6Desc: "具备自动扫描、上下文词汇预测的辅助输入，并支持 ARASAAC 象形图的辅助与替代性沟通。",
+            featSubtitlesTitle: "实时字幕与声学说话人分离",
+            featSubtitlesDesc: "超低延迟（< 80 ms）的系统音频字幕转写，通过频谱指纹和色彩徽章自动区分不同说话人。",
+            featRadarTitle: "3D 双耳听觉地图与屏幕声学雷达",
+            featRadarDesc: "为视力障碍用户设计的全景声学雷达扫描，使用五声音阶将控件映射到 3D 空间双耳定位。",
+            quickstartTitle: "三步极速上手指南",
+            quickstartSubtitle: "无需繁杂配置或昂贵专有设备，几秒钟内轻松开启独立计算机交互体验。",
+            step1Title: "选择您的交互方式",
+            step1Desc: "启用普通摄像头眼动追踪、完全离线语音听写、物理开关或直接把手机变成无线开关。",
+            step2Title: "零门槛直接启动悬浮层",
+            step2Desc: "Libertide 自动识别前台窗口并叠加金色数字徽章，无需连接外部第三方服务器。",
+            step3Title: "自由掌控计算机与智能居室",
+            step3Desc: "仅凭一句口令或视线注视，即可浏览网页、录入文字并联动医用护理床或灯光环境。",
+            shortcutsTitle: "常用按键与紧急命令速查",
+            shortcutsSubtitle: "随时掌控全局的系统级通用快捷键。",
+            thKey: "快捷键",
+            thAction: "动作与效果",
+            thUsage: "使用场景",
+            scEscAction: "紧急停止 / 返回上一级",
+            scEscUsage: "立即中断语音播报或正在执行的动作，并取消眼动校准",
+            scF7Action: "切换开关扫描与悬停模式",
+            scF7Usage: "开启或关闭分层扫描导航及数字交互徽章",
+            scF8Action: "切换语音听写模式",
+            scF8Usage: "启动或停止向当前文本框中直接进行语音输入",
+            scF9Action: "循环切换朗读音色",
+            scF9Usage: "在内置发音人与克隆声音模型之间快速切换",
+            scF4Action: "清空上下文与历史记录",
+            scF4Usage: "一键重置当前会话记忆并立即消除语音朗读",
             featVaultTitle: "加密便携保管库 (Zero-Cloud Vault)",
             featVaultDesc: "通过 AES-256-GCM 高强度加密，在 USB 闪存盘或 .vault 文件中离线导入导出用户配置文件、眼动校准、声音样本及宏，零云端依赖。",
             galleryTitle: "Libertide 实际界面展示",
@@ -1679,7 +2072,7 @@
         }
     };
 
-    let currentVersion = '0.9.4';
+    let currentVersion = '0.9.6';
     let availableDownloads = getDownloadUrls(currentVersion);
     let assetsChecked = false;
 
