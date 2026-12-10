@@ -1639,6 +1639,12 @@ impl OverlayApp {
             && is_libertide_focused;
 
         if escape_triggered {
+            if self.status == AgentStatus::EmergencyStopped {
+                self.is_hidden = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                return;
+            }
+
             self.last_switch_input = Instant::now();
             self.stop_speaking();
             ctx.memory_mut(|m| {
@@ -3124,43 +3130,45 @@ impl OverlayApp {
                                 }
 
                                 // 2. Micro
-                                let mic_id = ui.make_persistent_id("dwell_btn_mic");
-                                let mic_prog = self.dwell_state.get_progress(mic_id);
-                                let (mic_icon, mic_sub, mic_color, mic_hover) = if self.is_recording {
-                                    ("🔴", t!("ui.btn_mic_stop").to_string(), Some(egui::Color32::from_rgb(235, 60, 60)), Some(egui::Color32::from_rgb(255, 85, 85)))
-                                } else {
-                                    ("🎙", t!("ui.btn_mic").to_string(), Some(egui::Color32::from_rgb(215, 55, 55)), Some(egui::Color32::from_rgb(240, 75, 75)))
-                                };
-                                let mic_raw_tip = t!("ui.btn_mic_tooltip").to_string();
-                                let mic_tooltip = if mic_raw_tip.contains("[R]") || mic_raw_tip.contains("(R)") {
-                                    mic_raw_tip
-                                } else {
-                                    format!("{mic_raw_tip} [R]")
-                                };
-                                let mic_resp = render_accessible_icon_button(
-                                    ui,
-                                    mic_icon,
-                                    &mic_sub,
-                                    &mic_tooltip,
-                                    self.is_recording,
-                                    mic_prog,
-                                    mic_color,
-                                    mic_hover,
-                                );
-                                let (mic_dwell, _) = self.dwell_state.update(mic_id, mic_resp.hovered());
-                                if mic_resp.has_focus() {
-                                    mic_resp.scroll_to_me(Some(egui::Align::Center));
-                                    self.narrate_focused_widget(mic_resp.id, &mic_sub, Some(&t!("roles.button")));
-                                }
-                                let is_mic_key = mic_resp.has_focus() && ui.input(|i| {
-                                    i.events.iter().any(|ev| match ev {
-                                        egui::Event::Key { key, pressed: true, repeat: false, .. } => *key == egui::Key::Space || *key == egui::Key::Enter,
-                                        egui::Event::Text(t) => t == " " || t == "\n" || t == "\r",
-                                        _ => false,
-                                    })
-                                });
-                                if mic_resp.clicked() || mic_dwell || is_mic_key {
-                                    self.toggle_recording(Some(ui.ctx()));
+                                if self.should_show_mic_button() {
+                                    let mic_id = ui.make_persistent_id("dwell_btn_mic");
+                                    let mic_prog = self.dwell_state.get_progress(mic_id);
+                                    let (mic_icon, mic_sub, mic_color, mic_hover) = if self.is_recording {
+                                        ("🔴", t!("ui.btn_mic_stop").to_string(), Some(egui::Color32::from_rgb(235, 60, 60)), Some(egui::Color32::from_rgb(255, 85, 85)))
+                                    } else {
+                                        ("🎙", t!("ui.btn_mic").to_string(), Some(egui::Color32::from_rgb(215, 55, 55)), Some(egui::Color32::from_rgb(240, 75, 75)))
+                                    };
+                                    let mic_raw_tip = t!("ui.btn_mic_tooltip").to_string();
+                                    let mic_tooltip = if mic_raw_tip.contains("[R]") || mic_raw_tip.contains("(R)") {
+                                        mic_raw_tip
+                                    } else {
+                                        format!("{mic_raw_tip} [R]")
+                                    };
+                                    let mic_resp = render_accessible_icon_button(
+                                        ui,
+                                        mic_icon,
+                                        &mic_sub,
+                                        &mic_tooltip,
+                                        self.is_recording,
+                                        mic_prog,
+                                        mic_color,
+                                        mic_hover,
+                                    );
+                                    let (mic_dwell, _) = self.dwell_state.update(mic_id, mic_resp.hovered());
+                                    if mic_resp.has_focus() {
+                                        mic_resp.scroll_to_me(Some(egui::Align::Center));
+                                        self.narrate_focused_widget(mic_resp.id, &mic_sub, Some(&t!("roles.button")));
+                                    }
+                                    let is_mic_key = mic_resp.has_focus() && ui.input(|i| {
+                                        i.events.iter().any(|ev| match ev {
+                                            egui::Event::Key { key, pressed: true, repeat: false, .. } => *key == egui::Key::Space || *key == egui::Key::Enter,
+                                            egui::Event::Text(t) => t == " " || t == "\n" || t == "\r",
+                                            _ => false,
+                                        })
+                                    });
+                                    if mic_resp.clicked() || mic_dwell || is_mic_key {
+                                        self.toggle_recording(Some(ui.ctx()));
+                                    }
                                 }
 
                                 // 2b. Sous-titres en direct
