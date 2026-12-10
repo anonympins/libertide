@@ -1631,6 +1631,7 @@ impl eframe::App for OverlayApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        crate::ui::release_audio_duck_immediate();
         uninstall_switch_keyboard_hook();
     }
 }
