@@ -3,6 +3,38 @@
 All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
+## [0.9.7] - 2026-12-10
+
+### 🎙️ Microphone barge-in and speech interruption (`main.rs`, `audio.rs`)
+- **Instant speech preemption**:
+  - Speaking into the microphone or manually engaging voice input now immediately interrupts ongoing text-to-speech narration, ensuring real-time conversational turnaround without audio overlap.
+  - Synchronized AEC (Acoustic Echo Cancellation) double-talk detection (`barge_in_detected`) with audio playback flushing to enable natural voice interruption during agent speech.
+
+### 🧠 Multiple responses and local LLM search optimization (`agent_backend.rs`, `local_llm.rs`)
+- **Multi-pass execution and loop-free search**:
+  - Enhanced multi-turn reasoning and response streaming across consecutive passes, improving stability when handling compound actions and follow-up prompts.
+  - Refined web search query cleaning (`clean_search_query_intent`) to strip out conversational filler phrases and prevent redundant `navigate_to_url` loops when search results are already displayed.
+
+### 🧭 Intent icons and real-time acknowledgment (`local_llm.rs`, `agent_backend.rs`)
+- **Visual category badges and feedback**:
+  - Assigned dedicated visual icons (`CommandTag::icon`) and human-readable feedback labels (`CommandTag::acknowledgment_label`) to each categorized interaction intent.
+  - Dispatches an immediate silent status acknowledgment upon intent detection, informing the user of the ongoing task before full model inference completes.
+
+### ⚡ Fast intent classification engine (`intent.rs`, `local_llm.rs`)
+- **Zero-latency heuristic routing (`classify_fast_intent_tags`)**:
+  - Integrated high-speed intent routing backed by localized keyword dictionaries, resolving common commands (media control, volume adjustments, system shortcuts, emergency stop) with zero inference latency.
+  - Bypasses unnecessary model token generation when deterministic user patterns are matched.
+
+### 🔊 Audio restoration on application exit (`main.rs`, `ui.rs`)
+- **Clean ducking teardown on exit**:
+  - Enforced immediate release of background audio attenuation (`release_audio_duck_immediate`) inside `OverlayApp::on_exit`.
+  - Guarantees that third-party media players, browsers, and desktop audio streams are smoothly restored to 100% volume when Libertide terminates.
+
+### 🪟 Window minimization on escape (`main.rs`)
+- **Resilient window minimize handling**:
+  - Pressing Escape while in emergency stop or dialog states now cleanly minimizes the overlay window (`egui::ViewportCommand::Minimized(true)`).
+  - Prevents the overlay from trapping user focus or obstructing the desktop workspace when dismissing active operations.
+
 ## [0.9.6] - 2026-12-09
 
 ### 🎙️⚡ Subtitle latency and speaker diarization stability (`audio.rs`)
