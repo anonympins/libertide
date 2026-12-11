@@ -363,18 +363,28 @@ impl OverlayApp {
                 }
                 AgentEvent::NarrationStart => {
                     self.is_streaming_narration = true;
+                    self.is_narration_placeholder = false;
                     crate::ui::request_audio_duck();
                     if !self.user_scrolled_up {
                         self.auto_scroll_to_bottom = true;
                     }
-                    self.chat_history.push(ChatEntry {
-                        role: ChatRole::Agent,
-                        text: String::new(),
-                        timestamp: current_time_str(),
-                        quick_suggestions: Vec::new(),
-                        screen_size_kb: None,
-                        attached_file: None,
+                    let already_has_reusable_agent_box = self.chat_history.last().map_or(false, |last| {
+                        last.role == ChatRole::Agent && (last.text.is_empty() || self.is_narration_placeholder)
                     });
+                    if already_has_reusable_agent_box {
+                        if let Some(last) = self.chat_history.last_mut() {
+                            last.text.clear();
+                        }
+                    } else {
+                        self.chat_history.push(ChatEntry {
+                            role: ChatRole::Agent,
+                            text: String::new(),
+                            timestamp: current_time_str(),
+                            quick_suggestions: Vec::new(),
+                            screen_size_kb: None,
+                            attached_file: None,
+                        });
+                    }
                 }
                 AgentEvent::NarrationChunk(chunk) => {
                     if !self.user_scrolled_up {
@@ -383,11 +393,19 @@ impl OverlayApp {
                     if self.is_streaming_narration {
                         if let Some(last) = self.chat_history.last_mut() {
                             if matches!(last.role, ChatRole::Agent) {
+                                if self.is_narration_placeholder {
+                                    last.text.clear();
+                                    self.is_narration_placeholder = false;
+                                }
                                 last.text.push_str(&chunk);
                             }
                         }
                     } else if let Some(last) = self.chat_history.last_mut() {
                         if matches!(last.role, ChatRole::Agent) {
+                            if self.is_narration_placeholder {
+                                last.text.clear();
+                                self.is_narration_placeholder = false;
+                            }
                             last.text.push_str(&chunk);
                         } else {
                             self.chat_history.push(ChatEntry {
@@ -416,6 +434,7 @@ impl OverlayApp {
                         self.auto_scroll_to_bottom = true;
                     }
                     self.is_streaming_narration = false;
+                    self.is_narration_placeholder = false;
 
                     if text.trim().is_empty() && quick_suggestions.is_empty() {
                         continue;
@@ -535,14 +554,24 @@ impl OverlayApp {
                     ctx.request_repaint();
                 }
                 AgentEvent::SilentNarration(full_text) => {
-                    self.chat_history.push(ChatEntry {
-                        role: ChatRole::Agent,
-                        text: full_text,
-                        timestamp: current_time_str(),
-                        quick_suggestions: Vec::new(),
-                        screen_size_kb: None,
-                        attached_file: None,
-                    });
+                    let mut updated = false;
+                    if self.is_streaming_narration {
+                        if let Some(last) = self.chat_history.last_mut().filter(|e| e.role == ChatRole::Agent) {
+                            last.text = full_text.clone();
+                            self.is_narration_placeholder = true;
+                            updated = true;
+                        }
+                    }
+                    if !updated {
+                        self.chat_history.push(ChatEntry {
+                            role: ChatRole::Agent,
+                            text: full_text,
+                            timestamp: current_time_str(),
+                            quick_suggestions: Vec::new(),
+                            screen_size_kb: None,
+                            attached_file: None,
+                        });
+                    }
                 }
                 AgentEvent::TranscriptionPartial(text) => {
                     if self.voice_is_recording_sample {

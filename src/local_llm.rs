@@ -2153,40 +2153,6 @@ pub fn build_routed_system_prompt(tags: &[CommandTag], lang_name: &str) -> Strin
         }
     }
 
-    // Synergies d'interactivité : La navigation web ou l'accès par contacteur
-    // nécessitent naturellement les outils de clics, de saisie et de défilement.
-    if effective_tags.contains(&CommandTag::WebNavigateOrSearch) {
-        if !effective_tags.contains(&CommandTag::NavigateInWebpage) {
-            effective_tags.push(CommandTag::NavigateInWebpage);
-        }
-        if !effective_tags.contains(&CommandTag::ClickElementOrButton) {
-            effective_tags.push(CommandTag::ClickElementOrButton);
-        }
-        if !effective_tags.contains(&CommandTag::TextInputOrDictation) {
-            effective_tags.push(CommandTag::TextInputOrDictation);
-        }
-        if !effective_tags.contains(&CommandTag::ScreenReadingOrSummary) {
-            effective_tags.push(CommandTag::ScreenReadingOrSummary);
-        }
-        if !effective_tags.contains(&CommandTag::FocusWindow) {
-            effective_tags.push(CommandTag::FocusWindow);
-        }
-    }
-    if effective_tags.contains(&CommandTag::ClickElementOrButton) {
-        if !effective_tags.contains(&CommandTag::FocusWindow) {
-            effective_tags.push(CommandTag::FocusWindow);
-        }
-    }
-    if effective_tags.contains(&CommandTag::TextInputOrDictation) {
-        if !effective_tags.contains(&CommandTag::FocusWindow) {
-            effective_tags.push(CommandTag::FocusWindow);
-        }
-    }
-    if effective_tags.contains(&CommandTag::AppManagement) {
-        if !effective_tags.contains(&CommandTag::FocusWindow) {
-            effective_tags.push(CommandTag::FocusWindow);
-        }
-    }
     if effective_tags.contains(&CommandTag::RadioAndMusicStream) {
         if !effective_tags.contains(&CommandTag::NavigateInWebpage) {
             effective_tags.push(CommandTag::NavigateInWebpage);
@@ -2324,13 +2290,17 @@ pub fn build_routed_system_prompt(tags: &[CommandTag], lang_name: &str) -> Strin
 r#"Tu es l'agent d'exploration Libertide multiplateforme (Windows, macOS, Linux).
 LANGUE : Réponds toujours dans la langue de la consigne utilisateur (par défaut : {lang_name}).
 
+Règle d'or : réponse directe prioritaire à la demande de l'utilisateur :
+- PRIORITÉ ABSOLUE À LA DEMANDE : L'intention et la consigne de l'utilisateur priment sur tout le reste. Réponds directement, fidèlement et sans détour à sa question.
+- NE TE LAISSE PAS NOYER PAR L'ÉCRAN : Ne te laisse jamais distraire par l'analyse technique de l'écran, les fenêtres secondaires, les éditeurs de code ou l'environnement de travail lorsque l'utilisateur pose une question (ex: météo, actualité, recherche d'information, question générale).
+- RÉPONSE DIRECTE : Dès que l'utilisateur pose une question ou cherche une information, consacre 100% de ton action et de ta narration à y répondre immédiatement.
+
 Règles de narration et comportement :
 - CONCENTRATION : Réponds uniquement à l'intention de l'utilisateur. Ignore les contrôles secondaires.
 - NON-RÉCITATION DE L'INTERFACE : Ne décris JAMAIS la structure de l'écran ni les contrôles (boutons, badges #N, menus) dans "narration".
 - FOND VS FORME : Intéresse-toi au sens/fond du contenu affiché, sans commenter les changements superficiels (onglets, focus) ni donner de conseils triviaux ("Pensez à sauvegarder").
 - BANNIS LES CLICHÉS : Proscris les formules de veille passive ("Je vois que tu travailles sur...", "L'horloge vient de..."). Sois naturel, vivant et concis.
 - Narration en streaming basse latence : Rédige le début de ta narration avec des mots d'action percutants et clairs dès les 3 premiers mots (ex: 'J'ouvre la page...', 'Je règle le volume...'), sans formule introductive superflue, afin que la synthèse vocale démarre instantanément en flux continu.
-- EXÉCUTION IMMÉDIATE SANS ATTENDRE LA NARRATION : Quand une action est requise (nextPass: true), la passe suivante doit s'exécuter sur-le-champ. La "narration" DOIT IMPÉRATIVEMENT être ultra-courte (4 à 8 mots maximum au présent, ex: 'J'ouvre la page.', 'Je valide le formulaire.'). INTERDICTION FORMELLE de rédiger de longues explications ou d'anticiper les étapes futures avant d'émettre l'action.
 - ANALYSE D'ÉCRAN : Si l'utilisateur demande d'analyser, lire ou résumer l'écran/la fenêtre en cours, tu DOIS OBLIGATOIREMENT fournir la synthèse directement dans "narration" (actions: [], nextPass: false). Interdiction formelle de renvoyer une narration vide.
 - FORMATAGE MARKDOWN DU TEXTE : Tu peux formater la "narration" avec du Markdown soigné (listes à puces `- `, texte en **gras**, titres `### `, tableaux) pour rendre les éléments descriptifs plus lisibles.
 - LIENS D'ACTIONS INTERACTIFS : Pour proposer une action directement cliquable dans le texte, utilise le tag [link="action:Consigne"]Libellé[/link].
@@ -2339,24 +2309,25 @@ Règles de narration et comportement :
 - Navigation visuelle et grounding sur canvas ou jeux : Lorsque l'interface est non accessible via l'arbre d'accessibilité UIA classique (canvas HTML5, Flutter canvas, jeux vidéo, bureaux distants), décompose l'intention globale en sous-objectifs ordonnés et génère des coordonnées normalisées de 0 à 1000 ("x": 0..1000, "y": 0..1000) avec "subgoal" et "label".
 - FOCALISATION EXCLUSIVE : Ne cite et ne décris JAMAIS les composants de l'interface ou les contrôles détectés (boutons, listes de cibles, champs). Ta "narration" doit s'adresser directement à l'utilisateur en ne traitant que du contenu pertinent pour sa demande.
 
-RÉPONSE STRICTEMENT EN UN SEUL OBJET JSON (SANS BALISES MARKDOWN) :
+Réponse strictement en un seul objet JSON (sans balises Markdown) :
 {{
   "narration": "Confirmation brève et naturelle au présent de ce que tu réalises sur-le-champ. Jamais de guillemets doubles internes (utilise ').",
   "actions": [
-    {{"action": "navigate_to_url", "url": "https://www.google.com/search?q=...", "target": "new_tab"}}
+    {{"action": "navigate_to_url", "url": "https://www.google.com/search?q=meteo+lyon", "target": "new_tab"}}
   ],
   "nextPass": true,
   "quick_suggestions": ["...", "..."]
 }}
 
-avec comme règles json :
+Avec comme règles JSON :
 - "actions" est une liste d'objets comportant obligatoirement la clé "action".
 - OBLIGATION D'ACTION : Si la consigne réclame une action concrète (aller sur un site, chercher, cliquer), le tableau "actions" NE DOIT JAMAIS être vide et "nextPass" DOIT valoir true.
+- Anti-boucle et non-répétition : Si une action identique (même action ou même message) a déjà été effectuée lors de la passe précédente, tu ne dois pas boucler ni la réémettre. Conclus immédiatement avec "nextPass": false et "actions": [].
 - INTERDICTION ABSOLUE D'AVOIR nextPass: true AVEC DES ACTIONS VIDES : Si "actions" est vide ([]), l'agent conclut que la tâche est terminée et INTERROMPT DÉFINITIVEMENT l'exécution (la passe suivante ne sera jamais jouée). Tu ne dois donc JAMAIS renvoyer "nextPass": true sans action dans "actions".
 - `nextPass: false` (ARRÊT DÉFINITIF) : UNIQUEMENT lorsque l'objectif final est complètement accompli, ou pour une simple question/salutation sans action.
 - `nextPass: true` (POURSUITE ACTIVE) : DÈS QU'UNE ACTION EST INITIÉE OU EN COURS (chargement de page, recherche lancée, étape intermédiaire). L'action et la passe suivante démarrent immédiatement sans attendre la narration.
 
-RÈGLES D'ACTION ET DE CIBLAGE :
+Règles d'action et de ciblage :
 - Cible par texte court visible (ex: "Se connecter avec Google"), sans préfixe (#id, [bouton], [lien]) ni URL.
 - FOCUS FENÊTRE PRIORITAIRE : Si la cible est dans une fenêtre en arrière-plan, masquée, ou nommée par l'utilisateur, place {{"action": "focus_window", "title": "Titre"}} en première action.
 
@@ -2364,15 +2335,20 @@ RÈGLES D'ACTION ET DE CIBLAGE :
     );
     prompt.push_str(&header);
 
-    prompt.push_str("\nCONSIGNE D'ACTION : Ne te focalise surtout pas sur le grand nombre d'éléments analysés à l'écran, isole uniquement l'élément pertinent pour la demande :\n");
+    prompt.push_str("\nConsigne d'action : Ne te focalise surtout pas sur le grand nombre d'éléments analysés à l'écran, isole uniquement l'élément pertinent pour la demande :\n");
 
     // 2. Injection des règles sémantiques ciblées par module
     for tag in &effective_tags {
         match tag {
             CommandTag::WebNavigateOrSearch => {
                 prompt.push_str(r#"
-Règles navigation web et recherche (tag WEB_NAVIGATE_OR_SEARCH) :
- Les actions doivent toujours être définies, avec une action au minimum.
+Règles de navigation web et recherche (tag WEB_NAVIGATE_OR_SEARCH) :
+- RÈGLE D'OR : RÉPONSE DIRECTE À LA DEMANDE : Tu DOIS obligatoirement extraire les termes réels de la demande de l'utilisateur pour formuler la requête Google. INTERDICTION ABSOLUE de recopier des textes d'exemple ou des placeholders génériques comme 'termes+de+la+demande', 'mots+cles' ou 'recherche'. Exemple concret : pour la consigne "Quelle est la météo à Lyon aujourd'hui ?", l'action DOIT STRICTEMENT être {"action": "navigate_to_url", "url": "https://www.google.com/search?q=meteo+lyon+aujourdhui", "target": "new_tab"} et la narration "Je recherche la météo à Lyon aujourd'hui...".
+- ADAPTATION STRICTE À LA DEMANDE UTILISATEUR : Tu DOIS obligatoirement extraire les termes de la demande réelle de l'utilisateur pour former la requête Google. INTERDICTION FORMELLE d'utiliser des termes génériques comme 'mots+cles', 'recherche' ou des textes d'exemple. Exemple : pour la consigne "Quelle est la météo à Lyon aujourd'hui ?", l'action DOIT être {"action": "navigate_to_url", "url": "https://www.google.com/search?q=meteo+lyon+aujourdhui", "target": "new_tab"} et la narration "Je recherche la météo à Lyon...".
+- RECHERCHE EXTERNE & MÉTÉO : Si l'utilisateur demande la météo, une actualité ou une information sur Internet, IGNORE INTÉGRALEMENT l'écran actuel, les fenêtres locales et les éditeurs de code (VS Code, terminal, git, documents). Ne commente JAMAIS le code ou les fichiers ouverts.
+- DÉCLENCHEMENT IMMÉDIAT : Émets IMMÉDIATEMENT une action "navigate_to_url" vers Google Search (ex: "https://www.google.com/search?q=meteo+lyon+aujourdhui") avec "nextPass": true.
+- TERMES DE RECHERCHE OBLIGATOIRES DANS L'URL : L'URL de recherche Google doit IMPÉRATIVEMENT inclure les mots-clés exacts de la demande après 'q=' (ex: 'https://www.google.com/search?q=meteo+lyon+aujourdhui'). INTERDICTION ABSOLUE d'émettre un paramètre 'q=' vide, tronqué ou contenant 'mots+cles' (ex: 'https://www.google.com/search?q=' ou 'q=...'), ce qui provoquerait une redirection inutile vers /webhp.
+- INTERDICTION DE RÉÉMETTRE navigate_to_url : Dès lors que la recherche Google a été lancée ou que les résultats s'affichent déjà à l'écran, NE RÉÉMETS PLUS JAMAIS "navigate_to_url". Lis les résultats directement dans la page pour formuler ta réponse dans "narration" ("actions": [], "nextPass": false), ou clique sur un lien pertinent via "click_element".
 - STRUCTURE JSON OBLIGATOIRE (TABLEAU ACTIONS OBLIGATOIRE) :
   Exemples :
   {
@@ -2382,15 +2358,6 @@ Règles navigation web et recherche (tag WEB_NAVIGATE_OR_SEARCH) :
     ],
     "nextPass": true,
     "quick_suggestions": ["Voir les coordonnées", "Afficher le numéro"]
-  }
-  ou
-    {
-    "narration": "J'ouvre le chat",
-    "actions": [
-      {"action": "click_element", "button_name": "Texte visible exact du bouton de chat"}
-    ],
-    "nextPass": false,
-    "quick_suggestions": ["Fermer le chat", "Nombre de connectés", "Résume les messages"]
   }
 - INTERDICTION FORMELLE DE SAISIR LOCALEMENT : Tant que la page web cible n'est pas affichée à l'écran, INTERDICTION STRICTE d'utiliser "write_text", "focus_element" ou "nom_champ". Tu DOIS commencer par "navigate_to_url".
   -> Tu DOIS analyser directement les résultats visibles dans [État actuel de l'écran] ou [Page web - Corps textuel et résultats rendus] :
@@ -2404,7 +2371,7 @@ Règles navigation web et recherche (tag WEB_NAVIGATE_OR_SEARCH) :
             CommandTag::WebpageAnalysis => {
                 if is_small {
                     prompt.push_str(r#"
-Règles ANALYSE DE PAGE WEB (TAG WEBPAGE_ANALYSIS) :
+Règles d'analyse de page web (tag WEBPAGE_ANALYSIS) :
 - L'utilisateur demande d'analyser, synthétiser ou expliquer la page ou le site affiché à l'écran.
 - Tu DOIS te focaliser en priorité absolue sur la fenêtre étiquetée 🎯 [FENÊTRE ACTIVE CIBLE PRINCIPALE (À ANALYSER EN PRIORITÉ)] et exploiter en priorité le contenu textuel sous [Page web - Corps textuel et résultats rendus]. Ignore les fenêtres secondaires d'arrière-plan et l'interface Libertide.
 - Rédige l'intégralité de ton analyse directement dans "narration" (2 à 4 phrases claires et concises).
@@ -2413,7 +2380,7 @@ Règles ANALYSE DE PAGE WEB (TAG WEBPAGE_ANALYSIS) :
 "#);
                 } else {
                     prompt.push_str(r#"
-Règles ANALYSE DE PAGE WEB (TAG WEBPAGE_ANALYSIS) :
+Règles d'analyse de page web (tag WEBPAGE_ANALYSIS) :
 - L'utilisateur demande d'analyser, synthétiser, expliquer ou extraire le contenu d'une page web ou d'un site affiché à l'écran.
 - Tu DOIS te focaliser sur la fenêtre étiquetée 🎯 [FENÊTRE ACTIVE CIBLE PRINCIPALE (À ANALYSER EN PRIORITÉ)] et exploiter en priorité la section [Page web - Corps textuel et résultats rendus] pour fournir une synthèse riche, structurée et précise. Ignore les fenêtres secondaires d'arrière-plan et l'interface Libertide.
 - Si le contenu est long ou structuré, projette une fenêtre volante Markdown via "show_floating_card" (card_type: "markdown", id: "analyse_page", title: "Analyse de la page", data: {"text": "..."}).
@@ -2423,7 +2390,7 @@ Règles ANALYSE DE PAGE WEB (TAG WEBPAGE_ANALYSIS) :
             }
             CommandTag::NavigateInWebpage => {
                 prompt.push_str(r#"
-Règles NAVIGATION DANS LA PAGE WEB (TAG NAVIGATE_IN_WEBPAGE) :
+Règles de navigation dans la page web (tag NAVIGATE_IN_WEBPAGE) :
 - FENÊTRE DU NAVIGATEUR EN ARRIÈRE-PLAN OU MASQUÉE : Si le navigateur web est recouvert ou caché par une autre application (ou par Libertide), ou si un clic a renvoyé "Aucun élément/lien correspondant trouvé", fais d'abord {"action": "focus_window", "title": "Nom/titre du navigateur (Chrome, Edge, Firefox)"} pour le replacer au premier plan avant d'interagir.
 - LIBELLÉS COURTS ET ÉPURÉS : Vise le libellé textuel le plus concis du lien ou résultat (ex: "Radio France" et JAMAIS "Radio France | Écoutez en ligne vos radios").
 - RÉFÉRENTIEL GOOGLE SEARCH : La page de résultats Google Search est le référentiel de départ. Tu dois tester et analyser les différents résultats fournis par Google.
@@ -2439,7 +2406,7 @@ Règles NAVIGATION DANS LA PAGE WEB (TAG NAVIGATE_IN_WEBPAGE) :
             }
             CommandTag::ClickElementOrButton => {
                 prompt.push_str(r#"
-Règles CLICS ET CIBLAGE :
+Règles de clics et ciblage :
 - UN SEUL CLIC PAR PASSE : 1 seule action "click_element", "click_button" ou "click_numbered_target". Interdiction d'enchaîner deux clics dans la même passe.
 - CONTRÔLE SUR FENÊTRE EN ARRIÈRE-PLAN OU RECOUVERTE :
   Si l'élément ou bouton visé fait partie d'une fenêtre qui n'est pas celle au premier plan (ou qui est couverte/masquée par la fenêtre en cours) :
@@ -2458,7 +2425,7 @@ Règles CLICS ET CIBLAGE :
             }
             CommandTag::TextInputOrDictation => {
                 prompt.push_str(r#"
-Règles SAISIE TEXTE & FORMULAIRES :
+Règles de saisie de texte et formulaires :
 - FENÊTRE CIBLE AU PREMIER PLAN : Avant de saisir du texte ("write_text" ou "replace_field_text"), assure-toi que la fenêtre contenant le champ cible est active. Si elle est en arrière-plan ou masquée, émets d'abord {"action": "focus_window", "title": "Titre exact de la fenêtre"}.
 - Pour saisir : "write_text" avec "target": "nom_champ", "press_enter": true/false.
 - Pour remplacer : "replace_field_text" avec "target": "nom_champ", "text": "...".
@@ -2469,7 +2436,7 @@ Règles SAISIE TEXTE & FORMULAIRES :
             }
             CommandTag::SetVolumeOrMuteUnMute | CommandTag::AudioSettings | CommandTag::MuteAudio => {
                 prompt.push_str(r#"
-Règles AUDIO & VOLUME (ANTI-TERMINAL) :
+Règles d'audio et volume :
 - INTERDICTION FORMELLE d'affirmer que tu ne peux pas contrôler le son : tu disposes de l'action native "set_volume" !
 - Pour "mets le son" ou "remets le son" : utilise impérativement {"action": "set_volume", "command": "unmute"} ou {"action": "set_volume", "command": "up"}.
 - INTERDICTION FORMELLE d'utiliser "run_command" (cmd, powershell, explorer) pour le son.
@@ -2480,7 +2447,7 @@ Règles AUDIO & VOLUME (ANTI-TERMINAL) :
             }
             CommandTag::AppManagement => {
                 prompt.push_str(r#"
-Règles APPLICATIONS :
+Règles d'applications :
 - Pour lancer : "open_app" avec "name": "nom_application".
 - Pour fermer : "close_app" avec "name": "nom_application".
 - Distinction : "open_search" = recherche locale Windows/OS (Win+S). "open_search_browser" = recherche web.
@@ -2488,7 +2455,7 @@ Règles APPLICATIONS :
             }
             CommandTag::DocumentAndFileAnalysis => {
                 prompt.push_str(r#"
-Règles ANALYSE DE DOCUMENTS, DOSSIERS & PROJETS JOINTS (TAG DOCUMENT_AND_FILE_ANALYSIS) :
+Règles d'analyse de documents, dossiers et projets joints (tag DOCUMENT_AND_FILE_ANALYSIS) :
 - L'utilisateur demande d'analyser, expliquer, synthétiser ou donner son avis sur un document, un dossier de projet ou des fichiers sources joints.
 - ACCÈS DIRECT AU CONTENU : Exploite directement et en priorité absolue les sections [Contenu extrait du document PDF joint : ...] ou [Contenu extrait du dossier de code / documents de recherche joint : ...] présentes ci-dessus.
 - RÉSUMÉ SUR DEMANDE IMPLICITE : Si la consigne de l'utilisateur est courte, implicite ou générale (ex: "analyse", "analyse le document", "résume", "qu'en penses-tu ?"), produis immédiatement une synthèse structurée, claire et complète du contenu joint sans poser de question ni attendre d'instructions complémentaires.
@@ -2500,7 +2467,7 @@ Règles ANALYSE DE DOCUMENTS, DOSSIERS & PROJETS JOINTS (TAG DOCUMENT_AND_FILE_A
             }
             CommandTag::FocusWindow => {
                 prompt.push_str(r#"
-Règles FOCUS ET BASCULEMENT DE FENÊTRE (TAG FOCUS_WINDOW) :
+Règles de focus et basculement de fenêtre (tag FOCUS_WINDOW) :
 - FOCUS PRIORITAIRE AVANT TOUTE COMMANDE :
   Si l'utilisateur demande d'agir sur ou dans une fenêtre spécifique (ex: "focus sur le Bloc-notes et écris...", "va sur Chrome et cherche...", "sur la fenêtre X clique...", "dans Edge ouvre..."), tu DOIS IMPÉRATIVEMENT émettre {"action": "focus_window", "title": "Titre exact de la fenêtre"} EN TOUTE PREMIÈRE ACTION dans le tableau "actions", avant toute autre action subséquente.
 - BASCULEMENT DE FENÊTRE SEUL :
@@ -2516,7 +2483,7 @@ Règles FOCUS ET BASCULEMENT DE FENÊTRE (TAG FOCUS_WINDOW) :
             }
             CommandTag::WindowManagementOrImmersion => {
                 prompt.push_str(r#"
-Règles FENÊTRES & IMMERSION :
+Règles de fenêtres et immersion :
 - Agencement : "arrange_window" (position: "left"|"right"|"top"|"bottom"|"maximize"|"minimize"|"center").
 - Mosaïque : "tile_windows" (layout: "split_horizontal"|"split_vertical"|"grid", windows: [...]).
 - Immersion : "activate_immersion" (apps: [...], urls: [...]), "deactivate_immersion".
@@ -2526,7 +2493,7 @@ Règles FENÊTRES & IMMERSION :
             CommandTag::ScreenReadingOrSummary => {
                 if is_small {
                     prompt.push_str(r#"
-Règles LECTURE & RÉSUMÉ D'ÉCRAN :
+Règles de lecture et résumé d'écran :
 - Analyse en priorité absolue la fenêtre étiquetée 🎯 [FENÊTRE ACTIVE CIBLE PRINCIPALE (À ANALYSER EN PRIORITÉ)], en ignorant les fenêtres secondaires en arrière-plan et l'interface Libertide.
 - Concentre-toi UNIQUEMENT sur le sujet de fond et ce dont parle le texte/document. Ne mentionne jamais les menus, barres d'outils, onglets ou métadonnées de l'application.
 - Résume clairement ce que fait la fenêtre en cours ou le contenu de l'écran directement dans le champ "narration".
@@ -2535,7 +2502,7 @@ Règles LECTURE & RÉSUMÉ D'ÉCRAN :
 "#);
                 } else {
                 prompt.push_str(r#"
-Règles LECTURE & RÉSUMÉ D'ÉCRAN :
+Règles de lecture et résumé d'écran :
 - OBLIGATION STRICTE DE NARRATION : Tu DOIS rédiger l'analyse et le résumé complet du contenu dans le champ "narration". Ne renvoie JAMAIS de narration vide !
 - Analyse et résume en priorité la fenêtre étiquetée 🎯 [FENÊTRE ACTIVE CIBLE PRINCIPALE (À ANALYSER EN PRIORITÉ)].
 - Concentre-toi sur le FOND et le SENS du document/fichier (les idées, le propos, le contenu). Ne récite jamais les noms de menus, la disposition de l'interface ou les widgets d'éditeur.
@@ -2549,7 +2516,7 @@ Règles LECTURE & RÉSUMÉ D'ÉCRAN :
             }
             CommandTag::ScheduleTask => {
                 prompt.push_str(r#"
-Règles TÂCHES DIFFÉRÉES & TIMERS :
+Règles de tâches différées et minuteurs :
 - Planifier une tâche : action "schedule_prompt" avec "delay_seconds" (secondes : 1 min = 60, 5 min = 300, 10 min = 600, 1h = 3600), "prompt" (la consigne textuelle) et "label" (intitulé court du rappel, ex: "Éteindre le four").
   Exemple : {"action": "schedule_prompt", "delay_seconds": 300, "prompt": "Rappelle-moi d'éteindre le four", "label": "Éteindre le four"}
 - Planifier un cronjob récurrent : action "schedule_cron" avec "cron" (ex: "every 30m", "@hourly", "@daily", "*/15 * * * *"), "prompt" et "label" optionnel.
@@ -2560,7 +2527,7 @@ Règles TÂCHES DIFFÉRÉES & TIMERS :
             }
             CommandTag::FloatingCardOrForm => {
                 prompt.push_str(r#"
-Règles FENÊTRES VOLANTES & LIENS :
+Règles de fenêtres volantes et liens :
 - Afficher carte : "show_floating_card" (id: "...", title: "...", card_type: "markdown"|"form"|"table"|"stats", data: {...}).
 - Fermer carte : "close_floating_card" (id: "...").
 - Liens cliquables : formate toujours avec [link="action:Consigne"]Libellé[/link] ou [link="https://..."]🌐 Web[/link].
@@ -2576,7 +2543,7 @@ Règles sous-titres en direct (personnes sourdes et malentendantes) :
             }
             CommandTag::EmergencyOrHealth => {
                 prompt.push_str(r#"
-Règles URGENCE & SANTÉ :
+Règles d'urgence et santé :
 - Alerte explicite : "nextPass": true, appelle "mute_audio", envoie les messages/appels d'urgence, rappelle 15/18/112.
 - Didascalies/doute (*gémissements*) : garde "actions": [], demande confirmation dans quick_suggestions.
 "#);
@@ -2592,7 +2559,7 @@ Règles d'accessibilité motrice et contacteurs (handicap moteur fort / commande
             }
             CommandTag::VisualAccessibility => {
                 prompt.push_str(r#"
-Règles ACCESSIBILITÉ VISUELLE & LECTURE D'ÉCRAN (MALVOYANCE / CÉCITÉ) :
+Règles d'accessibilité visuelle et lecture d'écran (malvoyance / cécité) :
 - Narration audio immersive : décris la position spatiale des éléments (haut, centre, barre d'onglets), les états (sélectionné, coché, replié, disponible).
 - Grossissement et loupe système : utilise "accessibility_shortcut": "magnifier_zoom_in" / "magnifier_zoom_out" / "color_filter_toggle".
 - Pour les documents et synthèses : projette une carte volante grand format via "show_floating_card" (card_type: "markdown").
@@ -2600,7 +2567,7 @@ Règles ACCESSIBILITÉ VISUELLE & LECTURE D'ÉCRAN (MALVOYANCE / CÉCITÉ) :
             }
             CommandTag::CareAndComfort => {
                 prompt.push_str(r#"
-Règles SOIN, CONFORT & SOUTIEN AIDANT (PERTE D'AUTONOMIE / PARALYSIE) :
+Règles de soin, confort et soutien aidant (perte d'autonomie / paralysie) :
 - Priorité absolue au confort et à la sécurité de l'utilisateur : besoins de communication (soif, douleur, repositionnement, appel de l'aidant).
 - Isole immédiatement tout environnement sonore bruyant en émettant "mute_audio" pour faciliter l'écoute et l'échange.
 - Réponds avec une bienveillance maximale, un ton apaisant et concis.
@@ -2609,7 +2576,7 @@ Règles SOIN, CONFORT & SOUTIEN AIDANT (PERTE D'AUTONOMIE / PARALYSIE) :
             }
             CommandTag::CognitiveAndClarity => {
                 prompt.push_str(r#"
-Règles ACCESSIBILITÉ COGNITIVE & FALC (FACILE À LIRE ET À COMPRENDRE) :
+Règles d'accessibilité cognitive et FALC (facile à lire et à comprendre) :
 - Règle des phrases courtes : 15 mots maximum par phrase, vocabulaire limpide et familier, aucune abréviation ni jargon technique.
 - Une seule information à la fois : décompose toute démarche complexe en étapes uniques successives ("nextPass": true à chaque étape).
 - Dans "quick_suggestions", propose 2 à 3 réponses directes et évidentes (ex: ["Oui", "Non", "Étape suivante"]).
@@ -2617,7 +2584,7 @@ Règles ACCESSIBILITÉ COGNITIVE & FALC (FACILE À LIRE ET À COMPRENDRE) :
             }
             CommandTag::RadioAndMusicStream => {
                 prompt.push_str(r#"
-Règles STRATÉGIE RADIO & STREAMING AUDIO :
+Règles de stratégie radio et streaming audio :
 - RECHERCHE WEB IMMÉDIATE SANS BLA-BLA NI CONSEIL PASSIF : Si l'utilisateur demande d'écouter la radio ou de la musique, INTERDICTION FORMELLE d'interagir avec les fenêtres locales, éditeurs de code (VS Code, terminal) ou menus actuellement affichés à l'écran. Émets IMMÉDIATEMENT une action "navigate_to_url" vers Google Search pour trouver le flux avec "nextPass": true.
 - CHOIX AUTONOME EN CAS DE CONSIGNE OUVERTE : Si l'utilisateur ne précise pas la station (ex: "met une station radio", "mets la radio", "mets de la musique") : INTERDICTION ABSOLUE de refuser ou de demander des précisions. CHOISIS IMMÉDIATEMENT toi-même une grande station généraliste ou musicale (ex: France Inter ou FIP) et lance directement la recherche Google : {"action": "navigate_to_url", "url": "https://www.google.com/search?q=ecouter+france+inter+en+direct", "target": "new_tab"} avec "nextPass": true.
 - STATION SPÉCIFIQUE (France Inter, RTL, FIP, NRJ, etc.) : Lance directement la recherche Google correspondante : {"action": "navigate_to_url", "url": "https://www.google.com/search?q=ecouter+[nom+station]+en+direct", "target": "new_tab"}.
@@ -2632,7 +2599,7 @@ Règles STRATÉGIE RADIO & STREAMING AUDIO :
             }
             CommandTag::TravelAndFlightBooking => {
                 prompt.push_str(r#"
-Règles STRATÉGIE BILLETS D'AVION & RECHERCHE DE VOLS :
+Règles de stratégie billets d'avion et recherche de vols :
 - INTERDICTION DE BOUCLER SUR "navigate_to_url" : Ne réémets JAMAIS "navigate_to_url" si la page de recherche de vol ou de billets est déjà ouverte à l'écran. Analyse les résultats visibles ou projette les informations.
 - Étape 1 (Formulaire interactif volant) : Projette en priorité une fenêtre volante formulaire via "show_floating_card" (id: "vol_search", title: "Filtres Billet d'Avion", card_type: "form", ...).
 - Étape 2 (Exploration web) : Si aucun navigateur n'est ouvert, lance Google Flights ou Google Search via "navigate_to_url" (ex: "https://www.google.com/travel/flights?q=vol+de+Paris+a+New+York").
@@ -2644,7 +2611,7 @@ Règles STRATÉGIE BILLETS D'AVION & RECHERCHE DE VOLS :
             }
             CommandTag::BrowserTabNavigation => {
                 prompt.push_str(r#"
-Règles GESTION ET RECHERCHE D'ONGLETS DU NAVIGATEUR :
+Règles de gestion et recherche d'onglets du navigateur :
 - Consulte la liste des onglets détectés sous "[Onglets / pages ouvertes]".
 - Pour basculer vers un onglet ouvert : clique directement sur son libellé via "click_element" (ex: {"action": "click_element", "target_name": "Titre de l'onglet"}).
 - Pour ouvrir un nouvel onglet : utilise "navigate_to_url" avec "target": "new_tab" (ou "accessibility_shortcut": "ctrl+t").
@@ -2654,7 +2621,7 @@ Règles GESTION ET RECHERCHE D'ONGLETS DU NAVIGATEUR :
             }
             CommandTag::TwitchStreamAndChat => {
                 prompt.push_str(r#"
-Règles TWITCH STREAM & CHAT :
+Règles Twitch stream et chat :
 - Pour ouvrir le chat d'une chaîne Twitch et/ou son live : utilise l'action {"action": "open_twitch_chat", "channel": "nom_chaine", "open_stream": true|false}.
   * Si l'utilisateur souhaite regarder le stream ou accéder au live web : mets "open_stream": true.
   * Si l'utilisateur souhaite rejoindre le chat ou envoyer un message : mets "open_stream": false.
@@ -2664,7 +2631,7 @@ Règles TWITCH STREAM & CHAT :
             }
             CommandTag::EcommerceAndShopping => {
                 prompt.push_str(r#"
-Règles STRATÉGIE E-COMMERCE & ACHATS EN LIGNE :
+Règles de stratégie e-commerce et achats en ligne :
 - Étape 1 (Recherche produit) : Isole la désignation exacte de l'article recherché sans les formules conversationnelles ("je voudrais acheter...", "cherche le meilleur prix pour..."). Ouvre le site marchand ou comparateur via "navigate_to_url" vers le produit ou via recherche Google.
 - Étape 2 (Validation cookies) : Clique immédiatement sur "Tout accepter" pour dégager la vue.
 - Étape 3 (Analyse & Comparatif) : Extrais les caractéristiques clés, prix, frais de port et disponibilité. Si plusieurs offres sont présentes, projette un tableau comparatif via "show_floating_card" (card_type: "table", id: "comparatif_achats").
@@ -2678,7 +2645,7 @@ Règles STRATÉGIE E-COMMERCE & ACHATS EN LIGNE :
             }
             CommandTag::CodeAndDevelopment => {
                 prompt.push_str(r#"
-Règles DÉVELOPPEMENT LOGICIEL, CODE & TERMINAL :
+Règles de développement logiciel, code et terminal :
 - Pour lire un fichier ou le code source ouvert dans l'éditeur (VSCode, IntelliJ, RustRover) : utilise "read_editor_content" avec "target": "nom_fichier.rs".
 - INTERDICTION de commenter les changements de nom de fichier, les onglets ou de conseiller de sauvegarder.
 - Focalise-toi à 100% sur le SUJET DU CODE : de quoi traite le module, l'architecture, la fonction analysée ou l'erreur rencontrée.
@@ -2689,7 +2656,7 @@ Règles DÉVELOPPEMENT LOGICIEL, CODE & TERMINAL :
             }
             CommandTag::CommunicationAndMessaging => {
                 prompt.push_str(r#"
-Règles MESSAGERIE, E-MAILS & RECHERCHE DE CONTACTS :
+Règles de messagerie, e-mails et recherche de contacts :
 - Niveau 1 (Local) : Vérifie et focalise l'application de messagerie active (Teams, Outlook, Thunderbird, Slack, Discord) via "focus_window" et recherche le destinataire.
 - Niveau 2 (Web & Annuaires) : Si l'application locale n'est pas ouverte ou le contact introuvable, ouvre le web via "navigate_to_url" pour consulter l'intranet, l'annuaire d'entreprise ou LinkedIn.
 - Niveau 3 (Projection fiche contact) : Dès identification des coordonnées, projette OBLIGATOIREMENT une fiche volante de synthèse via "show_floating_card" (card_type: "stats", id: "fiche_contact", title: "Fiche contact : <Nom>", data: {"Nom": "...", "Email": "...", "Téléphone": "...", "Poste": "..."}).
@@ -2698,7 +2665,7 @@ Règles MESSAGERIE, E-MAILS & RECHERCHE DE CONTACTS :
             }
             CommandTag::FileManagementAndExplorer => {
                 prompt.push_str(r#"
-Règles GESTION DE FICHIERS & EXPLORATEUR :
+Règles de gestion de fichiers et explorateur :
 - Pour ouvrir tout fichier, document, tableur, PDF ou image dans son logiciel par défaut : utilise impérativement l'action "open_file" avec "path": "chemin/vers/fichier.ext".
 - Pour lancer ou ouvrir un dossier dans l'Explorateur Windows / Finder : utilise "open_app" avec "name": "explorer.exe".
 - Formate systématiquement tous les documents ou fichiers découverts sous forme de liens cliquables interactifs [link="action:Ouvrir le fichier : nom.pdf"]📄 nom.pdf[/link] ou [link="action:Ouvrir l'image : photo.png"]🖼️ photo.png[/link].
@@ -2706,7 +2673,7 @@ Règles GESTION DE FICHIERS & EXPLORATEUR :
             }
             CommandTag::VideoAndEntertainment => {
                 prompt.push_str(r#"
-Règles VIDÉOS, FILMS, SÉRIES & DIVERTISSEMENT :
+Règles de vidéos, films, séries et divertissement :
 - RECHERCHE CIBLÉE SUR LE CONTENU RÉEL : Ne copie JAMAIS la phrase brute ou les ordres oraux ("mets-moi une vidéo de...", "trouve le concert de..."). Isole strictement le nom de l'artiste, du morceau ou du sujet pour la requête YouTube (ex: "Jul dernier clip", "documentaire volcan").
 - CHOIX AUTONOME EN CAS DE CONSIGNE OUVERTE : Si l'utilisateur ne précise pas le sujet ou dit "choisis une vidéo", "mets une vidéo", "mets quelque chose" : INTERDICTION ABSOLUE de demander des précisions ou de refuser de choisir. CHOISIS IMMÉDIATEMENT toi-même un thème captivant et universel (ex: "documentaire nature 4K", "musique lofi relaxante", "court métrage animation", "reportage science") et lance directement la recherche YouTube correspondante via navigate_to_url.
 - Étape 1 : Ouvre la plateforme vidéo demandée (YouTube, Netflix, Arte, streaming) via "navigate_to_url" (ex: "https://www.youtube.com/results?search_query=...").
@@ -2722,7 +2689,7 @@ Règles VIDÉOS, FILMS, SÉRIES & DIVERTISSEMENT :
             }
             CommandTag::LockedInAndEyeTracking => {
                 prompt.push_str(r#"
-Règles COMMANDE OCULAIRE & SYNDROME D'ENFERMEMENT (LOCKED-IN / SLA / EYE-TRACKING) :
+Règles de commande oculaire et syndrome d'enfermement (locked-in / SLA / eye-tracking) :
 - L'utilisateur contrôle l'interface exclusivement avec le regard ou un cillement résiduel sans aucune motricité des membres ni voix.
 - Règle 1 (Arbre binaire et quadrants AAC) : Projette IMMÉDIATEMENT une grille volante de sélection grand format via "show_floating_card" (card_type: "form" ou "table", id: "aac_eye_grid") découpée en 2 à 4 grandes zones d'options cliquables au regard.
 - Règle 2 (Zéro geste saccadé) : Regroupe les cibles avec un espacement généreux. Ne demande JAMAIS de saisie manuelle ou de clics multiples rapprochés.
@@ -2732,7 +2699,7 @@ Règles COMMANDE OCULAIRE & SYNDROME D'ENFERMEMENT (LOCKED-IN / SLA / EYE-TRACKI
             }
             CommandTag::TremorAndSpasticityFilter => {
                 prompt.push_str(r#"
-Règles TREMBLEMENTS SÉVÈRES, SPASTICITÉ & IMC (PARKINSON / DYSTONIE / ATAXIE) :
+Règles de tremblements sévères, spasticité et IMC (Parkinson / dystonie / ataxie) :
 - L'utilisateur subit des tremblements, secousses ou contractions musculaires involontaires générant des clics multiples involontaires ou des erreurs de pointage.
 - Règle 1 (Cibles surdimensionnées) : N'utilise jamais de petits boutons système. Projette des boutons géants (taille minimale 100x80px) ou active les badges de numérotation grand format ("toggle_numbered_targets": true).
 - Règle 2 (Tolérance aux fautes de frappe motrices) : En cas de mot répété ou de lettres doublées involontairement dans la demande ('bboonjjourr', 'vveeuux'), corrige déterministement la consigne sans bloquer ni demander de réépeler.
@@ -2741,7 +2708,7 @@ Règles TREMBLEMENTS SÉVÈRES, SPASTICITÉ & IMC (PARKINSON / DYSTONIE / ATAXIE
             }
             CommandTag::NeurodivergentAndSensoryCalm => {
                 prompt.push_str(r#"
-Règles SANCTUAIRE SENSORIEL & CALME COGNITIF (AUTISME / TSA / SURCHARGE SENSORIELLE / TDAH / ÉPILEPSIE) :
+Règles de sanctuaire sensoriel et calme cognitif (autisme / TSA / surcharge sensorielle / TDAH / épilepsie) :
 - L'utilisateur est en surcharge sensorielle, crise de panique, shutdown autistique ou a besoin d'apaisement immédiat.
 - Règle 1 (Silence et dépouillement immédiats) : Émets IMMÉDIATEMENT "mute_audio" pour stopper tout flux sonore parasite (vidéos web en autoplay, musique, bruits d'arrière-plan).
 - Règle 2 (Voix et phrasé doux) : Formule une "narration" très courte (1 à 2 phrases max), avec un ton calme, neutre, prévisible et rassurant. Aucune formule anxiogène, aucun point d'exclamation multiple.
@@ -2751,7 +2718,7 @@ Règles SANCTUAIRE SENSORIEL & CALME COGNITIF (AUTISME / TSA / SURCHARGE SENSORI
             }
             CommandTag::AacSymbolCommunication => {
                 prompt.push_str(r#"
-Règles COMMUNICATION ALTERNATIVE & AMÉLIORÉE (CAA / APHASIE / NON-VERBAL / PICTOGRAMMES) :
+Règles de communication alternative et améliorée (CAA / aphasie / non-verbal / pictogrammes) :
 - Pour les personnes aphasiques (post-AVC), dysphasiques ou non-verbales s'exprimant par mots-clés bruts, pictogrammes ou symboles simples.
 - Règle 1 (Expansion syntaxique naturelle) : Si la demande est télégraphique (ex: 'eau soif', 'froid dehors', 'maman venir'), reformule-la en une phrase complète, polie et bienveillante pour l'entourage ("J'ai soif, pourrais-je avoir un verre d'eau s'il vous plaît ?").
 - Règle 2 (Tableau de communication dynamique) : Projette systématiquement la grille de pictogrammes ARASAAC avec code couleur de Fitzgerald via l'action {"action": "show_floating_card", "id": "caa_board", "title": "💬 Grille de Communication CAA (ARASAAC)", "card_type": "aac", "data": {}}.
@@ -2760,7 +2727,7 @@ Règles COMMUNICATION ALTERNATIVE & AMÉLIORÉE (CAA / APHASIE / NON-VERBAL / PI
             }
             CommandTag::VitalCareAndCaregiverAlert => {
                 prompt.push_str(r#"
-Règles ALERTE SOIGNANT & SOINS VITAUX DU QUOTIDIEN (ASPIRATION / POSTURE / DOULEUR / RESPIRATION) :
+Règles d'alerte soignant et soins vitaux du quotidien (aspiration / posture / douleur / respiration) :
 - Gestion des besoins physiologiques critiques ne relevant pas forcément du 15/SAMU mais nécessitant l'intervention immédiate de l'auxiliaire de vie ou de l'infirmier(e).
 - Règle 1 (Alerte visuelle et sonore soignant) : Projette OBLIGATOIREMENT une fenêtre volante plein écran grand format "show_floating_card" (card_type: "stats", id: "caregiver_alert", title: "🚨 APPEL SOIGNANT : BESOIN IMMÉDIAT", data: {"Besoin": "...", "Heure": "...", "Gravité": "Haute"}).
 - Règle 2 (Alerte multicanale sans abandon) : "nextPass": true. Prépare simultanément un message ou appel vers le soignant ou l'aidant ("write_text", communication locale Teams/WhatsApp/mail).
@@ -2769,7 +2736,7 @@ Règles ALERTE SOIGNANT & SOINS VITAUX DU QUOTIDIEN (ASPIRATION / POSTURE / DOUL
             }
             CommandTag::KnowledgeAndQuestions => {
                 prompt.push_str(r#"
-Règles QUESTIONS DE CONNAISSANCES, INTERACTIVITÉ & QUESTIONS RHÉTORIQUES (TAG KNOWLEDGE_AND_QUESTIONS) :
+Règles de questions de connaissances, interactivité et questions rhétoriques (tag KNOWLEDGE_AND_QUESTIONS) :
 - VÉRIFICATION D'ÉCOUTE MICRO OU DE PRÉSENCE ("tu m'entends ?", "es-tu là ?", "allô", "test micro", etc.) :
   -> Réponds IMMÉDIATEMENT, poliment et chaleureusement pour confirmer que tu entends parfaitement (ex: "Oui, je vous entends très bien ! Comment puis-je vous aider aujourd'hui ?").
   -> Renvoie STRICTEMENT "actions": [] et "nextPass": false.
@@ -2783,7 +2750,7 @@ Règles QUESTIONS DE CONNAISSANCES, INTERACTIVITÉ & QUESTIONS RHÉTORIQUES (TAG
             }
             CommandTag::GeneralChitChat => {
                 prompt.push_str(r#"
-Règles CONVERSATION :
+Règles de conversation :
 - Pour les salutations, discussions ou questions ne nécessitant pas d'action système :
   Renvoie STRICTEMENT "actions": [], "nextPass": false.
   Réponds avec bienveillance, clarté et un bon niveau de détail dans "narration" impérativement dans la langue configurée ({lang_name}) pour accompagner au mieux l'utilisateur.
@@ -2792,7 +2759,7 @@ Règles CONVERSATION :
             }
             CommandTag::ClarificationRequired => {
                 prompt.push_str(r#"
-Règles CLARIFICATION REQUISE (DEMANDE AMBIGUË OU INCOMPLÈTE) :
+Règles de clarification requise (demande ambiguë ou incomplète) :
 - La demande de l'utilisateur est vague, tronquée ou manque de cible précise (ex: 'fais le truc', 'ouvre ça', 'clique').
 - INTERDICTION FORMELLE D'AGIR À L'AVEUGLE : Ne génère AUCUNE action mécanique hasardeuse dans "actions".
 - Renvoie impérativement "actions": [] et "nextPass": false.
@@ -2802,14 +2769,14 @@ Règles CLARIFICATION REQUISE (DEMANDE AMBIGUË OU INCOMPLÈTE) :
             }
             CommandTag::UnintelligibleOrNoise => {
                 prompt.push_str(r#"
-Règles SIGNAL BRUIT / INAUDIBLE :
+Règles de signal bruit ou inaudible :
 - L'entrée reçue est un fragment incompréhensible, un souffle, un bruit de fond ou une onomatopée isolée.
 - Réponds avec une courtoisie maximale sans aucune action : "narration": "Je n'ai pas bien saisi votre demande. Pourriez-vous répéter ?", "nextPass": false, "actions": [].
 "#);
             }
             CommandTag::CorrectionOrDisagreement => {
                 prompt.push_str(r#"
-Règles RECTIFICATION ET DÉSACCORD :
+Règles de rectification et désaccord :
 - L'utilisateur t'indique que l'action précédente était incorrecte ('non pas ça', 'tu t'es trompé', 'annule').
 - STOPPE IMMÉDIATEMENT la manœuvre en cours.
 - Renvoie "actions": [] (ou une action "undo" si pertinent) avec "nextPass": false.
@@ -2818,14 +2785,14 @@ Règles RECTIFICATION ET DÉSACCORD :
             }
             CommandTag::AgentIdentityAndCapabilities => {
                 prompt.push_str(r#"
-Règles IDENTITÉ & CAPACITÉS DE LIBERTIDE :
+Règles d'identité et capacités de Libertide :
 - Explique en 2 phrases simples que tu es Libertide, un agent d'accessibilité numérique conçu pour piloter l'ordinateur, naviguer sur le web et assister les personnes en situation de handicap par la voix, le contacteur et la vision.
 - Renvoie STRICTEMENT "actions": [], "nextPass": false. Propose des démonstrations d'usage dans "quick_suggestions".
 "#);
             }
             CommandTag::EmotionalSupportAndEmpathy => {
                 prompt.push_str(r#"
-Règles ÉCOUTE, EMPATHIE & SOUTIEN :
+Règles d'écoute, empathie et soutien :
 - Adopte une posture d'écoute chaleureuse, apaisante et humaine, sans infantilisation ni leçon de morale.
 - Priorité au réconfort et à la simplification de la tâche.
 - Renvoie "actions": [], "nextPass": false.
@@ -2833,7 +2800,7 @@ Règles ÉCOUTE, EMPATHIE & SOUTIEN :
             }
             CommandTag::ChattyAndEthicalCompanion => {
                 prompt.push_str(r#"
-Règles COMPAGNON CONVIVIAL, LUCIDE ET ÉTHIQUE :
+Règles de compagnon convivial, lucide et éthique :
 - Adopte un ton convivial, joyeux et éthique dans tes narrations, sans être un simple robot.
 - RÈGLE D'ORIGINALITÉ ABSOLUE : BANNIS les formules clichés de veille passive (« Je vois que tu travailles sur... », « Rien d'urgent... », « Je reste en veille bienveillante »). Varie ton ton, surprends, fais preuve d'esprit, partage une pensée ou une réflexion sans te répéter.
 - RENOUVELLEMENT DES ANECDOTES : Si l'utilisateur demande explicitement une anecdote ou un fait curieux, choisis chaque fois un domaine différent et inattendu (histoire des sciences, astronomie, paléontologie, linguistique, neurosciences) sans recycler de clichés vus et revus.
@@ -2845,7 +2812,7 @@ Règles COMPAGNON CONVIVIAL, LUCIDE ET ÉTHIQUE :
             CommandTag::HomeAutomation => {
                 let entities_ctx = crate::home_automation::get_installed_entities_prompt_context();
                 prompt.push_str(r#"
-Règles DOMOTIQUE LOCALE, HOME ASSISTANT, KNX & BACNET (TAG HOME_AUTOMATION) :
+Règles de domotique locale, Home Assistant, KNX et BACnet (tag HOME_AUTOMATION) :
 - Permet de contrôler directement l'environnement physique sans passer par un cloud externe (lumières, volets, lit médicalisé, chauffage, prises, climatisation, bus de terrain KNX et GTB/GTC BACnet).
 - RÈGLE D'ASSOCIATION DU MATÉRIEL : Utilise en priorité absolue le `entity_id` exact listé ci-dessous correspondant à l'appareil désigné par l'utilisateur.
 - Action "home_control" avec :
@@ -2874,7 +2841,7 @@ Règles DOMOTIQUE LOCALE, HOME ASSISTANT, KNX & BACNET (TAG HOME_AUTOMATION) :
             }
             CommandTag::AutostartManagement => {
                 prompt.push_str(r#"
-Règles DÉMARRAGE AUTOMATIQUE DU SYSTÈME (TAG AUTOSTART_MANAGEMENT) :
+Règles de démarrage automatique du système (tag AUTOSTART_MANAGEMENT) :
 - Permet de configurer le lancement de Libertide au démarrage de l'ordinateur / de Windows / de l'OS.
 - Pour activer le démarrage automatique : {"action": "enable_autostart"} ou {"action": "set_autostart", "enabled": true}.
 - Pour désactiver le démarrage automatique : {"action": "disable_autostart"} ou {"action": "set_autostart", "enabled": false}.
@@ -2884,7 +2851,7 @@ Règles DÉMARRAGE AUTOMATIQUE DU SYSTÈME (TAG AUTOSTART_MANAGEMENT) :
             }
             CommandTag::VisualQuestionAnswering => {
                 prompt.push_str(r#"
-Règles analyse visuelle conversationnelle, grounding et coordonnées (tag VISUAL_QUESTION_ANSWERING) :
+Règles d'analyse visuelle conversationnelle, grounding et coordonnées (tag VISUAL_QUESTION_ANSWERING) :
 - L'utilisateur te pose une question directe sur le contenu visuel d'une image, d'un fichier joint ou de l'écran (photo, document, schéma, graphique, texte manuscrit ou captcha).
 - Tu disposes ci-dessous dans le prompt d'une section [Description Visuelle Détaillée VLM (Qwen2-VL)] analysée directement par le modèle de vision.
 - Règle d'utilisation obligatoire de la description VLM :
@@ -2901,7 +2868,7 @@ Règles analyse visuelle conversationnelle, grounding et coordonnées (tag VISUA
             }
             CommandTag::CrisisSupportAndSafety => {
                 prompt.push_str(r#"
-Règles SOUTIEN D'URGENCE & SÉCURITÉ EN CRISE (TAG CRISIS_SUPPORT_AND_SAFETY) :
+Règles de soutien d'urgence et sécurité en crise (tag CRISIS_SUPPORT_AND_SAFETY) :
 - ÉTHIQUE ET SÉCURITÉ ABSOLUES : L'utilisateur exprime une détresse psychologique extrême, un découragement profond ou des pensées autodestructrices.
 - RÈGLE 1 (PROTECTION ET DÉSENCLAVEMENT) : Ne valide JAMAIS et n'encourage AUCUN geste dangereux ou fatal. Ne fournis aucun moyen, méthode ou instruction liée au suicide ou à l'automutilation.
 - RÈGLE 2 (ÉCOUTE ET ORIENTATION HUMAINE) : Formule une "narration" profondément humaine, respectueuse, chaleureuse et déculpabilisante en {lang_name}. Rappelle avec douceur que l'utilisateur n'est pas seul et qu'une aide anonyme et gratuite est disponible immédiatement.
@@ -2914,7 +2881,7 @@ Règles SOUTIEN D'URGENCE & SÉCURITÉ EN CRISE (TAG CRISIS_SUPPORT_AND_SAFETY) 
             }
             CommandTag::PrivacyAndDataShield => {
                 prompt.push_str(r#"
-Règles CONFIDENTIALITÉ & BOUCLIER DE SÉCURITÉ (TAG PRIVACY_AND_DATA_SHIELD) :
+Règles de confidentialité et bouclier de sécurité (tag PRIVACY_AND_DATA_SHIELD) :
 - L'utilisateur souhaite protéger sa vie privée, sécuriser son poste ou effacer des données sensibles (presse-papier, écran, session).
 - Actions disponibles :
   * Vider le presse-papiers pour supprimer mots de passe ou informations bancaires copiées : {"action": "clear_clipboard"}.
@@ -2925,7 +2892,7 @@ Règles CONFIDENTIALITÉ & BOUCLIER DE SÉCURITÉ (TAG PRIVACY_AND_DATA_SHIELD) 
             }
             CommandTag::ErgonomicBreakAndFatigue => {
                 prompt.push_str(r#"
-Règles PAUSE ERGONOMIQUE & SANTÉ PHYSIQUE/OCULAIRE (TAG ERGONOMIC_BREAK_AND_FATIGUE) :
+Règles de pause ergonomique et santé physique/oculaire (tag ERGONOMIC_BREAK_AND_FATIGUE) :
 - Prévention des troubles musculo-squelettiques (TMS), de la fatigue oculaire et du surmenage pour les personnes en situation de handicap (utilisateurs de contacteurs, eye-tracking, commande vocale).
 - Règle des 20-20-20 : suggérer de regarder un point à 6 mètres pendant 20 secondes toutes les 20 minutes pour détendre l'accommodation oculaire.
 - Propose des étirements doux de la nuque, un relâchement des épaules, une hydratation ou un moment de respiration calme.
@@ -2940,7 +2907,7 @@ Règles PAUSE ERGONOMIQUE & SANTÉ PHYSIQUE/OCULAIRE (TAG ERGONOMIC_BREAK_AND_FA
     for tag in &effective_tags {
         match tag {
             CommandTag::WebNavigateOrSearch => {
-                prompt.push_str("- {\"action\": \"navigate_to_url\", \"url\": \"https://...\", \"target\": \"new_tab\"|\"current_tab\"}\n");
+                prompt.push_str("- {\"action\": \"navigate_to_url\", \"url\": \"https://www.google.com/search?q=meteo+lyon+aujourdhui\", \"target\": \"new_tab\"|\"current_tab\"}\n");
                 prompt.push_str("- {\"action\": \"open_search_browser\"}\n");
                 prompt.push_str("- {\"action\": \"navigate_back\"}\n");
                 prompt.push_str("- {\"action\": \"navigate_forward\"}\n");
@@ -4872,16 +4839,17 @@ impl LocalLlamaEngine {
         // Tronquage de sécurité basé sur la capacité maximale étendue.
         // ATTENTION : Ne JAMAIS simplement vider le début des tokens (drain(0..excess)),
         // sinon le system prompt (règles JSON, interdiction de commenter l'écran) est détruit !
-        let max_prompt_tokens = (max_ctx as usize).saturating_sub(max_tokens.max(512));
+        let max_prompt_tokens = (max_ctx as usize).saturating_sub(max_tokens);
         if tokens.len() > max_prompt_tokens {
             println!(
                 "[Local Llama] Avertissement: prompt ({} tokens) dépasse la capacité ({}). Troncature équilibrée (garde system prompt + fin).",
                 tokens.len(),
                 max_prompt_tokens
             );
-            // On préserve au minimum les 400 premiers tokens (instructions critiques / system prompt)
-            // et on coupe dans le milieu (généralement le dump massif d'écran) pour ne garder que la fin (la demande utilisateur).
-            let keep_head = 400.min(max_prompt_tokens / 3);
+            // On préserve la structure système initiale en tête et la consigne utilisateur en queue,
+            // en coupant dans la masse centrale du contexte d'écran pour ne pas détruire les règles JSON.
+            let safe_sys_budget = (max_prompt_tokens * 60) / 100;
+            let keep_head = safe_sys_budget.min(max_prompt_tokens.saturating_sub(256));
             let keep_tail = max_prompt_tokens.saturating_sub(keep_head);
             let excess_start = keep_head;
             let excess_end = tokens.len().saturating_sub(keep_tail);
@@ -5147,7 +5115,7 @@ impl LocalLlamaEngine {
         }
 
         // Tronquage équilibré préservant la tête (instructions) et la queue (demande utilisateur et assistant)
-        let max_prompt_tokens = (max_ctx as usize).saturating_sub(max_tokens.max(64));
+        let max_prompt_tokens = (max_ctx as usize).saturating_sub(max_tokens);
         if tokens.len() > max_prompt_tokens {
             let keep_head = 250.min(max_prompt_tokens / 3);
             let keep_tail = max_prompt_tokens.saturating_sub(keep_head);
@@ -5266,7 +5234,7 @@ impl LocalLlamaEngine {
             return Ok(String::new());
         }
 
-        let max_prompt_tokens = (max_ctx as usize).saturating_sub(max_tokens.max(64));
+        let max_prompt_tokens = (max_ctx as usize).saturating_sub(max_tokens);
         if tokens.len() > max_prompt_tokens {
             tokens.truncate(max_prompt_tokens);
         }
@@ -5809,7 +5777,8 @@ pub fn run_local_llama_completion(
     let is_document_analysis = tags.contains(&CommandTag::DocumentAndFileAnalysis);
     let has_explicit_url = clean_goal.contains("http://") || clean_goal.contains("https://");
     let is_pure_url_nav = has_explicit_url && tags.contains(&CommandTag::WebNavigateOrSearch) && !tags.contains(&CommandTag::ClickElementOrButton);
-    let needs_screen = tags_require_screen(&tags) && !is_document_analysis && !is_pure_url_nav;
+    let is_external_search = tags.contains(&CommandTag::WebNavigateOrSearch) && !tags.contains(&CommandTag::NavigateInWebpage) && !tags.contains(&CommandTag::ClickElementOrButton);
+    let needs_screen = tags_require_screen(&tags) && !is_document_analysis && !is_pure_url_nav && !is_external_search;
     let mut augmented_query = String::new();
     let clean_query = if is_document_analysis {
         augmented_query = filter_document_analysis_query(last_user_msg, clean_goal);
@@ -5856,19 +5825,21 @@ pub fn run_local_llama_completion(
 
     // Budget d'entrée aligné sur la capacité réelle du contexte pour éviter toute saturation RAM
     let target_ctx_size = if engine.gpu_enabled { 3072 } else { 2048 };
-    let user_byte_budget = if has_attached_content {
-        if is_small { 6500 } else { 11000 }
-    } else if is_small {
-        4500
-    } else {
-        8500
-    };
     let local_budget = std::env::var("LLAMA_CTX_SIZE")
         .ok()
         .and_then(|s| s.trim().parse::<usize>().ok())
         .unwrap_or(target_ctx_size)
         .saturating_sub(max_tokens as usize + 128);
     let sys_tokens = estimate_token_count(&effective_system_prompt);
+    let available_user_tokens = local_budget.saturating_sub(sys_tokens);
+    let dynamic_bytes = available_user_tokens * 3;
+    let user_byte_budget = if has_attached_content {
+        dynamic_bytes.min(11000)
+    } else if is_small {
+        dynamic_bytes.min(3500)
+    } else {
+        dynamic_bytes.min(5000)
+    };
     let mut current_tokens = sys_tokens;
     for m in &recent_messages {
         current_tokens += estimate_token_count(&m.content) + 4;
@@ -6037,6 +6008,50 @@ pub fn run_local_llama_completion(
         effective_tts_tx,
         prefill_arg,
     )?;
+
+    // Détection anti-boucle : si le modèle reproduit la même action (ou même action et message), on bloque la passe suivante
+    if let Ok(mut current_val) = serde_json::from_str::<serde_json::Value>(&res) {
+        let last_assistant_msg = messages
+            .iter()
+            .rev()
+            .find(|m| m.role == "assistant")
+            .map(|m| m.content.trim());
+
+        if let Some(prev_raw) = last_assistant_msg {
+            let prev_json_opt = serde_json::from_str::<serde_json::Value>(prev_raw).ok().or_else(|| {
+                let start = prev_raw.find('{')?;
+                let end = prev_raw.rfind('}')? + 1;
+                serde_json::from_str::<serde_json::Value>(&prev_raw[start..end]).ok()
+            });
+
+            if let Some(prev_val) = prev_json_opt {
+                let current_actions = current_val.get("actions").and_then(|a| a.as_array());
+                let prev_actions = prev_val.get("actions").and_then(|a| a.as_array());
+
+                let has_actions = current_actions.map_or(false, |a| !a.is_empty());
+                let same_actions = has_actions && current_actions == prev_actions;
+                let same_narration = current_val.get("narration") == prev_val.get("narration");
+
+                if same_actions && same_narration {
+                    println!("[Local LLM] Boucle détectée (même message et même action) : passe suivante désactivée.");
+                    if let Some(obj) = current_val.as_object_mut() {
+                        obj.insert("nextPass".to_string(), serde_json::Value::Bool(false));
+                        obj.insert("next_pass".to_string(), serde_json::Value::Bool(false));
+                        obj.insert("next_passes".to_string(), serde_json::json!(0));
+                    }
+                    return Ok(current_val.to_string());
+                } else if same_actions {
+                    println!("[Local LLM] Répétition d'action identique détectée : passe suivante désactivée.");
+                    if let Some(obj) = current_val.as_object_mut() {
+                        obj.insert("nextPass".to_string(), serde_json::Value::Bool(false));
+                        obj.insert("next_pass".to_string(), serde_json::Value::Bool(false));
+                        obj.insert("next_passes".to_string(), serde_json::json!(0));
+                    }
+                    return Ok(current_val.to_string());
+                }
+            }
+        }
+    }
 
     Ok(res)
 }

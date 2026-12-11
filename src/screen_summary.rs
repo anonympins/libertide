@@ -167,11 +167,6 @@ pub fn generate_fallback_suggestions_from_screen(screen_summary: &str) -> Vec<Qu
     let mut suggestions = Vec::new();
     let mut seen = std::collections::HashSet::new();
 
-    if screen_summary.contains("[Défilement possible]") || screen_summary.to_lowercase().contains("défilement") {
-        suggestions.push(QuickSuggestionItem::Text("Faire défiler vers le bas".to_string()));
-        seen.insert("faire défiler vers le bas".to_string());
-    }
-
     for line in screen_summary.lines() {
         let trimmed = line.trim();
         if trimmed.starts_with("[Liens / résultats cliquables] :")
@@ -202,7 +197,6 @@ pub fn generate_fallback_suggestions_from_screen(screen_summary: &str) -> Vec<Qu
     }
 
     if suggestions.is_empty() {
-        suggestions.push(QuickSuggestionItem::Text("Faire défiler vers le bas".to_string()));
         suggestions.push(QuickSuggestionItem::Text("Actualiser la page".to_string()));
     }
 

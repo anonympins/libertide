@@ -173,6 +173,7 @@ pub struct OverlayApp {
     is_hidden: bool,
     mouse_passthrough: bool,
     is_streaming_narration: bool,
+    is_narration_placeholder: bool,
 
     // Boîte modale de configuration de la clé API
     show_api_key_modal: bool,
@@ -613,6 +614,7 @@ impl OverlayApp {
             is_hidden: false,
             mouse_passthrough: false,
             is_streaming_narration: false,
+            is_narration_placeholder: false,
             show_api_key_modal: has_no_key || open_vault_modal,
             api_key_input: llm_config.api_key.clone(),
             model_input: llm_config.model.clone(),
@@ -939,6 +941,7 @@ impl OverlayApp {
     pub fn stop_speaking(&mut self) {
         self.pending_twitch_speech.clear();
         self.is_streaming_narration = false;
+        self.is_narration_placeholder = false;
         let _ = self.tts_sender.send(TtsCommand::Stop);
         set_tts_audio_level(0.0);
         self.smoothed_audio_level = 0.0;
@@ -955,6 +958,7 @@ impl OverlayApp {
         self.continuous_mode = false;
         self.dictation_mode = false;
         self.is_streaming_narration = false;
+        self.is_narration_placeholder = false;
         self.pending_twitch_speech.clear();
         IS_DICTATION_ACTIVE.store(false, Ordering::SeqCst);
         cancel_all_scheduled_tasks();
