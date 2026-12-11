@@ -24,27 +24,25 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Configure OpenSSL for CMake
-        run: |
-          OPENSSL_PREFIX=$(brew --prefix openssl@3)
-          echo "OPENSSL_ROOT_DIR=${OPENSSL_PREFIX}" >> "$GITHUB_ENV"
-          echo "PKG_CONFIG_PATH=${OPENSSL_PREFIX}/lib/pkgconfig:$PKG_CONFIG_PATH" >> "$GITHUB_ENV"
-
-      - name: Install Rust stable
-        uses: dtolnay/rust-toolchain@stable
-
       - name: Install build tools (Ninja, OpenSSL & pkg-config)
         run: |
           brew install ninja openssl@3 pkg-config || true
           OPENSSL_DIR=$(brew --prefix openssl@3 2>/dev/null || echo "/opt/homebrew/opt/openssl@3")
           echo "OPENSSL_ROOT_DIR=$OPENSSL_DIR" >> $GITHUB_ENV
+          echo "OpenSSL_DIR=$OPENSSL_DIR" >> $GITHUB_ENV
+          echo "CMAKE_PREFIX_PATH=$OPENSSL_DIR" >> $GITHUB_ENV
           echo "PKG_CONFIG_PATH=$OPENSSL_DIR/lib/pkgconfig:${PKG_CONFIG_PATH:-}" >> $GITHUB_ENV
+          echo "LDFLAGS=-L$OPENSSL_DIR/lib" >> $GITHUB_ENV
+          echo "CPPFLAGS=-I$OPENSSL_DIR/include" >> $GITHUB_ENV
 
-      - name: Set Environment for Metal acceleration
+      - name: Install Rust stable
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Set environment for Metal acceleration
         run: |
           OPENSSL_DIR=$(brew --prefix openssl@3 2>/dev/null || echo "/opt/homebrew/opt/openssl@3")
           echo "LLAMA_METAL=1" >> $GITHUB_ENV
-          echo "CMAKE_ARGS=-DGGML_METAL=ON -DOPENSSL_ROOT_DIR=$OPENSSL_DIR -DHTTPLIB_USE_OPENSSL_IF_AVAILABLE=OFF -DLLAMA_SERVER_SSL=OFF" >> $GITHUB_ENV
+          echo "CMAKE_ARGS=-DGGML_METAL=ON -DOPENSSL_ROOT_DIR=$OPENSSL_DIR -DCMAKE_PREFIX_PATH=$OPENSSL_DIR -DHTTPLIB_USE_OPENSSL_IF_AVAILABLE=OFF -DLLAMA_SERVER_SSL=OFF" >> $GITHUB_ENV
 
       - name: Fix Apple Clang march flag for Apple Silicon
         run: |
@@ -79,7 +77,6 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             ~/Library/Caches/sherpa-rs/
-            target/
           key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml') }}
           restore-keys: |
             ${{ runner.os }}-cargo-
