@@ -11,6 +11,7 @@ pub enum SettingsTab {
     Macros,
     Devices,
     Keybindings,
+    Credits,
     HomeAutomation,
     Profiles,
 }
