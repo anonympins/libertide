@@ -1,14 +1,22 @@
 use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::{PathBuf};
+use std::sync::RwLock;
+
+static CURRENT_LOG_PATH: RwLock<Option<PathBuf>> = RwLock::new(None);
 
 /// Renvoie le chemin du fichier journal situé au même niveau que l'exécutable
 pub fn get_log_file_path() -> PathBuf {
-    if let Ok(exe_path) = std::env::current_exe() {
-        if let Some(dir) = exe_path.parent() {
-            return dir.join("last_run.log");
+    if let Ok(guard) = CURRENT_LOG_PATH.read() {
+        if let Some(ref path) = *guard {
+            return path.clone();
         }
     }
-    PathBuf::from("last_run.log")
+    if let Ok(exe_path) = std::env::current_exe() {
+        if let Some(dir) = exe_path.parent() {
+            return dir.join("libertide.log");
+        }
+    }
+    std::env::temp_dir().join("libertide.log")
 }
 
 #[cfg(windows)]
@@ -18,6 +26,11 @@ mod sys {
     pub const STD_OUTPUT_HANDLE: u32 = 0xFFFFFFF5; // -11i32 as u32
     pub const STD_ERROR_HANDLE: u32 = 0xFFFFFFF4;  // -12i32 as u32
     pub const INVALID_HANDLE_VALUE: *mut c_void = -1isize as *mut c_void;
+    pub const DUPLICATE_SAME_ACCESS: u32 = 0x00000002;
+
+    pub const O_WRONLY: i32 = 0x0001;
+    pub const O_BINARY: i32 = 0x8000;
+    pub const _IONBF: i32 = 0x0004;
 
     extern "system" {
         pub fn CreatePipe(
@@ -43,11 +56,25 @@ mod sys {
             lpOverlapped: *mut c_void,
         ) -> i32;
         pub fn CloseHandle(hObject: *mut c_void) -> i32;
+        pub fn DuplicateHandle(
+            hSourceProcessHandle: *mut c_void,
+            hSourceHandle: *mut c_void,
+            hTargetProcessHandle: *mut c_void,
+            lpTargetHandle: *mut *mut c_void,
+            dwDesiredAccess: u32,
+            bInheritHandle: i32,
+            dwOptions: u32,
+        ) -> i32;
+        pub fn GetCurrentProcess() -> *mut c_void;
     }
 
     extern "C" {
         pub fn _open_osfhandle(osfhandle: isize, flags: i32) -> i32;
         pub fn _dup2(fd1: i32, fd2: i32) -> i32;
+        pub fn _close(fd: i32) -> i32;
+        pub fn __acrt_iob_func(index: u32) -> *mut c_void;
+        pub fn setvbuf(stream: *mut c_void, buffer: *mut u8, mode: i32, size: usize) -> i32;
+        pub fn fflush(stream: *mut c_void) -> i32;
     }
 }
 
@@ -77,14 +104,41 @@ fn setup_panic_hook() {
 
 /// Initialise la capture des sorties pour tracer le dernier run de l'application
 pub fn init_file_logger() {
-    let log_path = get_log_file_path();
-    let mut file = match std::fs::File::create(&log_path) {
-        Ok(f) => f,
-        Err(e) => {
-            eprintln!("[Journal] Impossible de créer le fichier journal : {e}");
+    let pid = std::process::id();
+    let mut candidates = Vec::new();
+
+    if let Ok(exe_path) = std::env::current_exe() {
+        if let Some(dir) = exe_path.parent() {
+            candidates.push(dir.join("libertide.log"));
+            candidates.push(dir.join(format!("libertide_{pid}.log")));
+        }
+    }
+    candidates.push(std::env::temp_dir().join("libertide.log"));
+    candidates.push(std::env::temp_dir().join(format!("libertide_{pid}.log")));
+
+    let mut opened = None;
+    for candidate in candidates {
+        if let Ok(f) = std::fs::OpenOptions::new().write(true).create(true).truncate(true).open(&candidate) {
+            opened = Some((f, candidate));
+            break;
+        }
+        if let Ok(f) = std::fs::OpenOptions::new().write(true).create(true).append(true).open(&candidate) {
+            opened = Some((f, candidate));
+            break;
+        }
+    }
+
+    let (mut file, log_path) = match opened {
+        Some(pair) => pair,
+        None => {
+            eprintln!("[Journal] Impossible de créer un fichier journal accessible.");
             return;
         }
     };
+
+    if let Ok(mut guard) = CURRENT_LOG_PATH.write() {
+        *guard = Some(log_path.clone());
+    }
 
     let _ = writeln!(file, "--- Démarrage de Libertide (v{}) ---", env!("CARGO_PKG_VERSION"));
     let _ = file.flush();
@@ -93,24 +147,77 @@ pub fn init_file_logger() {
     unsafe {
         let orig_stdout = sys::GetStdHandle(sys::STD_OUTPUT_HANDLE);
         let orig_stderr = sys::GetStdHandle(sys::STD_ERROR_HANDLE);
+        let cur_proc = sys::GetCurrentProcess();
+
+        let mut dup_orig_stdout = std::ptr::null_mut();
+        let mut dup_orig_stderr = std::ptr::null_mut();
+
+        if !orig_stdout.is_null() && orig_stdout != sys::INVALID_HANDLE_VALUE {
+            let _ = sys::DuplicateHandle(
+                cur_proc,
+                orig_stdout,
+                cur_proc,
+                &mut dup_orig_stdout,
+                0,
+                0,
+                sys::DUPLICATE_SAME_ACCESS,
+            );
+        }
+        if !orig_stderr.is_null() && orig_stderr != sys::INVALID_HANDLE_VALUE {
+            let _ = sys::DuplicateHandle(
+                cur_proc,
+                orig_stderr,
+                cur_proc,
+                &mut dup_orig_stderr,
+                0,
+                0,
+                sys::DUPLICATE_SAME_ACCESS,
+            );
+        }
 
         let mut read_pipe = std::ptr::null_mut();
         let mut write_pipe = std::ptr::null_mut();
 
         if sys::CreatePipe(&mut read_pipe, &mut write_pipe, std::ptr::null_mut(), 65536) != 0 {
-            let _ = sys::SetStdHandle(sys::STD_OUTPUT_HANDLE, write_pipe);
-            let _ = sys::SetStdHandle(sys::STD_ERROR_HANDLE, write_pipe);
+            let mut write_pipe_err = std::ptr::null_mut();
+            let mut write_pipe_crt_out = std::ptr::null_mut();
+            let mut write_pipe_crt_err = std::ptr::null_mut();
 
-            let crt_fd = sys::_open_osfhandle(write_pipe as isize, 0);
-            if crt_fd >= 0 {
-                let _ = sys::_dup2(crt_fd, 1);
-                let _ = sys::_dup2(crt_fd, 2);
+            let _ = sys::DuplicateHandle(cur_proc, write_pipe, cur_proc, &mut write_pipe_err, 0, 1, sys::DUPLICATE_SAME_ACCESS);
+            let _ = sys::DuplicateHandle(cur_proc, write_pipe, cur_proc, &mut write_pipe_crt_out, 0, 1, sys::DUPLICATE_SAME_ACCESS);
+            let _ = sys::DuplicateHandle(cur_proc, write_pipe, cur_proc, &mut write_pipe_crt_err, 0, 1, sys::DUPLICATE_SAME_ACCESS);
+
+            // Redirection des flux Win32 (println! et eprintln!)
+            let _ = sys::SetStdHandle(sys::STD_OUTPUT_HANDLE, write_pipe);
+            let _ = sys::SetStdHandle(sys::STD_ERROR_HANDLE, write_pipe_err);
+
+            // Redirection des flux C CRT (stdout: 1, stderr: 2) en mode écriture binaire
+            let crt_fd_out = sys::_open_osfhandle(write_pipe_crt_out as isize, sys::O_WRONLY | sys::O_BINARY);
+            if crt_fd_out >= 0 {
+                let _ = sys::_dup2(crt_fd_out, 1);
+                let _ = sys::_close(crt_fd_out);
             }
 
-            let fallback_out = if !orig_stdout.is_null() && orig_stdout != sys::INVALID_HANDLE_VALUE {
-                orig_stdout
-            } else if !orig_stderr.is_null() && orig_stderr != sys::INVALID_HANDLE_VALUE {
-                orig_stderr
+            let crt_fd_err = sys::_open_osfhandle(write_pipe_crt_err as isize, sys::O_WRONLY | sys::O_BINARY);
+            if crt_fd_err >= 0 {
+                let _ = sys::_dup2(crt_fd_err, 2);
+                let _ = sys::_close(crt_fd_err);
+            }
+
+            // Désactivation du tampon CRT pour capturer immédiatement printf/fprintf/puts
+            let c_stdout = sys::__acrt_iob_func(1);
+            if !c_stdout.is_null() {
+                let _ = sys::setvbuf(c_stdout, std::ptr::null_mut(), sys::_IONBF, 0);
+            }
+            let c_stderr = sys::__acrt_iob_func(2);
+            if !c_stderr.is_null() {
+                let _ = sys::setvbuf(c_stderr, std::ptr::null_mut(), sys::_IONBF, 0);
+            }
+
+            let fallback_out = if !dup_orig_stdout.is_null() && dup_orig_stdout != sys::INVALID_HANDLE_VALUE {
+                dup_orig_stdout
+            } else if !dup_orig_stderr.is_null() && dup_orig_stderr != sys::INVALID_HANDLE_VALUE {
+                dup_orig_stderr
             } else {
                 std::ptr::null_mut()
             };
@@ -151,6 +258,7 @@ pub fn init_file_logger() {
         let mut fds = [0i32; 2];
         if libc_pipe(fds.as_mut_ptr()) == 0 {
             let orig_out = libc_dup(1);
+            let orig_err = libc_dup(2);
             let _ = libc_dup2(fds[1], 1);
             let _ = libc_dup2(fds[1], 2);
             let _ = libc_close(fds[1]);
@@ -169,10 +277,12 @@ pub fn init_file_logger() {
                         let _ = file.write_all(chunk);
                         let _ = file.flush();
 
-                        if orig_out >= 0 {
-                            let _ = libc_write(orig_out, chunk.as_ptr(), chunk.len());
+                        let target_fd = if orig_out >= 0 { orig_out } else { orig_err };
+                        if target_fd >= 0 {
+                            let _ = libc_write(target_fd, chunk.as_ptr(), chunk.len());
                         }
                     }
+                    libc_close(read_fd);
                 })
                 .ok();
         }

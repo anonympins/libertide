@@ -4838,11 +4838,7 @@ impl OverlayApp {
                                     .corner_radius(egui::CornerRadius::same(8))
                                     .inner_margin(egui::Margin::symmetric(10, 8))
                                     .show(ui, |ui| {
-                                        let log_path = if std::path::Path::new("libertide.log").exists() {
-                                            std::path::PathBuf::from("libertide.log")
-                                        } else {
-                                            std::env::temp_dir().join("libertide.log")
-                                        };
+                                        let log_path = crate::logger::get_log_file_path();
 
                                         ui.label(egui::RichText::new(t!("credits.log_location", path = log_path.display())).size(10.0).color(theme.text_secondary));
                                         ui.add_space(4.0);
@@ -4852,10 +4848,16 @@ impl OverlayApp {
                                         if make_widget_accessible_and_activated(ui, &open_log_btn, theme.accent)
                                             || apply_dwell_to_response(ui, &mut self.dwell_state, open_log_id, &open_log_btn)
                                         {
-                                            if !log_path.exists() {
-                                                let _ = std::fs::write(&log_path, format!("[Libertide v{}] Journal initialisé.\n", env!("CARGO_PKG_VERSION")));
-                                            }
-                                            let _ = crate::fs_util::open_path_with_default_app(&log_path.to_string_lossy());
+                                            let view_path = std::env::temp_dir().join("libertide_view.log");
+                                            let target_path = if log_path.exists() && std::fs::copy(&log_path, &view_path).is_ok() {
+                                                view_path
+                                            } else if !log_path.exists() {
+                                                let _ = std::fs::write(&log_path, format!("--- Démarrage de Libertide (v{}) ---\n", env!("CARGO_PKG_VERSION")));
+                                                log_path
+                                            } else {
+                                                log_path
+                                            };
+                                            let _ = crate::fs_util::open_path_with_default_app(&target_path.to_string_lossy());
                                             play_earcon(Earcon::Success);
                                         }
                                     });
