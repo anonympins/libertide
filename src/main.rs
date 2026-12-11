@@ -6,6 +6,7 @@ i18n!("locales", fallback = "en");
 
 mod action_history;
 mod autostart;
+mod aec;
 mod audio;
 mod audio_player;
 mod automation;
@@ -1260,7 +1261,9 @@ impl OverlayApp {
             self.status = AgentStatus::Idle;
         }
         self.mic_manually_disabled = false;
-        self.stop_speaking();
+        if self.status != AgentStatus::Speaking {
+            self.stop_speaking();
+        }
         IS_EMERGENCY_STOPPED.store(false, Ordering::SeqCst);
         self.continuous_mode = true;
         self.is_recording = true;
@@ -1696,6 +1699,7 @@ fn spawn_event_wake_watcher(
                      AgentEvent::VoicePromptReady(_)
                          | AgentEvent::ReminderTriggered { .. }
                          | AgentEvent::TranscriptionPartial(_)
+                         | AgentEvent::BargeInTriggered
                  );
 
                 if should_wake {

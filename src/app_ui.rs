@@ -327,6 +327,11 @@ impl OverlayApp {
                         }
                         if new_status == AgentStatus::Listening {
                             self.is_recording = true;
+                        } else if new_status == AgentStatus::Speaking {
+                            // Duplex intégral : le microphone reste actif pendant la parole pour permettre le barge-in
+                            if !self.mic_manually_disabled && self.continuous_mode && !self.is_recording && self.whisper_ready {
+                                self.start_recording(Some(ctx), false);
+                            }
                         } else if new_status == AgentStatus::Idle && !self.is_recording {
                             self.is_recording = false;
                             if self.dictation_mode && self.switch_access_mode {
@@ -355,6 +360,12 @@ impl OverlayApp {
                             }
                         }
                     }
+                }
+                AgentEvent::BargeInTriggered => {
+                    println!("[Barge-In] Interruption vocale naturelle par l'utilisateur ! Arrêt immédiat de la parole.");
+                    self.stop_speaking();
+                    self.status = AgentStatus::Listening;
+                    ctx.request_repaint();
                 }
                 AgentEvent::ScreenPayloadSize(kb) => {
                     if let Some(entry) = self.chat_history.iter_mut().rev().find(|e| e.role == ChatRole::User) {

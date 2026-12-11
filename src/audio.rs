@@ -1645,9 +1645,11 @@ pub fn spawn_audio_worker(event_tx: Sender<AgentEvent>, _api_key: String) -> Sen
 
             let _ = event_tx.send(AgentEvent::StatusChanged(AgentStatus::Listening));
             let mut resampler = ContinuousResampler::new(sample_rate, channels, 16000);
+            let mut aec = crate::aec::AecProcessor::new(16000);
             let mut audio_16k_buffer: Vec<f32> = Vec::with_capacity(16000 * 40);
             let mut speech_detected = false;
             let mut last_speech_time = Instant::now();
+            let mut last_barge_in_time = Instant::now() - Duration::from_secs(5);
             let mut start_recording_time = Instant::now();
             let mut noise_floor: f32 = 0.004;
             const PRE_ROLL_SAMPLES: usize = 8000; // 500 ms à 16 kHz pour sécuriser l'attaque
@@ -1675,10 +1677,25 @@ pub fn spawn_audio_worker(event_tx: Sender<AgentEvent>, _api_key: String) -> Sen
                 resampler.drain_resampled(&mut new_16k);
 
                 if !new_16k.is_empty() {
+                    // Annulation d'écho acoustique (AEC) et détection de double-parole (barge-in)
+                    let aec_result = aec.process(&mut new_16k);
+                    if aec_result.barge_in_detected {
+                        let is_agent_speaking = crate::get_tts_audio_level() > 0.01
+                            || crate::audio_player::get_or_init_audio_player().map_or(false, |p| p.is_playing());
+                        if is_agent_speaking && last_barge_in_time.elapsed() >= Duration::from_millis(1500) {
+                            last_barge_in_time = Instant::now();
+                            println!("[AEC] 🗣️ Barge-in détecté : interruption vocale naturelle de l'agent !");
+                            crate::audio_player::stop_all_playback();
+                            crate::aec::clear_playback_reference();
+                            aec.reset();
+                            let _ = event_tx.send(AgentEvent::BargeInTriggered);
+                        }
+                    }
+
                     let sum_sq: f32 = new_16k.iter().map(|&s| s * s).sum();
                     let rms = (sum_sq / new_16k.len() as f32).sqrt();
 
-                    if !speech_detected {
+                    if !speech_detected && !aec_result.is_reference_active {
                         // Moyenne glissante adaptative du bruit de fond hors parole
                         noise_floor = noise_floor * 0.95 + rms * 0.05;
                     }
