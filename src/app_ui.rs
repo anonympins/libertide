@@ -4812,7 +4812,7 @@ impl OverlayApp {
         }
     }
 
-    pub fn process_floating_cards(&mut self, ctx: &egui::Context, theme: &ThemeColors) {
+    pub fn process_floating_cards(&mut self, ctx: &egui::Context, _theme: &ThemeColors) {
         let mut submitted_card_prompts = Vec::new();
         let mut card_speech = None;
         let prev_card_count = self.floating_cards.len();

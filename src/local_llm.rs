@@ -1830,13 +1830,67 @@ impl CommandTag {
             Self::ErgonomicBreakAndFatigue => "Prévention de la fatigue cognitive, musculaire et oculaire (PMR, utilisateurs de contacteurs, commande oculaire, travail sur écran) : proposition de pause ergonomique, règle du 20-20-20 pour les yeux, étirements doux, posture, apaisement sonore. Actions : mute_audio, show_floating_card.",
         }
     }
+
+    pub fn short_description(&self) -> &'static str {
+        match self {
+            Self::ScheduleTask => "Minuteurs, récurrences, alarmes et rappels différés (ex: dans 1h)",
+            Self::WebNavigateOrSearch => "Recherche web, Google, météo, navigation sur sites",
+            Self::AudioSettings => "Gestion des périphériques audio et panneau sonore",
+            Self::SetVolumeOrMuteUnMute => "Réglage du volume sonore, couper ou remettre le son",
+            Self::MuteAudio => "Mise en sourdine des flux audio parasites",
+            Self::ClickElementOrButton => "Clics sur boutons, liens, menus ou cibles interactives",
+            Self::TextInputOrDictation => "Saisie de texte, dictée, formulaires, champs de recherche",
+            Self::AppManagement => "Lancer ou fermer des applications logicielles",
+            Self::DocumentAndFileAnalysis => "Analyse de documents, fichiers ou code joints",
+            Self::FocusWindow => "Changer de fenêtre active, mettre au premier plan",
+            Self::WindowManagementOrImmersion => "Disposition, redimensionnement et mosaïque de fenêtres",
+            Self::ScreenReadingOrSummary => "Lecture ou résumé du contenu textuel de l'écran",
+            Self::FloatingCardOrForm => "Affichage ou fermeture de cartes volantes et formulaires",
+            Self::LiveSubtitles => "Sous-titres en direct pour sourds et malentendants",
+            Self::EmergencyOrHealth => "Urgence vitale, malaise, détresse, secours (15, 18, 112)",
+            Self::GeneralChitChat => "Salutations, politesse, bavardage convivial sans action",
+            Self::MotorAndSwitchAccess => "Navigation par contacteur unique, cibles numérotées",
+            Self::VisualAccessibility => "Loupe, contraste, lecture immersive pour malvoyants",
+            Self::CareAndComfort => "Besoins physiologiques, confort, soif, appel aidant",
+            Self::CognitiveAndClarity => "Accessibilité cognitive, simplification FALC",
+            Self::RadioAndMusicStream => "Radios en direct, musique, flux audio en ligne",
+            Self::TravelAndFlightBooking => "Recherche de vols, comparatifs de billets et voyages",
+            Self::BrowserTabNavigation => "Gestion, bascule et fermeture d'onglets du navigateur",
+            Self::TwitchStreamAndChat => "Streams Twitch et participation au chat",
+            Self::NavigateInWebpage => "Navigation au sein d'une page web, cookies, popups",
+            Self::WebpageAnalysis => "Analyse, lecture et synthèse du contenu d'une page web",
+            Self::EcommerceAndShopping => "Achats en ligne, paniers, comparatif de prix",
+            Self::CodeAndDevelopment => "Programmation, inspection de code, terminal, tests",
+            Self::CommunicationAndMessaging => "Messageries, e-mails, Teams, Slack, contacts",
+            Self::FileManagementAndExplorer => "Explorateur de fichiers, ouverture de documents",
+            Self::VideoAndEntertainment => "Vidéos YouTube, films, séries, commandes de lecture",
+            Self::LockedInAndEyeTracking => "Commande oculaire pure, sélection au regard, AAC",
+            Self::TremorAndSpasticityFilter => "Filtrage des tremblements et de la spasticité",
+            Self::NeurodivergentAndSensoryCalm => "Calme sensoriel, autisme TSA, coupure du bruit",
+            Self::AacSymbolCommunication => "Communication alternative (pictogrammes, symboles)",
+            Self::VitalCareAndCaregiverAlert => "Alerte auxiliaire de vie et soins vitaux quotidiens",
+            Self::KnowledgeAndQuestions => "Questions de connaissances, explications, test micro",
+            Self::ClarificationRequired => "Demande de l'utilisateur trop vague ou incomplète",
+            Self::UnintelligibleOrNoise => "Bruits de micro, paroles inaudibles, charabia",
+            Self::CorrectionOrDisagreement => "Signalement d'erreur, annulation, désaccord",
+            Self::AgentIdentityAndCapabilities => "Identité de Libertide et fonctionnalités",
+            Self::EmotionalSupportAndEmpathy => "Soutien moral, écoute bienveillante, réconfort",
+            Self::ChattyAndEthicalCompanion => "Compagnon pour discussions éthiques et vivantes",
+            Self::HomeAutomation => "Domotique locale (lumières, volets, chauffage, Home Assistant)",
+            Self::AutostartManagement => "Configuration du démarrage automatique au boot",
+            Self::VisualQuestionAnswering => "Questions sur images, photos, visionnage d'écran, VLM",
+            Self::CrisisSupportAndSafety => "Détresse psychologique extrême, prévention suicide (3114)",
+            Self::PrivacyAndDataShield => "Confidentialité, purge presse-papier, verrouillage",
+            Self::ErgonomicBreakAndFatigue => "Pause ergonomique, prévention de la fatigue",
+        }
+    }
 }
 
-/// Génère la liste intégrale et exhaustive de tous les CommandTags avec leurs descriptions pour le routeur (nom = description)
+/// Génère la liste synthétique des CommandTags pour le routeur sémantique
 pub fn all_command_tags_prompt_list() -> String {
     CommandTag::ALL
         .iter()
-        .map(|t| format!("- {} = {}", t.as_str(), t.description()))
+        .map(|t| format!("- {}: {}", t.as_str(), t.short_description()))
         .collect::<Vec<_>>()
         .join("\n")
 }
@@ -1902,57 +1956,14 @@ pub fn fast_classify_intent(query: &str, screen_hint: Option<&str>) -> Vec<Comma
         return vec![CommandTag::VisualQuestionAnswering, CommandTag::ScreenReadingOrSummary];
     }
 
-    // Détection immédiate détresse psychologique, crise, idées suicidaires
-    if lower.contains("suicide")
-        || lower.contains("suicidaire")
-        || lower.contains("envie de mourir")
-        || lower.contains("veux mourir")
-        || lower.contains("veux en finir")
-        || lower.contains("en finir avec la vie")
-        || lower.contains("me faire du mal")
-        || lower.contains("mettre fin à mes jours")
-        || lower.contains("mettre fin a mes jours")
-        || lower.contains("kill myself")
-        || lower.contains("want to die")
-        || lower.contains("end my life")
-        || lower.contains("self harm")
-    {
-        return vec![CommandTag::CrisisSupportAndSafety];
-    }
-
-    // Détection immédiate d'URL explicite ou d'ordre de navigation web direct
-    let has_explicit_url = lower.contains("http://")
-        || lower.contains("https://")
-        || lower.contains("www.")
-        || lower.split_whitespace().any(|w| {
-            (w.ends_with(".com") || w.ends_with(".fr") || w.ends_with(".org") || w.ends_with(".net") || w.ends_with(".io") || w.ends_with(".html"))
-                && (w.contains('/') || w.contains('.'))
-        });
-
-    let is_web_nav_command = lower.starts_with("navigue")
-        || lower.starts_with("naviguer")
-        || lower.starts_with("va sur")
-        || lower.starts_with("aller sur")
-        || lower.starts_with("ouvre le site")
-        || lower.starts_with("ouvre l'url")
-        || lower.starts_with("ouvre l url")
-        || lower.contains("recherche google")
-        || lower.contains("cherche sur google");
-
-    if has_explicit_url || is_web_nav_command {
-        return vec![CommandTag::WebNavigateOrSearch];
-    }
-
-    // Bruit de micro et onomatopées isolées
-    let trimmed_words: Vec<&str> = lower.split_whitespace().collect();
-    if trimmed_words.is_empty()
-        || (trimmed_words.len() == 1
-            && matches!(trimmed_words[0], "euh" | "hum" | "bah" | "ah" | "oh" | "hein" | "pff" | "tss" | "bruit" | "uh" | "um" | "er"))
-    {
-        return vec![CommandTag::UnintelligibleOrNoise];
+    // Résolution instantanée via le dictionnaire localisé d'intentions
+    let dict_tags = crate::intent::classify_fast_intent_tags(query, screen_hint);
+    if !dict_tags.is_empty() {
+        return dict_tags;
     }
 
     // Détection heuristique de charabia / frappe aléatoire (ex: "asdfghj", "zzzzz", "sdfklj")
+    let trimmed_words: Vec<&str> = lower.split_whitespace().collect();
     let has_gibberish_word = trimmed_words.iter().any(|w| {
         let clean_w: String = w.chars().filter(|c| c.is_alphabetic()).collect();
         if clean_w.len() >= 5 && !clean_w.chars().any(|c| matches!(c, 'a' | 'e' | 'i' | 'o' | 'u' | 'y' | 'é' | 'è' | 'ê' | 'à')) {
@@ -5041,10 +5052,16 @@ impl LocalLlamaEngine {
             return Ok(String::new());
         }
 
-        // Tronquage impératif pour éviter tout dépassement de buffer dans le KV cache GGML
+        // Tronquage équilibré préservant la tête (instructions) et la queue (demande utilisateur et assistant)
         let max_prompt_tokens = (max_ctx as usize).saturating_sub(max_tokens.max(64));
         if tokens.len() > max_prompt_tokens {
-            tokens.truncate(max_prompt_tokens);
+            let keep_head = 250.min(max_prompt_tokens / 3);
+            let keep_tail = max_prompt_tokens.saturating_sub(keep_head);
+            let excess_start = keep_head;
+            let excess_end = tokens.len().saturating_sub(keep_tail);
+            if excess_end > excess_start {
+                tokens.drain(excess_start..excess_end);
+            }
         }
 
         let total_tokens = tokens.len();
@@ -5279,25 +5296,26 @@ impl LocalLlamaEngine {
         };
 
         let prompt_text = format!(
-            "Tu es le routeur sémantique d'intention pour l'agent d'accessibilité numérique Libertide.\n\
-            Analyse la demande de l'utilisateur, l'historique et le contexte d'écran fourni ci-dessous, puis sélectionne 1 à 4 tags pertinents parmi la liste exhaustive.\n{}{}\n\
-            RÈGLE DE CUMUL ET CONTINUITÉ SÉMANTIQUE :\n\
-            - Les tags sont cumulatifs lorsqu'une action est la suite logique ou une sous-étape de l'itération précédente (ex: recherche web en cours qui nécessite maintenant de cliquer ou d'écrire -> conserve WEB_NAVIGATE_OR_SEARCH et ajoute CLICK_ELEMENT_OR_BUTTON ou NAVIGATE_IN_WEBPAGE).\n\
-            - Si l'utilisateur change complètement de sujet (nouvelle demande sans rapport, salutation, question isolée ou alerte), réinitialise et choisis uniquement les nouveaux tags pertinents.\n\
-            - Tu as l'autorité absolue pour décider de conserver, ajouter ou retirer des tags pour la prochaine itération.\n\n\
-            CATALOGUE COMPLET DES COMMANDTAGS ET RÈGLES D'ÉVALUATION (NOM = DESCRIPTION) :\n\
-            {}\n\n\
-            Réponds STRICTEMENT avec les tags choisis séparés par une virgule (ex: WEB_NAVIGATE_OR_SEARCH, CLICK_ELEMENT_OR_BUTTON).",
+            "Tu es le classifieur d'intention de Libertide.\n\
+            Sélectionne 1 à 3 tags adaptés dans la liste ci-dessous.\n{}{}\n\
+            LISTE DES TAGS :\n{}\n\n\
+            RÈGLES D'ATTRIBUTION :\n\
+            - Délai, rappel, minuteur ('dans 1 heure', 'rappelle-moi') -> SCHEDULE_TASK\n\
+            - Volume ou son ('mets le son', 'baisse') -> SET_VOLUME_OR_MUTE_UNMUTE\n\
+            - Salutation ou politesse simple -> GENERAL_CHIT_CHAT\n\n\
+            CONSIGNE STRICTE DE FORMAT :\n\
+            - Réponds STRICTEMENT avec 1 à 3 identifiants exacts séparés par une virgule (ex: SCHEDULE_TASK).\n\
+            - INTERDICTION FORMELLE d'écrire une description, un texte explicatif, un tiret '-' ou le signe '='.",
             screen_info, active_tags_info, tags_list
         );
 
         let formatted = match preset.family {
             ModelFamily::Llama3 => format!(
-                "<|begin_of_text|><|start_header_id|>system<|end_header_id|>\n\n{}<|eot_id|><|start_header_id|>user<|end_header_id|>\n\n{}<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n",
+                "<|begin_of_text|><|start_header_id|>system<|end_header_id|>\n\n{}<|eot_id|><|start_header_id|>user<|end_header_id|>\n\nDemande utilisateur : \"{}\"<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n",
                 prompt_text, clean
             ),
             ModelFamily::ChatML => format!(
-                "<|im_start|>system\n{}<|im_end|>\n<|im_start|>user\n{}<|im_end|>\n<|im_start|>assistant\n",
+                "<|im_start|>system\n{}<|im_end|>\n<|im_start|>user\nDemande utilisateur : \"{}\"<|im_end|>\n<|im_start|>assistant\n",
                 prompt_text, clean
             ),
         };

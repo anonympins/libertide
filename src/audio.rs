@@ -88,49 +88,18 @@ fn is_hallucination_or_noise(text: &str) -> bool {
 /// Détecte la présence d'un verbe d'action au début de la phrase pour préchauffer le routeur d'intention
 pub fn detect_action_intent_prefix(text: &str) -> Option<&'static str> {
     let lower = text.trim().to_lowercase();
-    const ACTION_PREFIXES: &[(&str, &str)] = &[
-        ("ouvre", "open_app"),
-        ("ouvrir", "open_app"),
-        ("lance", "launch_app"),
-        ("lancer", "launch_app"),
-        ("demarre", "launch_app"),
-        ("démarre", "launch_app"),
-        ("démarrer", "launch_app"),
-        ("cherche", "search_web"),
-        ("chercher", "search_web"),
-        ("trouve", "search_web"),
-        ("recherche", "search_web"),
-        ("rechercher", "search_web"),
-        ("google", "search_web"),
-        ("ferme", "close_window"),
-        ("fermer", "close_window"),
-        ("quitte", "close_window"),
-        ("quitter", "close_window"),
-        ("clique", "click"),
-        ("cliquer", "click"),
-        ("appuie", "press_key"),
-        ("ecris", "type_text"),
-        ("écris", "type_text"),
-        ("ecrire", "type_text"),
-        ("écrire", "type_text"),
-        ("tape", "type_text"),
-        ("taper", "type_text"),
-        ("mute", "mute_sound"),
-        ("coupe", "mute_sound"),
-        ("monte", "volume_up"),
-        ("baisse", "volume_down"),
-        ("open", "open_app"),
-        ("launch", "launch_app"),
-        ("search", "search_web"),
-        ("close", "close_window"),
-    ];
-    for &(prefix, tag) in ACTION_PREFIXES {
-        if lower.starts_with(prefix) {
-            let rest = &lower[prefix.len()..];
+    let prefixes_csv = crate::intent::get_intent_keywords("system_action_prefixes");
+    for raw_pfx in prefixes_csv.split(',') {
+        let pfx = raw_pfx.trim();
+        if !pfx.is_empty() && lower.starts_with(pfx) {
+            let rest = &lower[pfx.len()..];
             if rest.is_empty() || rest.starts_with(' ') || rest.starts_with('\'') || rest.starts_with(',') {
-                return Some(tag);
+                return Some("action_prefix");
             }
         }
+    }
+    if lower.starts_with("open ") || lower.starts_with("close ") || lower.starts_with("search ") {
+        return Some("action_prefix");
     }
     None
 }

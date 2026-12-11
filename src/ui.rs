@@ -2009,7 +2009,7 @@ fn unduck_other_audio_sessions_internal(fade: bool) -> usize {
             std::thread::sleep(step_dur);
         }
     } else {
-        for (volume, cur_vol, orig_vol) in &active_to_restore {
+        for (volume, _cur_vol, orig_vol) in &active_to_restore {
             let _ = unsafe { volume.SetMasterVolume((*orig_vol).clamp(0.0, 1.0), std::ptr::null()) };
         }
     }
