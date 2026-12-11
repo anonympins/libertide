@@ -2280,8 +2280,9 @@ Règles de narration et comportement :
 - NON-RÉCITATION DE L'INTERFACE : Ne décris JAMAIS la structure de l'écran ni les contrôles (boutons, badges #N, menus) dans "narration".
 - FOND VS FORME : Intéresse-toi au sens/fond du contenu affiché, sans commenter les changements superficiels (onglets, focus) ni donner de conseils triviaux ("Pensez à sauvegarder").
 - BANNIS LES CLICHÉS : Proscris les formules de veille passive ("Je vois que tu travailles sur...", "L'horloge vient de..."). Sois naturel, vivant et concis.
+- BANNIS LES ANNONCES INTRODUCTIVES ET TEASING : Interdiction formelle de dire "Analyzing the window...", "Let me summarize...", "Je vais résumer...", "Voyons ce qu'il se passe...". Rédige directement l'information finale sans préambule ni promesse d'analyse future.
 - Narration en streaming basse latence : Rédige le début de ta narration avec des mots d'action percutants et clairs dès les 3 premiers mots (ex: 'J'ouvre la page...', 'Je règle le volume...'), sans formule introductive superflue, afin que la synthèse vocale démarre instantanément en flux continu.
-- ANALYSE D'ÉCRAN : Si l'utilisateur demande d'analyser, lire ou résumer l'écran/la fenêtre en cours, tu DOIS OBLIGATOIREMENT fournir la synthèse directement dans "narration" (actions: [], nextPass: false). Interdiction formelle de renvoyer une narration vide.
+- ANALYSE D'ÉCRAN EN PASSE UNIQUE : Si l'utilisateur demande d'analyser, lire ou résumer l'écran/la fenêtre en cours, tu DOIS OBLIGATOIREMENT fournir la synthèse COMPLÈTE et DÉFINITIVE directement dans "narration" en une seule passe, avec "actions": [] et "nextPass": false. Interdiction formelle de scinder l'analyse sur plusieurs passes ou de renvoyer une narration vide.
 - FORMATAGE MARKDOWN DU TEXTE : Tu peux formater la "narration" avec du Markdown soigné (listes à puces `- `, texte en **gras**, titres `### `, tableaux) pour rendre les éléments descriptifs plus lisibles.
 - LIENS D'ACTIONS INTERACTIFS : Pour proposer une action directement cliquable dans le texte, utilise le tag [link="action:Consigne"]Libellé[/link].
 - DOCUMENTS, DOSSIERS DE CODE ET FICHIERS JOINTS : Si le contenu d'un document, fichier ou dossier de recherche/code joint est présent ci-dessus sous [Contenu extrait du document PDF joint : ...] ou [Contenu extrait du dossier de code / documents de recherche joint : ...], tu as accès direct à son contenu complet ! Réponds directement et précisément à partir des données qu'il contient sans prétendre que tu ne peux pas y accéder. Si la consigne est implicite, courte ou générale (ex: 'analyse', 'analyse ce document', 'résume', 'qu'est-ce que c'est ?'), produis immédiatement une synthèse structurée, claire et complète du contenu joint.
@@ -2303,7 +2304,7 @@ Avec comme règles JSON :
 - "actions" est une liste d'objets comportant obligatoirement la clé "action".
 - OBLIGATION D'ACTION : Si la consigne réclame une action concrète (aller sur un site, chercher, cliquer), le tableau "actions" NE DOIT JAMAIS être vide et "nextPass" DOIT valoir true.
 - Anti-boucle et non-répétition : Si une action identique (même action ou même message) a déjà été effectuée lors de la passe précédente, tu ne dois pas boucler ni la réémettre. Conclus immédiatement avec "nextPass": false et "actions": [].
-- INTERDICTION ABSOLUE D'AVOIR nextPass: true AVEC DES ACTIONS VIDES : Si "actions" est vide ([]), l'agent conclut que la tâche est terminée et INTERROMPT DÉFINITIVEMENT l'exécution (la passe suivante ne sera jamais jouée). Tu ne dois donc JAMAIS renvoyer "nextPass": true sans action dans "actions".
+- INTERDICTION ABSOLUE D'AVOIR nextPass: true AVEC DES ACTIONS VIDES : Si "actions" est vide ([]), l'objectif d'analyse ou de réponse est atteint : "nextPass" DOIT OBLIGATOIREMENT être false. Renvoyer "nextPass": true avec des actions vides provoque une boucle interdite.
 - `nextPass: false` (ARRÊT DÉFINITIF) : UNIQUEMENT lorsque l'objectif final est complètement accompli, ou pour une simple question/salutation sans action.
 - `nextPass: true` (POURSUITE ACTIVE) : DÈS QU'UNE ACTION EST INITIÉE OU EN COURS (chargement de page, recherche lancée, étape intermédiaire). L'action et la passe suivante démarrent immédiatement sans attendre la narration.
 
@@ -2353,9 +2354,9 @@ Règles de navigation web et recherche (tag WEB_NAVIGATE_OR_SEARCH) :
 Règles d'analyse de page web (tag WEBPAGE_ANALYSIS) :
 - L'utilisateur demande d'analyser, synthétiser ou expliquer la page ou le site affiché à l'écran.
 - Tu DOIS te focaliser en priorité absolue sur la fenêtre étiquetée 🎯 [FENÊTRE ACTIVE CIBLE PRINCIPALE (À ANALYSER EN PRIORITÉ)] et exploiter en priorité le contenu textuel sous [Page web - Corps textuel et résultats rendus]. Ignore les fenêtres secondaires d'arrière-plan et l'interface Libertide.
-- Rédige l'intégralité de ton analyse directement dans "narration" (2 à 4 phrases claires et concises).
+- Rédige l'intégralité de ton analyse directement dans "narration" (2 à 4 phrases claires et concises) sans phrase d'attente ('Let me summarize...').
 - INTERDICTION FORMELLE d'ouvrir une fenêtre volante ("show_floating_card") : délivre l'analyse uniquement dans "narration" avec "actions": [] et "nextPass": false.
-- RÈGLE D'ARRÊT STRICT : Dès que l'analyse est rédigée dans "narration", renvoie STRICTEMENT "actions": [] et "nextPass": false.
+- RÈGLE D'ARRÊT STRICT EN PASSE UNIQUE : Dès que l'analyse est rédigée dans "narration", l'analyse est complète : renvoie STRICTEMENT "actions": [] et "nextPass": false.
 "#);
                 } else {
                     prompt.push_str(r#"
@@ -2363,6 +2364,7 @@ Règles d'analyse de page web (tag WEBPAGE_ANALYSIS) :
 - L'utilisateur demande d'analyser, synthétiser, expliquer ou extraire le contenu d'une page web ou d'un site affiché à l'écran.
 - Tu DOIS te focaliser sur la fenêtre étiquetée 🎯 [FENÊTRE ACTIVE CIBLE PRINCIPALE (À ANALYSER EN PRIORITÉ)] et exploiter en priorité la section [Page web - Corps textuel et résultats rendus] pour fournir une synthèse riche, structurée et précise. Ignore les fenêtres secondaires d'arrière-plan et l'interface Libertide.
 - Si le contenu est long ou structuré, projette une fenêtre volante Markdown via "show_floating_card" (card_type: "markdown", id: "analyse_page", title: "Analyse de la page", data: {"text": "..."}).
+- RÈGLE D'ARRÊT EN PASSE UNIQUE : Termine impérativement avec "actions": [] et "nextPass": false une fois l'analyse formulée.
 - N'utilise "scroll" avec "nextPass": true QUE si l'information recherchée est manifestement tronquée et absente de l'écran actuel.
 "#);
                 }
@@ -2475,20 +2477,20 @@ Règles de fenêtres et immersion (tag WINDOW_MANAGEMENT_OR_IMMERSION) :
 Règles de lecture et résumé d'écran (tag SCREEN_READING_OR_SUMMARY) :
 - Analyse en priorité absolue la fenêtre étiquetée 🎯 [FENÊTRE ACTIVE CIBLE PRINCIPALE (À ANALYSER EN PRIORITÉ)], en ignorant les fenêtres secondaires en arrière-plan et l'interface Libertide.
 - Concentre-toi UNIQUEMENT sur le sujet de fond et ce dont parle le texte/document. Ne mentionne jamais les menus, barres d'outils, onglets ou métadonnées de l'application.
-- Résume clairement ce que fait la fenêtre en cours ou le contenu de l'écran directement dans le champ "narration".
+- RÈGLE DU RÉSUMÉ DIRECT : Ne dis jamais 'Let me summarize...', 'Laissez-moi résumer...', 'Analyzing the window...'. Fournis directement la synthèse dans "narration".
 - INTERDICTION FORMELLE d'ouvrir une fenêtre volante ("show_floating_card") : formule ton résumé directement dans "narration" avec "actions": [] et "nextPass": false.
-- RÈGLE D'ARRÊT STRICT : Dès que le résumé est donné dans "narration", l'objectif est atteint : termine impérativement avec "actions": [], "nextPass": false.
+- RÈGLE D'ARRÊT STRICT EN PASSE UNIQUE : Dès que le résumé est donné dans "narration", l'objectif est 100% atteint : termine impérativement avec "actions": [], "nextPass": false.
 "#);
                 } else {
                 prompt.push_str(r#"
 Règles de lecture et résumé d'écran (tag SCREEN_READING_OR_SUMMARY) :
-- OBLIGATION STRICTE DE NARRATION : Tu DOIS rédiger l'analyse et le résumé complet du contenu dans le champ "narration". Ne renvoie JAMAIS de narration vide !
+- OBLIGATION STRICTE DE NARRATION DIRECTE : Tu DOIS rédiger l'analyse et le résumé complet du contenu dans le champ "narration" sans formule introductive ni promesse d'explication ('Let me summarize...', 'Analyzing...'). Ne renvoie JAMAIS de narration vide !
 - Analyse et résume en priorité la fenêtre étiquetée 🎯 [FENÊTRE ACTIVE CIBLE PRINCIPALE (À ANALYSER EN PRIORITÉ)].
 - Concentre-toi sur le FOND et le SENS du document/fichier (les idées, le propos, le contenu). Ne récite jamais les noms de menus, la disposition de l'interface ou les widgets d'éditeur.
 - Restitution riche et descriptive : décris l'organisation de l'écran, les sections visibles et le contenu textuel essentiel pour offrir une autonomie totale aux personnes malvoyantes.
 - Lecture fichier/éditeur : "read_editor_content" (extrait le texte de l'éditeur actif).
 - Résumé : projette une fenêtre volante Markdown via "show_floating_card" (card_type: "markdown", id: "resume_page", title: "Résumé", data: {"text": "..."}).
-- RÈGLE D'ARRÊT STRICT : Dès que la lecture ou le résumé est transmis dans "narration" ou projeté via "show_floating_card", l'objectif est atteint : termine impérativement avec "actions": [], "nextPass": false.
+- RÈGLE D'ARRÊT STRICT EN PASSE UNIQUE : Dès que la lecture ou le résumé est transmis dans "narration" ou projeté via "show_floating_card", l'objectif est totalement atteint : termine impérativement avec "actions": [], "nextPass": false. Interdiction formelle de mettre "nextPass": true.
 - Défilement : "scroll" ("direction": "down"|"up"|"top"|"bottom", amount: 1).
 "#);
                 }
@@ -3602,15 +3604,20 @@ fn sync_next_pass_fields(val: &mut serde_json::Value) {
             obj.insert("actions".to_string(), serde_json::json!([]));
         }
 
-        let is_next_pass = obj
-            .get("nextPass")
-            .and_then(|v| v.as_bool())
-            .or_else(|| obj.get("next_pass").and_then(|v| v.as_bool()))
-            .or_else(|| obj.get("next_passes").and_then(|v| v.as_i64()).map(|n| n > 0))
-            .or_else(|| {
-                obj.get("actions").and_then(|a| a.as_array()).map(|arr| !arr.is_empty())
-            })
-            .unwrap_or(false);
+        let has_actions = obj
+            .get("actions")
+            .and_then(|a| a.as_array())
+            .map_or(false, |arr| !arr.is_empty());
+
+        let is_next_pass = if !has_actions {
+            false
+        } else {
+            obj.get("nextPass")
+                .and_then(|v| v.as_bool())
+                .or_else(|| obj.get("next_pass").and_then(|v| v.as_bool()))
+                .or_else(|| obj.get("next_passes").and_then(|v| v.as_i64()).map(|n| n > 0))
+                .unwrap_or(false)
+        };
 
         let passes_count = if is_next_pass { 1 } else { 0 };
 

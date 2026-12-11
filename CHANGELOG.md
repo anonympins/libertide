@@ -3,6 +3,43 @@
 All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
+## [0.9.8] - 2026-12-11
+
+### 🗃️ Workspace layouts and unconstrained context windows (`fs_util.rs`, `commands.rs`, `local_llm.rs`, `app_settings.rs`, `types.rs`)
+- **Workspace layout snapshots and restoration (`SavedWorkspace`, `SavedWindowEntry`)**:
+  - Added multi-window workspace capture (`capture_current_workspace`), snapshotting window positions, normal rectangles (`WINDOWPLACEMENT`), minimized/maximized states, active document names, and process paths into `workspaces.json`.
+  - Complete workspace restoration engine (`restore_workspace_layout_entry`) applying saved geometries, restoring window placements, and resuming active live subtitle loopbacks.
+  - Autonomous actions `save_workspace_layout` and `restore_workspace_layout` integrated into the conversational LLM reasoning loop with dedicated `CommandTag::WorkspaceLayoutManagement` routing.
+  - Workspace management interface in the Profiles settings tab allowing one-click saving, listing, restoring, and deleting of desktop workspaces.
+- **Removal of artificial token limits and expanded context windows**:
+  - Lifted input and generation token limitations across local GGUF models, expanding default context windows up to 8,192 tokens (configurable up to 16,384 via `LLAMA_CTX_SIZE`).
+  - Adaptive context budgeting calculating available token limits dynamically from the active model capacity, ensuring full document and screen analysis without artificial truncation.
+
+### 📝 Application logging and crash diagnostic system (`logger.rs`, `main.rs`)
+- **Unified runtime logging to `libertide.log` (`init_file_logger`)**:
+  - Implemented low-level process output redirection capturing standard output and standard error across both Rust (`println!`, `eprintln!`) and low-level C CRT runtime streams (`__acrt_iob_func`, `_open_osfhandle`, `_dup2`).
+  - Cross-platform support using asynchronous worker threads: Win32 anonymous pipes on Windows and POSIX `pipe` / `dup2` on Unix/Linux/macOS.
+  - Automatic console code page configuration to UTF-8 (`SetConsoleOutputCP(65001)`).
+- **Dedicated panic hook and diagnostics**:
+  - Installed panic hook intercepting fatal runtime crashes and logging detailed crash information directly into `libertide.log` prior to process exit.
+
+### ℹ️ Credits tab and extended internationalization (`app_settings.rs`, `theme.rs`, `locales/`)
+- **Dedicated credits and attribution tab (`SettingsTab::Credits`)**:
+  - Added an interactive Credits tab in the settings modal showcasing the application version, developer attribution (`anonympins`), and direct links to the GitHub repository.
+  - Technological stack breakdown recognizing Rust, ONNX Runtime, ARASAAC, Lab Streaming Layer, L2CS-Net, and Sherpa-ONNX.
+  - Built-in log viewer launcher copying the active log file to a temporary viewer file and opening it in the default text editor.
+- **Settings translations and accessibility enhancements**:
+  - Added full translation coverage for credits, log inspection, and workspace management across all 9 supported languages.
+
+### 🔄 Integrated GitHub release updater and hot-swap binary deployment (`updater.rs`, `app_ui.rs`, `main.rs`)
+- **Automated GitHub release checks and asset download (`fetch_latest_release`, `download_update_asset`)**:
+  - Integrated background release checker communicating with the GitHub Releases API (`https://api.github.com/repos/.../releases/latest`) using `ureq`.
+  - Asynchronous asset download pipeline providing real-time download speed in MB/s, transferred size, and visual progress bar updates (`AgentEvent::DownloadProgress`).
+- **Hot-swap binary installation (`apply_update_from_file`)**:
+  - Atomic binary replacement handling Windows NTFS file execution locks via `.exe.old` renaming and restoring on error.
+  - Sets proper executable permissions (`0o755`) on Unix platforms.
+  - Manual update button available directly in the overlay header bar and interactive prompt dialogs proposing immediate installation.
+
 ## [0.9.7] - 2026-12-10
 
 ### 🎙️ Microphone barge-in and speech interruption (`main.rs`, `audio.rs`)
