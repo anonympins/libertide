@@ -151,6 +151,15 @@ pub fn find_env_file() -> PathBuf {
     PathBuf::from(".env")
 }
 
+/// Résout l'emplacement du fichier des espaces de travail sauvegardés (workspaces.json)
+pub fn find_workspaces_file() -> PathBuf {
+    let env_file = find_env_file();
+    env_file
+        .parent()
+        .map(|p| p.join("workspaces.json"))
+        .unwrap_or_else(|| PathBuf::from("workspaces.json"))
+}
+
 /// Résout l'emplacement du fichier de configuration des macros (macros.json)
 pub fn find_macros_file() -> PathBuf {
     let env_file = find_env_file();
@@ -474,6 +483,188 @@ pub fn read_folder_summary_and_files(
 }
 
 // ============================================================================
+// Gestion des environnements de travail sauvegardés (Workspace Layouts)
+// ============================================================================
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
+pub struct SavedWindowEntry {
+    pub title: String,
+    pub exe_name: String,
+    pub exe_path: Option<String>,
+    pub rect: [i32; 4],
+    pub is_minimized: bool,
+    pub is_maximized: bool,
+    pub url_or_doc: Option<String>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
+pub struct SavedWorkspace {
+    pub id: String,
+    pub name: String,
+    pub created_at: String,
+    pub windows: Vec<SavedWindowEntry>,
+    pub thumbnail_bmp_b64: Option<String>,
+    pub live_subtitles_active: bool,
+}
+
+/// Charge la liste des environnements de travail enregistrés
+pub fn load_saved_workspaces() -> Vec<SavedWorkspace> {
+    let path = find_workspaces_file();
+    if let Ok(content) = std::fs::read_to_string(&path) {
+        if let Ok(list) = serde_json::from_str::<Vec<SavedWorkspace>>(&content) {
+            return list;
+        }
+    }
+    Vec::new()
+}
+
+/// Sauvegarde la liste complète des environnements de travail sur disque
+pub fn save_all_workspaces_to_disk(list: &[SavedWorkspace]) -> std::io::Result<()> {
+    let path = find_workspaces_file();
+    let json = serde_json::to_string_pretty(list).unwrap_or_default();
+    std::fs::write(path, json)
+}
+
+/// Supprime un environnement de travail sauvegardé par son identifiant
+pub fn delete_saved_workspace(id: &str) -> Result<(), String> {
+    let mut list = load_saved_workspaces();
+    let before = list.len();
+    list.retain(|w| w.id != id);
+    if list.len() < before {
+        save_all_workspaces_to_disk(&list).map_err(|e| e.to_string())
+    } else {
+        Err("Espace de travail introuvable.".to_string())
+    }
+}
+
+/// Capture l'intégralité de l'agencement actuel des fenêtres et des services d'arrière-plan
+pub fn capture_current_workspace(name_override: Option<&str>) -> SavedWorkspace {
+    let now_str = crate::current_time_str();
+    let user_wins = crate::window_util::list_user_windows();
+    let mut windows_entries = Vec::new();
+
+    #[cfg(windows)]
+    {
+        use windows::Win32::Foundation::RECT;
+        use windows::Win32::UI::WindowsAndMessaging::{GetWindowPlacement, GetWindowRect, IsIconic, IsZoomed, WINDOWPLACEMENT};
+
+        for &(hwnd, ref title) in &user_wins {
+            let (_pid, exe_name) = crate::window_util::get_window_process_info(hwnd);
+            let is_min = unsafe { IsIconic(hwnd).as_bool() };
+            let is_max = unsafe { IsZoomed(hwnd).as_bool() };
+
+            let mut r = RECT::default();
+            let rect = if is_min {
+                let mut wp = WINDOWPLACEMENT::default();
+                wp.length = std::mem::size_of::<WINDOWPLACEMENT>() as u32;
+                if unsafe { GetWindowPlacement(hwnd, &mut wp).is_ok() } {
+                    let nr = wp.rcNormalPosition;
+                    [nr.left, nr.top, nr.right, nr.bottom]
+                } else {
+                    [100, 100, 1000, 700]
+                }
+            } else if unsafe { GetWindowRect(hwnd, &mut r).is_ok() } {
+                [r.left, r.top, r.right, r.bottom]
+            } else {
+                [100, 100, 1000, 700]
+            };
+
+            let exe_path = find_executable_in_path(&exe_name).map(|p| p.to_string_lossy().to_string());
+            let url_or_doc = crate::window_util::extract_filename_from_title(title);
+
+            windows_entries.push(SavedWindowEntry {
+                title: title.clone(),
+                exe_name,
+                exe_path,
+                rect,
+                is_minimized: is_min,
+                is_maximized: is_max,
+                url_or_doc,
+            });
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        for (id, title) in &user_wins {
+            let rect = crate::window_util::get_active_window_rect().unwrap_or([100, 100, 1200, 800]);
+            windows_entries.push(SavedWindowEntry {
+                title: title.clone(),
+                exe_name: id.clone(),
+                exe_path: None,
+                rect,
+                is_minimized: false,
+                is_maximized: false,
+                url_or_doc: crate::window_util::extract_filename_from_title(title),
+            });
+        }
+    }
+
+    let generated_name = match name_override {
+        Some(n) if !n.trim().is_empty() => n.trim().to_string(),
+        _ => {
+            // Nom sémantique automatique déduit du faisceau d'applications actives
+            let titles: Vec<&str> = user_wins.iter().map(|(_, t)| t.as_str()).take(3).collect();
+            if titles.is_empty() {
+                "Espace de travail".to_string()
+            } else {
+                let mut names = Vec::new();
+                for t in titles {
+                    let clean = crate::window_util::clean_process_name(t);
+                    let n = if !clean.is_empty() { clean } else { t.chars().take(22).collect() };
+                    if !names.contains(&n) {
+                        names.push(n);
+                    }
+                }
+                format!("Espace : {}", names.join(" & "))
+            }
+        }
+    };
+
+    let id = format!("ws_{}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_millis());
+    let live_subtitles_active = crate::audio::is_live_subtitles_active();
+
+    SavedWorkspace {
+        id,
+        name: generated_name,
+        created_at: now_str,
+        windows: windows_entries,
+        thumbnail_bmp_b64: None,
+        live_subtitles_active,
+    }
+}
+
+/// Restaure fidèlement chaque fenêtre d'un agencement sauvegardé
+pub fn restore_workspace_layout_entry(ws: &SavedWorkspace) -> Result<String, String> {
+    println!("[Workspace] Restauration de l'espace de travail \"{}\" ({} fenêtre(s))...", ws.name, ws.windows.len());
+
+    for win in &ws.windows {
+        #[cfg(windows)]
+        {
+            let user_windows = crate::window_util::list_user_windows();
+            let matched = crate::window_util::find_windows_matching(&win.title, &user_windows, None);
+            if let Some(&hwnd) = matched.first() {
+                let [x, y, r, b] = win.rect;
+                let w = (r - x).max(200);
+                let h = (b - y).max(150);
+                crate::window_util::apply_window_rect(hwnd, x, y, w, h);
+                if win.is_maximized {
+                    unsafe { let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(hwnd, windows::Win32::UI::WindowsAndMessaging::SW_MAXIMIZE); }
+                } else if win.is_minimized {
+                    unsafe { let _ = windows::Win32::UI::WindowsAndMessaging::ShowWindow(hwnd, windows::Win32::UI::WindowsAndMessaging::SW_SHOWMINNOACTIVE); }
+                }
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            crate::window_util::apply_window_rect(&win.title, win.rect[0], win.rect[1], win.rect[2] - win.rect[0], win.rect[3] - win.rect[1]);
+        }
+    }
+
+    Ok(format!("Espace de travail « {} » restauré.", ws.name))
+}
+
+// ============================================================================
 // Coffre-Fort Portable Chiffré & Profils Utilisateurs Mobiles (Zero-Cloud Vault)
 // AES-256-GCM + PBKDF2-HMAC-SHA256 (Pur Rust)
 // ============================================================================
@@ -488,6 +679,8 @@ pub struct UserProfilePackage {
     pub eye_calibration_json: Option<String>,
     pub voice_sample_wav_b64: Option<String>,
     pub knx_aliases: Vec<(String, String)>,
+    #[serde(default)]
+    pub saved_workspaces: Vec<SavedWorkspace>,
 }
 
 const VAULT_MAGIC: &[u8; 8] = b"LBTVAULT";
@@ -902,6 +1095,7 @@ pub fn bundle_current_user_profile(profile_name: &str) -> UserProfilePackage {
         .map(|bytes| crate::ocr::base64_encode(&bytes));
 
     let knx_aliases = crate::home_automation::get_knx_aliases();
+    let saved_workspaces = load_saved_workspaces();
 
     UserProfilePackage {
         profile_name: profile_name.to_string(),
@@ -912,6 +1106,7 @@ pub fn bundle_current_user_profile(profile_name: &str) -> UserProfilePackage {
         eye_calibration_json: eye_calib,
         voice_sample_wav_b64: voice_sample,
         knx_aliases,
+        saved_workspaces,
     }
 }
 
@@ -1008,6 +1203,11 @@ pub fn apply_imported_user_profile(profile: &UserProfilePackage) -> Result<(), S
     // 6. Alias KNX
     if !profile.knx_aliases.is_empty() {
         let _ = crate::home_automation::save_knx_aliases(&profile.knx_aliases);
+    }
+
+    // 7. Espaces de travail
+    if !profile.saved_workspaces.is_empty() {
+        let _ = save_all_workspaces_to_disk(&profile.saved_workspaces);
     }
 
     println!("[Vault] Profil \"{}\" appliqué avec succès !", profile.profile_name);

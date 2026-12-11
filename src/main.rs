@@ -39,6 +39,8 @@ mod eyetracking;
 mod virtual_keyboard;
 mod app_ui;
 mod home_automation;
+mod updater;
+mod logger;
 
 pub use eyetracking::*;
 pub use agent_backend::*;
@@ -1820,6 +1822,7 @@ fn main() -> eframe::Result<()> {
         attach_console_if_available();
         disable_crt_assertion_dialogs();
     }
+    logger::init_file_logger();
     fix_startup_working_directory();
     load_keybindings();
     crate::autostart::register_vault_file_association();
@@ -1841,6 +1844,9 @@ fn main() -> eframe::Result<()> {
 
     crate::scheduler::spawn_proactive_companion_loop(cmd_tx.clone());
     spawn_agent_backend(cmd_rx, cmd_tx.clone(), event_tx.clone(), tts_tx.clone(), llm_config.clone());
+
+    // Vérification asynchrone et discrète des mises à jour sur GitHub
+    updater::spawn_background_update_check(event_tx.clone());
 
     // Préchargement asynchrone du modèle de complétion ONNX pour le clavier virtuel
     {

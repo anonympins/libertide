@@ -68,6 +68,46 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
         if is_request_cancelled(request_id) {
             return "Actions interrompues par une nouvelle consigne.".to_string();
         }
+        if let AgentAction::SaveWorkspaceLayout { name } = action {
+            let ws = crate::fs_util::capture_current_workspace(name.as_deref());
+            let mut all_ws = crate::fs_util::load_saved_workspaces();
+            all_ws.retain(|w| w.id != ws.id);
+            all_ws.insert(0, ws.clone());
+            let _ = crate::fs_util::save_all_workspaces_to_disk(&all_ws);
+            let ws_name = ws.name.clone();
+            if let Ok(mut hist) = ACTION_HISTORY.lock() {
+                hist.push_undo(UndoOperation::CustomPrompt(format!("restaure l'espace {ws_name}")));
+            }
+            feedback.push(format!("Espace de travail « {ws_name} » sauvegardé avec succès. Tout reste intact."));
+        }
+        if let AgentAction::RestoreWorkspaceLayout { name, id } = action {
+            let all_ws = crate::fs_util::load_saved_workspaces();
+            let found = if let Some(i) = id.as_deref().filter(|s| !s.trim().is_empty()) {
+                all_ws.iter().find(|w| w.id == i)
+            } else if let Some(n) = name.as_deref().filter(|s| !s.trim().is_empty()) {
+                let n_low = n.to_lowercase();
+                all_ws.iter().find(|w| w.name.to_lowercase().contains(&n_low))
+            } else {
+                all_ws.first()
+            };
+
+            if let Some(target_ws) = found {
+                match crate::fs_util::restore_workspace_layout_entry(target_ws) {
+                    Ok(msg) => {
+                        if target_ws.live_subtitles_active && !crate::audio::is_live_subtitles_active() {
+                            crate::audio::start_live_subtitles(None);
+                        }
+                        feedback.push(msg);
+                    }
+                    Err(err) => {
+                        feedback.push(format!("Erreur lors de la restauration : {err}"));
+                    }
+                }
+            } else {
+                let n_desc = name.as_deref().unwrap_or("demandé");
+                feedback.push(format!("Aucun espace de travail correspondant à « {n_desc} » trouvé."));
+            }
+        }
         if let AgentAction::OpenApp { name } = action {
             let current_windows = list_user_windows();
             let matched_hwnds = find_windows_matching(name, &current_windows, None);
@@ -2486,6 +2526,8 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
                 crate::home_automation::lock_workstation_os();
                 feedback.push("Session de l'ordinateur verrouillée.".to_string());
             }
+            AgentAction::SaveWorkspaceLayout { .. } => {}
+            AgentAction::RestoreWorkspaceLayout { .. } => {}
         }
     }
 

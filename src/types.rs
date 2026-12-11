@@ -986,6 +986,18 @@ pub enum AgentAction {
     ClearClipboard,
     #[serde(alias = "lock_session", alias = "lock_screen", alias = "lock_workstation", alias = "verrouiller_session", alias = "verrouiller_ecran")]
     LockSession,
+    #[serde(alias = "save_workspace", alias = "sauvegarder_espace", alias = "save_session", alias = "on_verra_plus_tard")]
+    SaveWorkspaceLayout {
+        #[serde(default)]
+        name: Option<String>,
+    },
+    #[serde(alias = "restore_workspace", alias = "restaurer_espace", alias = "charger_espace", alias = "load_workspace")]
+    RestoreWorkspaceLayout {
+        #[serde(default)]
+        name: Option<String>,
+        #[serde(default)]
+        id: Option<String>,
+    },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -1119,6 +1131,14 @@ impl QuickSuggestionItem {
                 }
                 AgentAction::ClearClipboard => Some("Vider le presse-papier".to_string()),
                 AgentAction::LockSession => Some("Verrouiller la session".to_string()),
+                AgentAction::SaveWorkspaceLayout { name } => {
+                    let n = name.as_deref().unwrap_or("actuel");
+                    Some(format!("Sauvegarder l'espace ({n})"))
+                }
+                AgentAction::RestoreWorkspaceLayout { name, .. } => {
+                    let n = name.as_deref().unwrap_or("précédent");
+                    Some(format!("Restaurer l'espace ({n})"))
+                }
                 _ => None,
             },
         }

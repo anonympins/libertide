@@ -839,6 +839,24 @@ impl OverlayApp {
                                         }
                                     });
                                 }
+
+                                let is_credits_active = self.settings_tab == SettingsTab::Credits;
+                                let tab_credits = ui.selectable_label(
+                                    is_credits_active,
+                                    egui::RichText::new(t!("ui.settings_tab_credits"))
+                                        .size(12.0)
+                                        .color(if is_credits_active { theme.accent } else { theme.text_secondary })
+                                        .strong(),
+                                );
+                                let tab_credits_id = ui.make_persistent_id("dwell_tab_credits");
+                                let credits_activated = if !is_credits_active {
+                                    apply_dwell_to_response(ui, &mut self.dwell_state, tab_credits_id, &tab_credits)
+                                } else {
+                                    tab_credits.clicked()
+                                };
+                                if credits_activated || make_widget_accessible_and_activated(ui, &tab_credits, theme.accent) {
+                                    self.settings_tab = SettingsTab::Credits;
+                                }
                             });
                         });
                     });
@@ -3390,11 +3408,12 @@ impl OverlayApp {
                                         let mut channel_count = crate::keyboard_hook::get_bci_channel_count();
                                         let prev_channel_count = channel_count;
                                         ui.horizontal(|ui| {
-                                            ui.label(egui::RichText::new("Canaux actifs").size(11.0).color(Color32::WHITE));
+                                            ui.label(egui::RichText::new(t!("keybindings.bci_active_channels")).size(11.0).color(Color32::WHITE));
+                                            let channels_suffix = t!("keybindings.bci_channels_suffix").to_string();
                                             let slider = egui::Slider::new(&mut channel_count, 1..=crate::keyboard_hook::MAX_BCI_CHANNELS)
-                                                .suffix(" canaux")
+                                                .suffix(channels_suffix)
                                                 .step_by(1.0);
-                                            ui.add(slider).on_hover_text("Nombre de canaux BCI / EMG / EOG échantillonnés et traités en parallèle");
+                                            ui.add(slider).on_hover_text(t!("keybindings.bci_channels_tooltip"));
                                         });
                                         if channel_count != prev_channel_count {
                                             crate::keyboard_hook::set_bci_channel_count(channel_count);
@@ -3405,57 +3424,78 @@ impl OverlayApp {
                                         ui.add_space(4.0);
 
                                         // 2. Routage individuel par canal
-                                        ui.label(egui::RichText::new("Routage individuel des canaux").size(11.0).color(Color32::WHITE).strong());
+                                        ui.label(egui::RichText::new(t!("keybindings.bci_routing_title")).size(11.0).color(Color32::WHITE).strong());
                                         ui.add_space(2.0);
 
-                                        const BCI_AVAILABLE_ACTIONS: &[(Option<crate::types::SwitchKeyEvent>, &str)] = &[
-                                            (None, "Désactivé"),
-                                            (Some(crate::types::SwitchKeyEvent::Select), "Valider (Select)"),
-                                            (Some(crate::types::SwitchKeyEvent::Next), "Suivant (Next)"),
-                                            (Some(crate::types::SwitchKeyEvent::Prev), "Précédent (Prev)"),
-                                            (Some(crate::types::SwitchKeyEvent::Back), "Retour (Back)"),
-                                            (Some(crate::types::SwitchKeyEvent::Escape), "Échap (Escape)"),
-                                            (Some(crate::types::SwitchKeyEvent::GazeClick), "Clic regard"),
-                                            (Some(crate::types::SwitchKeyEvent::ScrollDown), "Défiler bas"),
-                                            (Some(crate::types::SwitchKeyEvent::ScrollUp), "Défiler haut"),
-                                            (Some(crate::types::SwitchKeyEvent::Scroll), "Défilement"),
-                                            (Some(crate::types::SwitchKeyEvent::ToggleSwitch), "Mode contacteur"),
-                                            (Some(crate::types::SwitchKeyEvent::ToggleDictation), "Dictée vocale"),
-                                            (Some(crate::types::SwitchKeyEvent::ToggleVoice), "Synthèse vocale"),
-                                            (Some(crate::types::SwitchKeyEvent::Clear), "Effacer"),
-                                            (Some(crate::types::SwitchKeyEvent::StopSpeech), "Arrêter voix"),
+                                        const BCI_AVAILABLE_ACTIONS: [Option<crate::types::SwitchKeyEvent>; 15] = [
+                                            None,
+                                            Some(crate::types::SwitchKeyEvent::Select),
+                                            Some(crate::types::SwitchKeyEvent::Next),
+                                            Some(crate::types::SwitchKeyEvent::Prev),
+                                            Some(crate::types::SwitchKeyEvent::Back),
+                                            Some(crate::types::SwitchKeyEvent::Escape),
+                                            Some(crate::types::SwitchKeyEvent::GazeClick),
+                                            Some(crate::types::SwitchKeyEvent::ScrollDown),
+                                            Some(crate::types::SwitchKeyEvent::ScrollUp),
+                                            Some(crate::types::SwitchKeyEvent::Scroll),
+                                            Some(crate::types::SwitchKeyEvent::ToggleSwitch),
+                                            Some(crate::types::SwitchKeyEvent::ToggleDictation),
+                                            Some(crate::types::SwitchKeyEvent::ToggleVoice),
+                                            Some(crate::types::SwitchKeyEvent::Clear),
+                                            Some(crate::types::SwitchKeyEvent::StopSpeech),
                                         ];
+
+                                        let get_bci_action_label = |act: Option<crate::types::SwitchKeyEvent>| -> String {
+                                            match act {
+                                                None => t!("keybindings.bci_action_disabled").to_string(),
+                                                Some(crate::types::SwitchKeyEvent::Select) => t!("keybindings.bci_action_select").to_string(),
+                                                Some(crate::types::SwitchKeyEvent::Next) => t!("keybindings.bci_action_next").to_string(),
+                                                Some(crate::types::SwitchKeyEvent::Prev) => t!("keybindings.bci_action_prev").to_string(),
+                                                Some(crate::types::SwitchKeyEvent::Back) => t!("keybindings.bci_action_back").to_string(),
+                                                Some(crate::types::SwitchKeyEvent::Escape) => t!("keybindings.bci_action_escape").to_string(),
+                                                Some(crate::types::SwitchKeyEvent::GazeClick) => t!("keybindings.bci_action_gaze_click").to_string(),
+                                                Some(crate::types::SwitchKeyEvent::ScrollDown) => t!("keybindings.bci_action_scroll_down").to_string(),
+                                                Some(crate::types::SwitchKeyEvent::ScrollUp) => t!("keybindings.bci_action_scroll_up").to_string(),
+                                                Some(crate::types::SwitchKeyEvent::Scroll) => t!("keybindings.bci_action_scroll").to_string(),
+                                                Some(crate::types::SwitchKeyEvent::ToggleSwitch) => t!("keybindings.bci_action_toggle_switch").to_string(),
+                                                Some(crate::types::SwitchKeyEvent::ToggleDictation) => t!("keybindings.bci_action_toggle_dictation").to_string(),
+                                                Some(crate::types::SwitchKeyEvent::ToggleVoice) => t!("keybindings.bci_action_toggle_voice").to_string(),
+                                                Some(crate::types::SwitchKeyEvent::Clear) => t!("keybindings.bci_action_clear").to_string(),
+                                                Some(crate::types::SwitchKeyEvent::StopSpeech) => t!("keybindings.bci_action_stop_speech").to_string(),
+                                            }
+                                        };
 
                                         for ch in 0..channel_count {
                                             let cur_type = crate::keyboard_hook::get_bci_channel_type(ch);
                                             let cur_action = crate::keyboard_hook::get_bci_channel_action(ch);
 
                                             ui.horizontal(|ui| {
-                                                ui.label(egui::RichText::new(format!("Canal {}", ch + 1)).size(10.5).strong().color(theme.accent));
+                                                ui.label(egui::RichText::new(t!("keybindings.bci_channel_num", num = ch + 1)).size(10.5).strong().color(theme.accent));
 
                                                 let type_label = match cur_type {
-                                                    crate::keyboard_hook::BciSignalType::Emg => "💪 EMG",
-                                                    crate::keyboard_hook::BciSignalType::EogBlink => "👁 EOG",
+                                                    crate::keyboard_hook::BciSignalType::Emg => t!("keybindings.bci_type_emg").to_string(),
+                                                    crate::keyboard_hook::BciSignalType::EogBlink => t!("keybindings.bci_type_eog").to_string(),
                                                 };
                                                 egui::ComboBox::from_id_salt(format!("combo_bci_ch_{ch}_type"))
-                                                    .selected_text(type_label)
+                                                    .selected_text(&type_label)
                                                     .width(85.0)
                                                     .show_ui(ui, |ui| {
-                                                        if ui.selectable_label(cur_type == crate::keyboard_hook::BciSignalType::Emg, "💪 EMG (muscle)").clicked() {
+                                                        if ui.selectable_label(cur_type == crate::keyboard_hook::BciSignalType::Emg, t!("keybindings.bci_type_emg_full")).clicked() {
                                                             crate::keyboard_hook::set_bci_channel_type(ch, crate::keyboard_hook::BciSignalType::Emg);
                                                         }
-                                                        if ui.selectable_label(cur_type == crate::keyboard_hook::BciSignalType::EogBlink, "👁 EOG (clignement)").clicked() {
+                                                        if ui.selectable_label(cur_type == crate::keyboard_hook::BciSignalType::EogBlink, t!("keybindings.bci_type_eog_full")).clicked() {
                                                             crate::keyboard_hook::set_bci_channel_type(ch, crate::keyboard_hook::BciSignalType::EogBlink);
                                                         }
                                                     });
 
-                                                let action_label = BCI_AVAILABLE_ACTIONS.iter().find(|(act, _)| *act == cur_action).map(|(_, l)| *l).unwrap_or("Désactivé");
+                                                let action_label = get_bci_action_label(cur_action);
                                                 egui::ComboBox::from_id_salt(format!("combo_bci_ch_{ch}_action"))
-                                                    .selected_text(action_label)
+                                                    .selected_text(&action_label)
                                                     .width(135.0)
                                                     .show_ui(ui, |ui| {
-                                                        for &(act, label) in BCI_AVAILABLE_ACTIONS {
-                                                            if ui.selectable_label(cur_action == act, label).clicked() {
+                                                        for &act in &BCI_AVAILABLE_ACTIONS {
+                                                            let label = get_bci_action_label(act);
+                                                            if ui.selectable_label(cur_action == act, &label).clicked() {
                                                                 crate::keyboard_hook::set_bci_channel_action(ch, act);
                                                             }
                                                         }
@@ -3493,12 +3533,12 @@ impl OverlayApp {
                                         let mut blink_th = crate::keyboard_hook::get_bci_blink_threshold();
                                         let prev_blink_th = blink_th;
                                         ui.horizontal(|ui| {
-                                            ui.label(egui::RichText::new("Seuil EOG").size(11.0).color(Color32::WHITE));
+                                            ui.label(egui::RichText::new(t!("keybindings.bci_eog_threshold")).size(11.0).color(Color32::WHITE));
                                             let slider = egui::Slider::new(&mut blink_th, 0.010..=0.400)
                                                 .step_by(0.005)
                                                 .custom_formatter(|v, _| format!("{:.3}", v));
-                                            ui.add(slider).on_hover_text("Seuil d'amplitude pour détecter un clignement volontaire");
-                                            let def_blink_btn = ui.small_button("Défaut");
+                                            ui.add(slider).on_hover_text(t!("keybindings.bci_eog_threshold_tooltip"));
+                                            let def_blink_btn = ui.small_button(t!("keybindings.bci_eog_default"));
                                             let def_blink_id = ui.make_persistent_id("dwell_default_bci_blink_th");
                                             if def_blink_btn.clicked() || apply_dwell_to_response(ui, &mut self.dwell_state, def_blink_id, &def_blink_btn) {
                                                 blink_th = 0.080;
@@ -3513,11 +3553,13 @@ impl OverlayApp {
                                         let (mut min_ms, mut max_ms) = crate::keyboard_hook::get_bci_blink_window_ms();
                                         let (prev_min_ms, prev_max_ms) = (min_ms, max_ms);
                                         ui.horizontal(|ui| {
-                                            ui.label(egui::RichText::new("Fenêtre EOG").size(11.0).color(Color32::WHITE));
-                                            let slider_min = egui::Slider::new(&mut min_ms, 80..=500).suffix(" ms min");
-                                            ui.add(slider_min).on_hover_text("Durée minimale pour exclure les clignements réflexes involontaires");
-                                            let slider_max = egui::Slider::new(&mut max_ms, (min_ms + 50)..=1500).suffix(" ms max");
-                                            ui.add(slider_max).on_hover_text("Durée maximale pour exclure les fermetures prolongées des yeux");
+                                            ui.label(egui::RichText::new(t!("keybindings.bci_eog_window")).size(11.0).color(Color32::WHITE));
+                                            let min_suffix = t!("keybindings.bci_eog_min_suffix").to_string();
+                                            let slider_min = egui::Slider::new(&mut min_ms, 80..=500).suffix(min_suffix);
+                                            ui.add(slider_min).on_hover_text(t!("keybindings.bci_eog_min_tooltip"));
+                                            let max_suffix = t!("keybindings.bci_eog_max_suffix").to_string();
+                                            let slider_max = egui::Slider::new(&mut max_ms, (min_ms + 50)..=1500).suffix(max_suffix);
+                                            ui.add(slider_max).on_hover_text(t!("keybindings.bci_eog_max_tooltip"));
                                         });
                                         if min_ms != prev_min_ms || max_ms != prev_max_ms {
                                             crate::keyboard_hook::set_bci_blink_window_ms(min_ms, max_ms);
@@ -4524,6 +4566,89 @@ impl OverlayApp {
                                 );
                                 ui.add_space(6.0);
 
+                                // 0. Espaces de travail et dispositions sauvegardées
+                                egui::Frame::new()
+                                    .fill(theme.control_bg)
+                                    .stroke(egui::Stroke::new(1.0, theme.border_subtle))
+                                    .corner_radius(egui::CornerRadius::same(8))
+                                    .inner_margin(egui::Margin::symmetric(10, 8))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.label(egui::RichText::new("🗃️ Espaces de travail sauvegardés").size(11.5).color(Color32::WHITE).strong());
+                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                let save_ws_btn = ui.button(egui::RichText::new("💾 Sauvegarder l'espace actuel").strong().color(theme.accent));
+                                                let save_ws_id = ui.make_persistent_id("dwell_save_current_workspace_btn");
+                                                if make_widget_accessible_and_activated(ui, &save_ws_btn, theme.accent)
+                                                    || apply_dwell_to_response(ui, &mut self.dwell_state, save_ws_id, &save_ws_btn)
+                                                {
+                                                    let new_ws = crate::fs_util::capture_current_workspace(None);
+                                                    let mut all_ws = crate::fs_util::load_saved_workspaces();
+                                                    all_ws.insert(0, new_ws.clone());
+                                                    let _ = crate::fs_util::save_all_workspaces_to_disk(&all_ws);
+                                                    self.vault_status_message = Some((format!("Espace « {} » sauvegardé.", new_ws.name), false));
+                                                    play_earcon(Earcon::Success);
+                                                }
+                                            });
+                                        });
+                                        ui.add_space(4.0);
+
+                                        let all_ws = crate::fs_util::load_saved_workspaces();
+                                        if all_ws.is_empty() {
+                                            ui.label(egui::RichText::new("Aucun espace sauvegardé. Dites « Laisse tomber pour l'instant » ou cliquez ci-dessus pour préserver vos fenêtres.").size(10.5).italics().color(theme.text_secondary));
+                                        } else {
+                                            let mut ws_to_restore = None;
+                                            let mut ws_to_delete = None;
+
+                                            for ws in &all_ws {
+                                                ui.horizontal(|ui| {
+                                                    ui.label(egui::RichText::new(format!("📁 {}", ws.name)).size(11.0).color(theme.accent).strong());
+                                                    ui.label(egui::RichText::new(format!("({} fenêtre(s) · {})", ws.windows.len(), ws.created_at)).size(10.0).color(theme.text_secondary));
+
+                                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                        let del_btn = ui.small_button("🗑").on_hover_text("Supprimer cet espace de travail");
+                                                        let del_id = ui.make_persistent_id(format!("dwell_del_ws_{}", ws.id));
+                                                        if make_widget_accessible_and_activated(ui, &del_btn, theme.accent)
+                                                            || apply_dwell_to_response(ui, &mut self.dwell_state, del_id, &del_btn)
+                                                        {
+                                                            ws_to_delete = Some(ws.id.clone());
+                                                        }
+
+                                                        let restore_btn = ui.small_button(egui::RichText::new("Restaurer").strong().color(Color32::from_rgb(0, 230, 118)));
+                                                        let rest_id = ui.make_persistent_id(format!("dwell_restore_ws_{}", ws.id));
+                                                        if make_widget_accessible_and_activated(ui, &restore_btn, theme.accent)
+                                                            || apply_dwell_to_response(ui, &mut self.dwell_state, rest_id, &restore_btn)
+                                                        {
+                                                            ws_to_restore = Some(ws.clone());
+                                                        }
+                                                    });
+                                                });
+                                                ui.add_space(2.0);
+                                            }
+
+                                            if let Some(ws) = ws_to_restore {
+                                                match crate::fs_util::restore_workspace_layout_entry(&ws) {
+                                                    Ok(msg) => {
+                                                        self.vault_status_message = Some((msg, false));
+                                                        play_earcon(Earcon::Success);
+                                                    }
+                                                    Err(err) => {
+                                                        self.vault_status_message = Some((err, true));
+                                                        play_earcon(Earcon::Error);
+                                                    }
+                                                }
+                                            }
+
+                                            if let Some(del_id) = ws_to_delete {
+                                                let _ = crate::fs_util::delete_saved_workspace(&del_id);
+                                                play_earcon(Earcon::Success);
+                                            }
+                                        }
+                                    });
+
+                                ui.add_space(6.0);
+                                ui.separator();
+                                ui.add_space(6.0);
+
                                 // 1. Clés USB et coffres détectés
                                 egui::Frame::new()
                                     .fill(theme.control_bg)
@@ -4708,6 +4833,122 @@ impl OverlayApp {
                                 ui.horizontal(|ui| {
                                     let close_btn = ui.button(t!("ui.btn_close"));
                                     let close_id = ui.make_persistent_id("dwell_close_vault_tab");
+                                    if make_widget_accessible_and_activated(ui, &close_btn, theme.accent)
+                                        || apply_dwell_to_response(ui, &mut self.dwell_state, close_id, &close_btn)
+                                    {
+                                        self.show_api_key_modal = false;
+                                    }
+                                });
+                            }
+                            SettingsTab::Credits => {
+                                ui.label(
+                                    egui::RichText::new(t!("credits.title"))
+                                        .size(12.0)
+                                        .color(theme.accent)
+                                        .strong(),
+                                );
+                                ui.add_space(2.0);
+                                ui.label(
+                                    egui::RichText::new(t!("credits.desc"))
+                                        .size(10.5)
+                                        .color(theme.text_secondary),
+                                );
+                                ui.add_space(6.0);
+
+                                egui::Frame::new()
+                                    .fill(theme.control_bg)
+                                    .stroke(egui::Stroke::new(1.0, theme.border_subtle))
+                                    .corner_radius(egui::CornerRadius::same(8))
+                                    .inner_margin(egui::Margin::symmetric(10, 8))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.label(egui::RichText::new(t!("credits.app_label")).size(11.0).color(Color32::WHITE).strong());
+                                            ui.label(egui::RichText::new(format!("Libertide v{}", env!("CARGO_PKG_VERSION"))).size(11.0).color(theme.accent).strong());
+                                        });
+                                        ui.add_space(2.0);
+                                        ui.horizontal(|ui| {
+                                            ui.label(egui::RichText::new(t!("credits.author_label")).size(11.0).color(Color32::WHITE).strong());
+                                            ui.label(egui::RichText::new("anonympins").size(11.0).color(theme.text_primary));
+                                        });
+                                        ui.add_space(4.0);
+                                        ui.horizontal(|ui| {
+                                            let repo_btn = ui.button(t!("credits.btn_github"));
+                                            let repo_id = ui.make_persistent_id("dwell_open_github_repo");
+                                            if make_widget_accessible_and_activated(ui, &repo_btn, theme.accent)
+                                                || apply_dwell_to_response(ui, &mut self.dwell_state, repo_id, &repo_btn)
+                                            {
+                                                crate::automation::open_browser_smart("https://github.com/anonympins/libertide");
+                                            }
+                                        });
+                                    });
+
+                                ui.add_space(8.0);
+                                ui.label(
+                                    egui::RichText::new(t!("credits.tech_title"))
+                                        .size(11.5)
+                                        .color(Color32::WHITE)
+                                        .strong(),
+                                );
+                                ui.add_space(2.0);
+
+                                egui::Frame::new()
+                                    .fill(theme.control_bg)
+                                    .stroke(egui::Stroke::new(1.0, theme.border_subtle))
+                                    .corner_radius(egui::CornerRadius::same(8))
+                                    .inner_margin(egui::Margin::symmetric(10, 8))
+                                    .show(ui, |ui| {
+                                        ui.label(egui::RichText::new(t!("credits.tech_lang")).size(10.5).color(theme.text_secondary));
+                                        ui.label(egui::RichText::new(t!("credits.tech_models")).size(10.5).color(theme.text_secondary));
+                                        ui.label(egui::RichText::new(t!("credits.tech_aac")).size(10.5).color(theme.text_secondary));
+                                        ui.label(egui::RichText::new(t!("credits.tech_gaze_bci")).size(10.5).color(theme.text_secondary));
+                                    });
+
+                                ui.add_space(8.0);
+                                ui.separator();
+                                ui.add_space(6.0);
+
+                                ui.label(
+                                    egui::RichText::new(t!("credits.log_title"))
+                                        .size(11.5)
+                                        .color(Color32::WHITE)
+                                        .strong(),
+                                );
+                                ui.add_space(2.0);
+
+                                egui::Frame::new()
+                                    .fill(theme.control_bg)
+                                    .stroke(egui::Stroke::new(1.0, theme.border_subtle))
+                                    .corner_radius(egui::CornerRadius::same(8))
+                                    .inner_margin(egui::Margin::symmetric(10, 8))
+                                    .show(ui, |ui| {
+                                        let log_path = crate::logger::get_log_file_path();
+
+                                        ui.label(egui::RichText::new(t!("credits.log_location", path = log_path.display())).size(10.0).color(theme.text_secondary));
+                                        ui.add_space(4.0);
+
+                                        let open_log_btn = ui.button(egui::RichText::new(t!("credits.btn_open_log")).strong().color(theme.accent));
+                                        let open_log_id = ui.make_persistent_id("dwell_open_log_file_btn");
+                                        if make_widget_accessible_and_activated(ui, &open_log_btn, theme.accent)
+                                            || apply_dwell_to_response(ui, &mut self.dwell_state, open_log_id, &open_log_btn)
+                                        {
+                                            let view_path = std::env::temp_dir().join("libertide_view.log");
+                                            let target_path = if log_path.exists() && std::fs::copy(&log_path, &view_path).is_ok() {
+                                                view_path
+                                            } else if !log_path.exists() {
+                                                let _ = std::fs::write(&log_path, format!("--- Démarrage de Libertide (v{}) ---\n", env!("CARGO_PKG_VERSION")));
+                                                log_path
+                                            } else {
+                                                log_path
+                                            };
+                                            let _ = crate::fs_util::open_path_with_default_app(&target_path.to_string_lossy());
+                                            play_earcon(Earcon::Success);
+                                        }
+                                    });
+
+                                ui.add_space(8.0);
+                                ui.horizontal(|ui| {
+                                    let close_btn = ui.button(t!("ui.btn_close"));
+                                    let close_id = ui.make_persistent_id("dwell_close_credits_tab");
                                     if make_widget_accessible_and_activated(ui, &close_btn, theme.accent)
                                         || apply_dwell_to_response(ui, &mut self.dwell_state, close_id, &close_btn)
                                     {

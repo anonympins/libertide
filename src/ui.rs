@@ -2083,11 +2083,6 @@ pub unsafe fn mute_other_audio_sessions() -> usize {
 }
 
 #[cfg(windows)]
-pub unsafe fn unmute_other_audio_sessions() -> usize {
-    unduck_other_audio_sessions()
-}
-
-#[cfg(windows)]
 pub fn is_external_audio_playing() -> bool {
     unsafe {
         let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
