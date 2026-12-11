@@ -4566,6 +4566,89 @@ impl OverlayApp {
                                 );
                                 ui.add_space(6.0);
 
+                                // 0. Espaces de travail et dispositions sauvegardées
+                                egui::Frame::new()
+                                    .fill(theme.control_bg)
+                                    .stroke(egui::Stroke::new(1.0, theme.border_subtle))
+                                    .corner_radius(egui::CornerRadius::same(8))
+                                    .inner_margin(egui::Margin::symmetric(10, 8))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.label(egui::RichText::new("🗃️ Espaces de travail sauvegardés").size(11.5).color(Color32::WHITE).strong());
+                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                let save_ws_btn = ui.button(egui::RichText::new("💾 Sauvegarder l'espace actuel").strong().color(theme.accent));
+                                                let save_ws_id = ui.make_persistent_id("dwell_save_current_workspace_btn");
+                                                if make_widget_accessible_and_activated(ui, &save_ws_btn, theme.accent)
+                                                    || apply_dwell_to_response(ui, &mut self.dwell_state, save_ws_id, &save_ws_btn)
+                                                {
+                                                    let new_ws = crate::fs_util::capture_current_workspace(None);
+                                                    let mut all_ws = crate::fs_util::load_saved_workspaces();
+                                                    all_ws.insert(0, new_ws.clone());
+                                                    let _ = crate::fs_util::save_all_workspaces_to_disk(&all_ws);
+                                                    self.vault_status_message = Some((format!("Espace « {} » sauvegardé.", new_ws.name), false));
+                                                    play_earcon(Earcon::Success);
+                                                }
+                                            });
+                                        });
+                                        ui.add_space(4.0);
+
+                                        let all_ws = crate::fs_util::load_saved_workspaces();
+                                        if all_ws.is_empty() {
+                                            ui.label(egui::RichText::new("Aucun espace sauvegardé. Dites « Laisse tomber pour l'instant » ou cliquez ci-dessus pour préserver vos fenêtres.").size(10.5).italics().color(theme.text_secondary));
+                                        } else {
+                                            let mut ws_to_restore = None;
+                                            let mut ws_to_delete = None;
+
+                                            for ws in &all_ws {
+                                                ui.horizontal(|ui| {
+                                                    ui.label(egui::RichText::new(format!("📁 {}", ws.name)).size(11.0).color(theme.accent).strong());
+                                                    ui.label(egui::RichText::new(format!("({} fenêtre(s) · {})", ws.windows.len(), ws.created_at)).size(10.0).color(theme.text_secondary));
+
+                                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                        let del_btn = ui.small_button("🗑").on_hover_text("Supprimer cet espace de travail");
+                                                        let del_id = ui.make_persistent_id(format!("dwell_del_ws_{}", ws.id));
+                                                        if make_widget_accessible_and_activated(ui, &del_btn, theme.accent)
+                                                            || apply_dwell_to_response(ui, &mut self.dwell_state, del_id, &del_btn)
+                                                        {
+                                                            ws_to_delete = Some(ws.id.clone());
+                                                        }
+
+                                                        let restore_btn = ui.small_button(egui::RichText::new("Restaurer").strong().color(Color32::from_rgb(0, 230, 118)));
+                                                        let rest_id = ui.make_persistent_id(format!("dwell_restore_ws_{}", ws.id));
+                                                        if make_widget_accessible_and_activated(ui, &restore_btn, theme.accent)
+                                                            || apply_dwell_to_response(ui, &mut self.dwell_state, rest_id, &restore_btn)
+                                                        {
+                                                            ws_to_restore = Some(ws.clone());
+                                                        }
+                                                    });
+                                                });
+                                                ui.add_space(2.0);
+                                            }
+
+                                            if let Some(ws) = ws_to_restore {
+                                                match crate::fs_util::restore_workspace_layout_entry(&ws) {
+                                                    Ok(msg) => {
+                                                        self.vault_status_message = Some((msg, false));
+                                                        play_earcon(Earcon::Success);
+                                                    }
+                                                    Err(err) => {
+                                                        self.vault_status_message = Some((err, true));
+                                                        play_earcon(Earcon::Error);
+                                                    }
+                                                }
+                                            }
+
+                                            if let Some(del_id) = ws_to_delete {
+                                                let _ = crate::fs_util::delete_saved_workspace(&del_id);
+                                                play_earcon(Earcon::Success);
+                                            }
+                                        }
+                                    });
+
+                                ui.add_space(6.0);
+                                ui.separator();
+                                ui.add_space(6.0);
+
                                 // 1. Clés USB et coffres détectés
                                 egui::Frame::new()
                                     .fill(theme.control_bg)

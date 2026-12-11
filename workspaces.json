@@ -1,0 +1,81 @@
+[
+  {
+    "id": "ws_1797011601873",
+    "name": "Espace : Barre des tâches & GitHub Desktop & (5) Xenia Dia Live @ Beach Set | Melodic Techno & Progressive House DJ Mix - YouTube - Google Chrome",
+    "created_at": "18:53",
+    "windows": [
+      {
+        "title": "Barre des tâches",
+        "exe_name": "explorer.exe",
+        "exe_path": "C:\\Windows\\explorer.exe",
+        "rect": [
+          0,
+          1528,
+          2560,
+          1600
+        ],
+        "is_minimized": false,
+        "is_maximized": false,
+        "url_or_doc": null
+      },
+      {
+        "title": "GitHub Desktop",
+        "exe_name": "GitHubDesktop.exe",
+        "exe_path": "C:\\Users\\robin\\AppData\\Local\\GitHubDesktop\\githubdesktop.EXE",
+        "rect": [
+          -11,
+          0,
+          1454,
+          1005
+        ],
+        "is_minimized": false,
+        "is_maximized": false,
+        "url_or_doc": null
+      },
+      {
+        "title": "(5) Xenia Dia Live @ Beach Set | Melodic Techno & Progressive House DJ Mix - YouTube - Google Chrome",
+        "exe_name": "chrome.exe",
+        "exe_path": null,
+        "rect": [
+          -11,
+          -11,
+          2571,
+          1539
+        ],
+        "is_minimized": false,
+        "is_maximized": true,
+        "url_or_doc": null
+      },
+      {
+        "title": "app_settings.rs – local_llm.rs",
+        "exe_name": "idea64.exe",
+        "exe_path": "C:\\Program Files\\JetBrains\\IntelliJ IDEA 2026.2.2\\bin\\idea64.exe",
+        "rect": [
+          -11,
+          -11,
+          2571,
+          1539
+        ],
+        "is_minimized": false,
+        "is_maximized": true,
+        "url_or_doc": "local_llm.rs"
+      },
+      {
+        "title": "Explorateur de fichiers",
+        "exe_name": "explorer.exe",
+        "exe_path": "C:\\Windows\\explorer.exe",
+        "rect": [
+          0,
+          0,
+          2560,
+          1600
+        ],
+        "is_minimized": false,
+        "is_maximized": false,
+        "url_or_doc": null
+      }
+    ],
+    "thumbnail_bmp_b64": null,
+    "live_subtitles_active": false
+  }
+]

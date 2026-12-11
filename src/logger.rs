@@ -27,6 +27,7 @@ mod sys {
     pub const STD_ERROR_HANDLE: u32 = 0xFFFFFFF4;  // -12i32 as u32
     pub const INVALID_HANDLE_VALUE: *mut c_void = -1isize as *mut c_void;
     pub const DUPLICATE_SAME_ACCESS: u32 = 0x00000002;
+    pub const CP_UTF8: u32 = 65001;
 
     pub const O_WRONLY: i32 = 0x0001;
     pub const O_BINARY: i32 = 0x8000;
@@ -39,6 +40,8 @@ mod sys {
             lpPipeAttributes: *mut c_void,
             nSize: u32,
         ) -> i32;
+        pub fn SetConsoleOutputCP(wCodePageID: u32) -> i32;
+        pub fn SetConsoleCP(wCodePageID: u32) -> i32;
         pub fn SetStdHandle(nStdHandle: u32, hHandle: *mut c_void) -> i32;
         pub fn GetStdHandle(nStdHandle: u32) -> *mut c_void;
         pub fn ReadFile(
@@ -145,6 +148,10 @@ pub fn init_file_logger() {
 
     #[cfg(windows)]
     unsafe {
+        // Bascule la console Windows (entrée et sortie) en UTF-8 natif
+        let _ = sys::SetConsoleOutputCP(sys::CP_UTF8);
+        let _ = sys::SetConsoleCP(sys::CP_UTF8);
+
         let orig_stdout = sys::GetStdHandle(sys::STD_OUTPUT_HANDLE);
         let orig_stderr = sys::GetStdHandle(sys::STD_ERROR_HANDLE);
         let cur_proc = sys::GetCurrentProcess();
