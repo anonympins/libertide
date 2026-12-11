@@ -1,0 +1,183 @@
+use std::io::Write;
+use std::path::{Path, PathBuf};
+
+/// Renvoie le chemin du fichier journal situé au même niveau que l'exécutable
+pub fn get_log_file_path() -> PathBuf {
+    if let Ok(exe_path) = std::env::current_exe() {
+        if let Some(dir) = exe_path.parent() {
+            return dir.join("last_run.log");
+        }
+    }
+    PathBuf::from("last_run.log")
+}
+
+#[cfg(windows)]
+mod sys {
+    use std::ffi::c_void;
+
+    pub const STD_OUTPUT_HANDLE: u32 = 0xFFFFFFF5; // -11i32 as u32
+    pub const STD_ERROR_HANDLE: u32 = 0xFFFFFFF4;  // -12i32 as u32
+    pub const INVALID_HANDLE_VALUE: *mut c_void = -1isize as *mut c_void;
+
+    extern "system" {
+        pub fn CreatePipe(
+            hReadPipe: *mut *mut c_void,
+            hWritePipe: *mut *mut c_void,
+            lpPipeAttributes: *mut c_void,
+            nSize: u32,
+        ) -> i32;
+        pub fn SetStdHandle(nStdHandle: u32, hHandle: *mut c_void) -> i32;
+        pub fn GetStdHandle(nStdHandle: u32) -> *mut c_void;
+        pub fn ReadFile(
+            hFile: *mut c_void,
+            lpBuffer: *mut u8,
+            nNumberOfBytesToRead: u32,
+            lpNumberOfBytesRead: *mut u32,
+            lpOverlapped: *mut c_void,
+        ) -> i32;
+        pub fn WriteFile(
+            hFile: *mut c_void,
+            lpBuffer: *const u8,
+            nNumberOfBytesToWrite: u32,
+            lpNumberOfBytesWritten: *mut u32,
+            lpOverlapped: *mut c_void,
+        ) -> i32;
+        pub fn CloseHandle(hObject: *mut c_void) -> i32;
+    }
+
+    extern "C" {
+        pub fn _open_osfhandle(osfhandle: isize, flags: i32) -> i32;
+        pub fn _dup2(fd1: i32, fd2: i32) -> i32;
+    }
+}
+
+#[cfg(not(windows))]
+extern "C" {
+    #[link_name = "pipe"]
+    fn libc_pipe(pipefd: *mut i32) -> i32;
+    #[link_name = "dup"]
+    fn libc_dup(fd: i32) -> i32;
+    #[link_name = "dup2"]
+    fn libc_dup2(oldfd: i32, newfd: i32) -> i32;
+    #[link_name = "close"]
+    fn libc_close(fd: i32) -> i32;
+    #[link_name = "read"]
+    fn libc_read(fd: i32, buf: *mut u8, count: usize) -> isize;
+    #[link_name = "write"]
+    fn libc_write(fd: i32, buf: *const u8, count: usize) -> isize;
+}
+
+fn setup_panic_hook() {
+    let prev_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        eprintln!("[Panique] Une erreur critique est survenue : {info}");
+        prev_hook(info);
+    }));
+}
+
+/// Initialise la capture des sorties pour tracer le dernier run de l'application
+pub fn init_file_logger() {
+    let log_path = get_log_file_path();
+    let mut file = match std::fs::File::create(&log_path) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("[Journal] Impossible de créer le fichier journal : {e}");
+            return;
+        }
+    };
+
+    let _ = writeln!(file, "--- Démarrage de Libertide (v{}) ---", env!("CARGO_PKG_VERSION"));
+    let _ = file.flush();
+
+    #[cfg(windows)]
+    unsafe {
+        let orig_stdout = sys::GetStdHandle(sys::STD_OUTPUT_HANDLE);
+        let orig_stderr = sys::GetStdHandle(sys::STD_ERROR_HANDLE);
+
+        let mut read_pipe = std::ptr::null_mut();
+        let mut write_pipe = std::ptr::null_mut();
+
+        if sys::CreatePipe(&mut read_pipe, &mut write_pipe, std::ptr::null_mut(), 65536) != 0 {
+            let _ = sys::SetStdHandle(sys::STD_OUTPUT_HANDLE, write_pipe);
+            let _ = sys::SetStdHandle(sys::STD_ERROR_HANDLE, write_pipe);
+
+            let crt_fd = sys::_open_osfhandle(write_pipe as isize, 0);
+            if crt_fd >= 0 {
+                let _ = sys::_dup2(crt_fd, 1);
+                let _ = sys::_dup2(crt_fd, 2);
+            }
+
+            let fallback_out = if !orig_stdout.is_null() && orig_stdout != sys::INVALID_HANDLE_VALUE {
+                orig_stdout
+            } else if !orig_stderr.is_null() && orig_stderr != sys::INVALID_HANDLE_VALUE {
+                orig_stderr
+            } else {
+                std::ptr::null_mut()
+            };
+
+            let read_pipe_raw = read_pipe as usize;
+            let fallback_out_raw = fallback_out as usize;
+
+            std::thread::Builder::new()
+                .name("file_logger".to_string())
+                .spawn(move || {
+                    let r_pipe = read_pipe_raw as *mut std::ffi::c_void;
+                    let o_handle = fallback_out_raw as *mut std::ffi::c_void;
+                    let mut buf = [0u8; 4096];
+
+                    loop {
+                        let mut read_bytes: u32 = 0;
+                        let ok = sys::ReadFile(r_pipe, buf.as_mut_ptr(), buf.len() as u32, &mut read_bytes, std::ptr::null_mut());
+                        if ok == 0 || read_bytes == 0 {
+                            break;
+                        }
+                        let chunk = &buf[..read_bytes as usize];
+                        let _ = file.write_all(chunk);
+                        let _ = file.flush();
+
+                        if !o_handle.is_null() && o_handle != sys::INVALID_HANDLE_VALUE {
+                            let mut written: u32 = 0;
+                            sys::WriteFile(o_handle, chunk.as_ptr(), chunk.len() as u32, &mut written, std::ptr::null_mut());
+                        }
+                    }
+                    sys::CloseHandle(r_pipe);
+                })
+                .ok();
+        }
+    }
+
+    #[cfg(not(windows))]
+    unsafe {
+        let mut fds = [0i32; 2];
+        if libc_pipe(fds.as_mut_ptr()) == 0 {
+            let orig_out = libc_dup(1);
+            let _ = libc_dup2(fds[1], 1);
+            let _ = libc_dup2(fds[1], 2);
+            let _ = libc_close(fds[1]);
+
+            let read_fd = fds[0];
+            std::thread::Builder::new()
+                .name("file_logger".to_string())
+                .spawn(move || {
+                    let mut buf = [0u8; 4096];
+                    loop {
+                        let n = libc_read(read_fd, buf.as_mut_ptr(), buf.len());
+                        if n <= 0 {
+                            break;
+                        }
+                        let chunk = &buf[..n as usize];
+                        let _ = file.write_all(chunk);
+                        let _ = file.flush();
+
+                        if orig_out >= 0 {
+                            let _ = libc_write(orig_out, chunk.as_ptr(), chunk.len());
+                        }
+                    }
+                })
+                .ok();
+        }
+    }
+
+    setup_panic_hook();
+    println!("[Journal] Fichier de log initialisé : {}", log_path.display());
+}

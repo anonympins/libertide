@@ -175,6 +175,78 @@ pub fn render_attached_file_chip(ui: &mut egui::Ui, path: &std::path::Path, them
 }
 
 impl OverlayApp {
+    /// Déclenche la recherche et l'installation de mise à jour depuis GitHub
+    pub fn trigger_app_update(&self) {
+        println!("[Mise à jour] Déclenchement manuel de la mise à jour depuis l'interface...");
+        let event_tx = self.event_sender.clone();
+        std::thread::Builder::new()
+            .name("app_updater".to_string())
+            .spawn(move || {
+                let _ = event_tx.send(AgentEvent::DownloadProgress {
+                    label: "Recherche de mise à jour sur GitHub...".to_string(),
+                    percent: 5.0,
+                    downloaded_mb: 0.0,
+                    total_mb: 0.0,
+                    speed_mb_s: 0.0,
+                });
+
+                match crate::updater::fetch_latest_release(None) {
+                    Ok(Some(release)) => {
+                        let _ = event_tx.send(AgentEvent::DownloadProgress {
+                            label: format!("Téléchargement de Libertide v{}", release.version),
+                            percent: 10.0,
+                            downloaded_mb: 0.0,
+                            total_mb: 0.0,
+                            speed_mb_s: 0.0,
+                        });
+
+                        match crate::updater::download_update_asset(&release, Some(event_tx.clone())) {
+                            Ok(path) => {
+                                match crate::updater::apply_update_from_file(&path) {
+                                    Ok(()) => {
+                                        let msg = format!(
+                                            "✅ Mise à jour vers **v{}** installée. Veuillez redémarrer Libertide.",
+                                            release.version
+                                        );
+                                        let _ = event_tx.send(AgentEvent::ReplaceNarration {
+                                            text: msg,
+                                            quick_suggestions: Vec::new(),
+                                        });
+                                        crate::overlay::play_earcon(crate::overlay::Earcon::Success);
+                                    }
+                                    Err(e) => {
+                                        let _ = event_tx.send(AgentEvent::ReplaceNarration {
+                                            text: format!("❌ Erreur d'installation : {e}"),
+                                            quick_suggestions: Vec::new(),
+                                        });
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                let _ = event_tx.send(AgentEvent::ReplaceNarration {
+                                    text: format!("❌ Échec du téléchargement : {e}"),
+                                    quick_suggestions: Vec::new(),
+                                });
+                            }
+                        }
+                    }
+                    Ok(None) => {
+                        let _ = event_tx.send(AgentEvent::ReplaceNarration {
+                            text: "Libertide est déjà à jour dans sa version la plus récente.".to_string(),
+                            quick_suggestions: Vec::new(),
+                        });
+                    }
+                    Err(e) => {
+                        let _ = event_tx.send(AgentEvent::ReplaceNarration {
+                            text: format!("❌ Erreur lors de la vérification : {e}"),
+                            quick_suggestions: Vec::new(),
+                        });
+                    }
+                }
+            })
+            .ok();
+    }
+
     /// Traite l'échantillonnage et le positionnement du regard via l'Eye-Tracker
     pub fn process_gaze_tick(
         &mut self,
@@ -291,9 +363,14 @@ impl OverlayApp {
                 AgentEvent::DownloadProgress { label, percent, downloaded_mb, total_mb, speed_mb_s } => {
                     if percent >= 100.0 {
                         if let Some(prev) = self.active_download.take() {
+                            let size_info = if prev.total_mb > 0.0 {
+                                format!(" ({:.1} Mo)", prev.total_mb)
+                            } else {
+                                String::new()
+                            };
                             self.chat_history.push(ChatEntry {
                                 role: ChatRole::Agent,
-                                text: format!("✅ Téléchargement terminé : **{}** ({:.1} Mo). Prêt à l'emploi.", prev.label, prev.total_mb),
+                                text: format!("✅ Téléchargement terminé : **{}**{size_info}. Prêt à l'emploi.", prev.label),
                                 timestamp: current_time_str(),
                                 quick_suggestions: Vec::new(),
                                 screen_size_kb: None,
@@ -2719,6 +2796,20 @@ impl OverlayApp {
                     if self.handle_accessible_widget(ui, &min_btn, &t!("ui.btn_minimize"), Some(&t!("roles.button")), theme.accent) {
                         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                     }
+
+                    let update_tooltip = "Vérifier les mises à jour GitHub";
+                    let update_btn = ui.add(
+                        egui::Button::new(
+                            egui::RichText::new("🔄")
+                                .size(10.5)
+                                .color(egui::Color32::from_rgb(200, 215, 230)),
+                        )
+                            .min_size(egui::vec2(20.0, 18.0))
+                            .corner_radius(egui::CornerRadius::same(4)),
+                    ).on_hover_text(update_tooltip);
+                    if update_btn.clicked() {
+                        self.trigger_app_update();
+                    }
                 });
             });
         });
@@ -4011,6 +4102,8 @@ impl OverlayApp {
                             let last_user_idx = self.chat_history.iter().rposition(|e| e.role == ChatRole::User);
                             let last_agent_idx = self.chat_history.iter().rposition(|e| e.role == ChatRole::Agent);
                             let mut clicked_quick_suggestion: Option<String> = None;
+                            let mut trigger_update_from_suggestion = false;
+                            let mut dismiss_update_suggestion = false;
                             let mut request_stop_speaking = false;
                             let mut speak_message: Option<String> = None;
                             let agent_display_name = self.current_agent_model_display_name();
@@ -4202,6 +4295,7 @@ impl OverlayApp {
 
                                     if !entry.quick_suggestions.is_empty() {
                                         ui.add_space(4.0);
+                                        let is_update_prompt = entry.text.contains("Souhaitez-vous installer la mise à jour maintenant ?");
                                         ui.horizontal_wrapped(|ui| {
                                             for (sug_idx, sug) in entry.quick_suggestions.iter().enumerate() {
                                                 if let Some(clean_label) = sug.to_display_string() {
@@ -4221,7 +4315,13 @@ impl OverlayApp {
                                                     let sug_dwell_id = ui.make_persistent_id(format!("dwell_quick_sug_{idx}_{sug_idx}"));
                                                     let is_quick_hit = make_widget_accessible_and_activated(ui, &resp, theme.accent);
                                                     if apply_dwell_to_response(ui, dwell_state, sug_dwell_id, &resp) || is_quick_hit {
-                                                        clicked_quick_suggestion = Some(clean_label.to_string());
+                                                        if is_update_prompt && sug_idx == 0 {
+                                                            trigger_update_from_suggestion = true;
+                                                        } else if is_update_prompt && sug_idx == 1 {
+                                                            dismiss_update_suggestion = true;
+                                                        } else {
+                                                            clicked_quick_suggestion = Some(clean_label.to_string());
+                                                        }
                                                     }
                                                 }
                                             }
@@ -4231,7 +4331,16 @@ impl OverlayApp {
                                 ui.add_space(if is_highlighted { 8.0 } else { 5.0 });
                             }
 
-                            if let Some(prompt) = clicked_quick_suggestion {
+                            if trigger_update_from_suggestion {
+                                if let Some(e) = self.chat_history.iter_mut().find(|e| e.text.contains("Souhaitez-vous installer la mise à jour maintenant ?")) {
+                                    e.quick_suggestions.clear();
+                                }
+                                self.trigger_app_update();
+                            } else if dismiss_update_suggestion {
+                                if let Some(e) = self.chat_history.iter_mut().find(|e| e.text.contains("Souhaitez-vous installer la mise à jour maintenant ?")) {
+                                    e.quick_suggestions.clear();
+                                }
+                            } else if let Some(prompt) = clicked_quick_suggestion {
                                 self.submit_prompt(prompt);
                             }
 
