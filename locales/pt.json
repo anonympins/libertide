@@ -603,7 +603,15 @@
     "emergency": "urgencia,urgência,emergencia,emergência,socorro,ambulancia,192,112,ajuda",
     "cognitive_clarity": "explica simples,mais facil,mais fácil,passo a passo",
     "greetings": "ola,olá,bom dia,boa noite,obrigado,muito obrigado,adeus,tchau",
-    "identity": "quem e voce,quem é você,o que voce faz,como se chama"
+    "identity": "quem e voce,quem é você,o que voce faz,como se chama",
+    "home_automation": "luz,luzes,persiana,persianas,aquecimento,clima,climatizacao,climatização,lampada,lâmpada,tomada,cama hospitalar,knx,automacao,automação,home assistant",
+    "autostart": "inicio automatico,início automático,autostart,inicializacao automatica",
+    "privacy_shield": "area de transferencia,área de transferência,limpar area de transferencia,bloquear sessao,bloquear sessão,bloquear tela",
+    "undo_redo": "desfazer,refazer,desfaz,refaz,undo,redo",
+    "save_file": "salvar,salva,gravar,grava,save",
+    "copy_paste": "copiar,copia,colar,cola,copy,paste",
+    "select_all": "selecionar tudo,seleciona tudo,select all",
+    "show_desktop": "mostrar area de trabalho,mostrar área de trabalho,desktop"
   },
   "home_automation": {
     "tab_desc": "Controle domótico local direto (Home Assistant, KNX-IP, BACnet/IP, Matter, Zigbee).",

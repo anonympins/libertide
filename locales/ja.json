@@ -603,7 +603,15 @@
     "emergency": "緊急,救急,119,助けて,sos",
     "cognitive_clarity": "分かりやすく,簡単に,一歩ずつ",
     "greetings": "こんにちは,おはよう,こんばんは,ありがとう,さようなら,おやすみ",
-    "identity": "あなた誰,何ができるの,名前は"
+    "identity": "あなた誰,何ができるの,名前は",
+    "home_automation": "照明,電気,明かり,シャッター,ブラインド,暖房,エアコン,空調,ランプ,コンセント,介護ベッド,ベッド,knx,スマートホーム,home assistant",
+    "autostart": "自動起動,オートスタート,スタートアップ,autostart",
+    "privacy_shield": "クリップボード,クリップボード消去,画面ロック,セッションロック",
+    "undo_redo": "元に戻す,やり直し,取り消し,アンドゥ,リドゥ,undo,redo",
+    "save_file": "保存,セーブ,上書き保存,save",
+    "copy_paste": "コピー,貼り付け,ペースト,copy,paste",
+    "select_all": "すべて選択,全選択,select all",
+    "show_desktop": "デスクトップを表示,デスクトップ,show desktop"
   },
   "home_automation": {
     "tab_desc": "直接ローカルスマートホーム制御 (Home Assistant, KNX-IP, BACnet/IP, Matter, Zigbee)。",

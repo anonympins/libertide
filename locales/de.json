@@ -608,7 +608,15 @@
     "emergency": "notfall,notruf,rettung,krankenwagen,112,hilfe",
     "cognitive_clarity": "einfach erklären,einfacher,schritt für schritt",
     "greetings": "hallo,guten morgen,guten abend,danke,dankeschön,tschuess,tschüss",
-    "identity": "wer bist du,wer hat dich gemacht,was kannst du"
+    "identity": "wer bist du,wer hat dich gemacht,was kannst du",
+    "home_automation": "licht,lichter,rollladen,rollläden,jalousie,jalousien,heizung,klima,klimaanlage,lampe,steckdose,pflegebett,knx,hausautomation,home assistant",
+    "autostart": "autostart,automatischer start,systemstart",
+    "privacy_shield": "zwischenablage,zwischenablage leeren,sitzung sperren,bildschirm sperren",
+    "undo_redo": "rückgängig,ruckgangig,wiederholen,undo,redo",
+    "save_file": "speichern,speichere,sichern,save",
+    "copy_paste": "kopieren,kopiere,einfügen,einfugen,copy,paste",
+    "select_all": "alles auswählen,alles auswahlen,select all",
+    "show_desktop": "desktop anzeigen,desktop,schreibtisch anzeigen"
   },
   "home_automation": {
     "tab_desc": "Direkte lokale Hausautomationssteuerung (Home Assistant, KNX-IP, BACnet/IP, Matter, Zigbee).",

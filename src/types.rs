@@ -616,6 +616,7 @@ pub enum AgentEvent {
     VoicePromptReady(String),
     WhisperReady,
     TtsFinished,
+    BargeInTriggered,
     ScreenPayloadSize(f32),
     TwitchChatReceived(TwitchMessage),
     TwitchSearchResults(Vec<TwitchChannelItem>),

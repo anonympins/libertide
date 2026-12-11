@@ -608,7 +608,15 @@
     "emergency": "emergency,ambulance,911,112,help,sos,medical emergency",
     "cognitive_clarity": "explain simply,simple,easier,step by step,slow down",
     "greetings": "hello,hi,good morning,good evening,thanks,thank you,goodbye,bye,good night,how are you",
-    "identity": "who are you,who made you,what can you do,what are your features,what is your name"
+    "identity": "who are you,who made you,what can you do,what are your features,what is your name",
+    "home_automation": "light,lights,shutter,shutters,blind,blinds,heating,climate,thermostat,lamp,plug,hospital bed,bed,knx,smart home,home assistant",
+    "autostart": "autostart,auto start,startup,launch at startup,start on boot",
+    "privacy_shield": "clipboard,clear clipboard,empty clipboard,lock session,lock screen,lock computer",
+    "undo_redo": "undo,revert,redo,repeat action",
+    "save_file": "save,save file,save document",
+    "copy_paste": "copy,copy text,paste,paste text",
+    "select_all": "select all,highlight all",
+    "show_desktop": "show desktop,desktop,minimize all"
   },
   "home_automation": {
     "tab_desc": "Direct local home automation control (Home Assistant, KNX-IP, BACnet/IP, Matter, Zigbee).",

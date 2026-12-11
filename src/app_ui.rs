@@ -327,6 +327,11 @@ impl OverlayApp {
                         }
                         if new_status == AgentStatus::Listening {
                             self.is_recording = true;
+                        } else if new_status == AgentStatus::Speaking {
+                            // Duplex intégral : le microphone reste actif pendant la parole pour permettre le barge-in
+                            if !self.mic_manually_disabled && self.continuous_mode && !self.is_recording && self.whisper_ready {
+                                self.start_recording(Some(ctx), false);
+                            }
                         } else if new_status == AgentStatus::Idle && !self.is_recording {
                             self.is_recording = false;
                             if self.dictation_mode && self.switch_access_mode {
@@ -356,6 +361,12 @@ impl OverlayApp {
                         }
                     }
                 }
+                AgentEvent::BargeInTriggered => {
+                    println!("[Barge-In] Interruption vocale naturelle par l'utilisateur ! Arrêt immédiat de la parole.");
+                    self.stop_speaking();
+                    self.status = AgentStatus::Listening;
+                    ctx.request_repaint();
+                }
                 AgentEvent::ScreenPayloadSize(kb) => {
                     if let Some(entry) = self.chat_history.iter_mut().rev().find(|e| e.role == ChatRole::User) {
                         entry.screen_size_kb = Some(kb);
@@ -363,18 +374,28 @@ impl OverlayApp {
                 }
                 AgentEvent::NarrationStart => {
                     self.is_streaming_narration = true;
+                    self.is_narration_placeholder = false;
                     crate::ui::request_audio_duck();
                     if !self.user_scrolled_up {
                         self.auto_scroll_to_bottom = true;
                     }
-                    self.chat_history.push(ChatEntry {
-                        role: ChatRole::Agent,
-                        text: String::new(),
-                        timestamp: current_time_str(),
-                        quick_suggestions: Vec::new(),
-                        screen_size_kb: None,
-                        attached_file: None,
+                    let already_has_reusable_agent_box = self.chat_history.last().map_or(false, |last| {
+                        last.role == ChatRole::Agent && (last.text.is_empty() || self.is_narration_placeholder)
                     });
+                    if already_has_reusable_agent_box {
+                        if let Some(last) = self.chat_history.last_mut() {
+                            last.text.clear();
+                        }
+                    } else {
+                        self.chat_history.push(ChatEntry {
+                            role: ChatRole::Agent,
+                            text: String::new(),
+                            timestamp: current_time_str(),
+                            quick_suggestions: Vec::new(),
+                            screen_size_kb: None,
+                            attached_file: None,
+                        });
+                    }
                 }
                 AgentEvent::NarrationChunk(chunk) => {
                     if !self.user_scrolled_up {
@@ -383,11 +404,19 @@ impl OverlayApp {
                     if self.is_streaming_narration {
                         if let Some(last) = self.chat_history.last_mut() {
                             if matches!(last.role, ChatRole::Agent) {
+                                if self.is_narration_placeholder {
+                                    last.text.clear();
+                                    self.is_narration_placeholder = false;
+                                }
                                 last.text.push_str(&chunk);
                             }
                         }
                     } else if let Some(last) = self.chat_history.last_mut() {
                         if matches!(last.role, ChatRole::Agent) {
+                            if self.is_narration_placeholder {
+                                last.text.clear();
+                                self.is_narration_placeholder = false;
+                            }
                             last.text.push_str(&chunk);
                         } else {
                             self.chat_history.push(ChatEntry {
@@ -416,6 +445,7 @@ impl OverlayApp {
                         self.auto_scroll_to_bottom = true;
                     }
                     self.is_streaming_narration = false;
+                    self.is_narration_placeholder = false;
 
                     if text.trim().is_empty() && quick_suggestions.is_empty() {
                         continue;
@@ -535,14 +565,24 @@ impl OverlayApp {
                     ctx.request_repaint();
                 }
                 AgentEvent::SilentNarration(full_text) => {
-                    self.chat_history.push(ChatEntry {
-                        role: ChatRole::Agent,
-                        text: full_text,
-                        timestamp: current_time_str(),
-                        quick_suggestions: Vec::new(),
-                        screen_size_kb: None,
-                        attached_file: None,
-                    });
+                    let mut updated = false;
+                    if self.is_streaming_narration {
+                        if let Some(last) = self.chat_history.last_mut().filter(|e| e.role == ChatRole::Agent) {
+                            last.text = full_text.clone();
+                            self.is_narration_placeholder = true;
+                            updated = true;
+                        }
+                    }
+                    if !updated {
+                        self.chat_history.push(ChatEntry {
+                            role: ChatRole::Agent,
+                            text: full_text,
+                            timestamp: current_time_str(),
+                            quick_suggestions: Vec::new(),
+                            screen_size_kb: None,
+                            attached_file: None,
+                        });
+                    }
                 }
                 AgentEvent::TranscriptionPartial(text) => {
                     if self.voice_is_recording_sample {
@@ -1639,6 +1679,12 @@ impl OverlayApp {
             && is_libertide_focused;
 
         if escape_triggered {
+            if self.status == AgentStatus::EmergencyStopped {
+                self.is_hidden = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                return;
+            }
+
             self.last_switch_input = Instant::now();
             self.stop_speaking();
             ctx.memory_mut(|m| {
@@ -3124,43 +3170,45 @@ impl OverlayApp {
                                 }
 
                                 // 2. Micro
-                                let mic_id = ui.make_persistent_id("dwell_btn_mic");
-                                let mic_prog = self.dwell_state.get_progress(mic_id);
-                                let (mic_icon, mic_sub, mic_color, mic_hover) = if self.is_recording {
-                                    ("🔴", t!("ui.btn_mic_stop").to_string(), Some(egui::Color32::from_rgb(235, 60, 60)), Some(egui::Color32::from_rgb(255, 85, 85)))
-                                } else {
-                                    ("🎙", t!("ui.btn_mic").to_string(), Some(egui::Color32::from_rgb(215, 55, 55)), Some(egui::Color32::from_rgb(240, 75, 75)))
-                                };
-                                let mic_raw_tip = t!("ui.btn_mic_tooltip").to_string();
-                                let mic_tooltip = if mic_raw_tip.contains("[R]") || mic_raw_tip.contains("(R)") {
-                                    mic_raw_tip
-                                } else {
-                                    format!("{mic_raw_tip} [R]")
-                                };
-                                let mic_resp = render_accessible_icon_button(
-                                    ui,
-                                    mic_icon,
-                                    &mic_sub,
-                                    &mic_tooltip,
-                                    self.is_recording,
-                                    mic_prog,
-                                    mic_color,
-                                    mic_hover,
-                                );
-                                let (mic_dwell, _) = self.dwell_state.update(mic_id, mic_resp.hovered());
-                                if mic_resp.has_focus() {
-                                    mic_resp.scroll_to_me(Some(egui::Align::Center));
-                                    self.narrate_focused_widget(mic_resp.id, &mic_sub, Some(&t!("roles.button")));
-                                }
-                                let is_mic_key = mic_resp.has_focus() && ui.input(|i| {
-                                    i.events.iter().any(|ev| match ev {
-                                        egui::Event::Key { key, pressed: true, repeat: false, .. } => *key == egui::Key::Space || *key == egui::Key::Enter,
-                                        egui::Event::Text(t) => t == " " || t == "\n" || t == "\r",
-                                        _ => false,
-                                    })
-                                });
-                                if mic_resp.clicked() || mic_dwell || is_mic_key {
-                                    self.toggle_recording(Some(ui.ctx()));
+                                if self.should_show_mic_button() {
+                                    let mic_id = ui.make_persistent_id("dwell_btn_mic");
+                                    let mic_prog = self.dwell_state.get_progress(mic_id);
+                                    let (mic_icon, mic_sub, mic_color, mic_hover) = if self.is_recording {
+                                        ("🔴", t!("ui.btn_mic_stop").to_string(), Some(egui::Color32::from_rgb(235, 60, 60)), Some(egui::Color32::from_rgb(255, 85, 85)))
+                                    } else {
+                                        ("🎙", t!("ui.btn_mic").to_string(), Some(egui::Color32::from_rgb(215, 55, 55)), Some(egui::Color32::from_rgb(240, 75, 75)))
+                                    };
+                                    let mic_raw_tip = t!("ui.btn_mic_tooltip").to_string();
+                                    let mic_tooltip = if mic_raw_tip.contains("[R]") || mic_raw_tip.contains("(R)") {
+                                        mic_raw_tip
+                                    } else {
+                                        format!("{mic_raw_tip} [R]")
+                                    };
+                                    let mic_resp = render_accessible_icon_button(
+                                        ui,
+                                        mic_icon,
+                                        &mic_sub,
+                                        &mic_tooltip,
+                                        self.is_recording,
+                                        mic_prog,
+                                        mic_color,
+                                        mic_hover,
+                                    );
+                                    let (mic_dwell, _) = self.dwell_state.update(mic_id, mic_resp.hovered());
+                                    if mic_resp.has_focus() {
+                                        mic_resp.scroll_to_me(Some(egui::Align::Center));
+                                        self.narrate_focused_widget(mic_resp.id, &mic_sub, Some(&t!("roles.button")));
+                                    }
+                                    let is_mic_key = mic_resp.has_focus() && ui.input(|i| {
+                                        i.events.iter().any(|ev| match ev {
+                                            egui::Event::Key { key, pressed: true, repeat: false, .. } => *key == egui::Key::Space || *key == egui::Key::Enter,
+                                            egui::Event::Text(t) => t == " " || t == "\n" || t == "\r",
+                                            _ => false,
+                                        })
+                                    });
+                                    if mic_resp.clicked() || mic_dwell || is_mic_key {
+                                        self.toggle_recording(Some(ui.ctx()));
+                                    }
                                 }
 
                                 // 2b. Sous-titres en direct
@@ -4804,7 +4852,7 @@ impl OverlayApp {
         }
     }
 
-    pub fn process_floating_cards(&mut self, ctx: &egui::Context, theme: &ThemeColors) {
+    pub fn process_floating_cards(&mut self, ctx: &egui::Context, _theme: &ThemeColors) {
         let mut submitted_card_prompts = Vec::new();
         let mut card_speech = None;
         let prev_card_count = self.floating_cards.len();

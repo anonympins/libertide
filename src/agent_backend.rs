@@ -1366,7 +1366,7 @@ pub fn spawn_agent_backend(
     cmd_tx: UnboundedSender<AgentCommand>,
     event_tx: StdSender<AgentEvent>,
     tts_tx: StdSender<TtsCommand>,
-    llm_config: LlmConfig,
+    _llm_config: LlmConfig,
 ) {
     let bg_tts_tx = tts_tx.clone();
     let scheduler_cmd_tx = cmd_tx.clone();
@@ -1426,6 +1426,18 @@ pub fn spawn_agent_backend(
 
                         current_task = Some(tokio::spawn(async move {
                             if is_request_cancelled(request_id) {
+                                return;
+                            }
+                            if let Some(fast_feedback) = crate::intent::try_execute_fast_action(&prompt) {
+                                println!("[Backend Tokio] Action rapide exécutée immédiatement (0 appel LLM) : {}", fast_feedback);
+                                if is_request_cancelled(request_id) { return; }
+                                let _ = event_tx.send(AgentEvent::ScreenPayloadSize(0.0));
+                                let _ = event_tx.send(AgentEvent::ReplaceNarration {
+                                    text: fast_feedback.clone(),
+                                    quick_suggestions: Vec::new(),
+                                });
+                                let _ = task_tts_tx.send(TtsCommand::Speak(fast_feedback));
+                                let _ = event_tx.send(AgentEvent::StatusChanged(AgentStatus::Idle));
                                 return;
                             }
                             if let Some(cli_feedback) = try_execute_direct_cli(&prompt) {

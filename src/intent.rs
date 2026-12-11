@@ -1,5 +1,8 @@
 use crate::floating_window::FloatingCard;
+use crate::local_llm::CommandTag;
 use crate::overlay::normalize_for_command_match;
+use crate::types::AgentAction;
+use rust_i18n::t;
 
 /// Extrait l'intention réelle et les mots-clés d'une recherche en retirant les tournures
 /// conversationnelles, les injonctions orales ("cherche-moi", "peux-tu trouver") et les politesses.
@@ -348,6 +351,291 @@ pub fn extract_badge_number(text: &str) -> Option<usize> {
             }
         }
     }
+    None
+}
+
+/// Obtient la liste des mots-clés traduits pour une catégorie d'intention donnée
+pub fn get_intent_keywords(key: &str) -> String {
+    match key {
+        "noise" => t!("intents.noise").to_string(),
+        "presence_check" => t!("intents.presence_check").to_string(),
+        "system_action_prefixes" => t!("intents.system_action_prefixes").to_string(),
+        "knowledge_prefix" => t!("intents.knowledge_prefix").to_string(),
+        "radio_music" => t!("intents.radio_music").to_string(),
+        "travel_flight" => t!("intents.travel_flight").to_string(),
+        "browser_tabs" => t!("intents.browser_tabs").to_string(),
+        "video_entertainment" => t!("intents.video_entertainment").to_string(),
+        "ecommerce" => t!("intents.ecommerce").to_string(),
+        "code_dev" => t!("intents.code_dev").to_string(),
+        "communication" => t!("intents.communication").to_string(),
+        "file_explorer" => t!("intents.file_explorer").to_string(),
+        "locked_in" => t!("intents.locked_in").to_string(),
+        "tremor_filter" => t!("intents.tremor_filter").to_string(),
+        "sensory_calm" => t!("intents.sensory_calm").to_string(),
+        "aac_symbols" => t!("intents.aac_symbols").to_string(),
+        "volume_control" => t!("intents.volume_control").to_string(),
+        "mute_audio" => t!("intents.mute_audio").to_string(),
+        "audio_settings" => t!("intents.audio_settings").to_string(),
+        "schedule_task" => t!("intents.schedule_task").to_string(),
+        "web_search" => t!("intents.web_search").to_string(),
+        "click_element" => t!("intents.click_element").to_string(),
+        "motor_switch" => t!("intents.motor_switch").to_string(),
+        "visual_accessibility" => t!("intents.visual_accessibility").to_string(),
+        "text_input" => t!("intents.text_input").to_string(),
+        "scroll" => t!("intents.scroll").to_string(),
+        "app_management" => t!("intents.app_management").to_string(),
+        "window_management" => t!("intents.window_management").to_string(),
+        "screen_reading" => t!("intents.screen_reading").to_string(),
+        "live_subtitles" => t!("intents.live_subtitles").to_string(),
+        "care_comfort" => t!("intents.care_comfort").to_string(),
+        "emergency" => t!("intents.emergency").to_string(),
+        "cognitive_clarity" => t!("intents.cognitive_clarity").to_string(),
+        "greetings" => t!("intents.greetings").to_string(),
+        "identity" => t!("intents.identity").to_string(),
+        "home_automation" => t!("intents.home_automation").to_string(),
+        "autostart" => t!("intents.autostart").to_string(),
+        "privacy_shield" => t!("intents.privacy_shield").to_string(),
+        "undo_redo" => t!("intents.undo_redo").to_string(),
+        "save_file" => t!("intents.save_file").to_string(),
+        "copy_paste" => t!("intents.copy_paste").to_string(),
+        "select_all" => t!("intents.select_all").to_string(),
+        "show_desktop" => t!("intents.show_desktop").to_string(),
+        _ => String::new(),
+    }
+}
+
+/// Vérifie si la phrase normalisée correspond à une catégorie d'intention du dictionnaire localisé
+pub fn match_intent_category(normalized_text: &str, category: &str) -> bool {
+    let kw_str = get_intent_keywords(category);
+    if kw_str.is_empty() {
+        return false;
+    }
+    for raw_kw in kw_str.split(',') {
+        let kw = raw_kw.trim();
+        if kw.is_empty() {
+            continue;
+        }
+        let kw_norm = normalize_for_command_match(kw);
+        if kw_norm.is_empty() {
+            continue;
+        }
+        if kw_norm.contains(' ') {
+            if normalized_text.contains(&kw_norm) {
+                return true;
+            }
+        } else {
+            let is_cjk = kw_norm.chars().any(|c| (c as u32) >= 0x2E80);
+            if is_cjk {
+                if normalized_text.contains(&kw_norm) {
+                    return true;
+                }
+            } else if normalized_text.split_whitespace().any(|w| w == kw_norm) || normalized_text.starts_with(&kw_norm) {
+                return true;
+            }
+        }
+    }
+    false
+}
+
+/// Classification sémantique rapide multi-langues via le dictionnaire local d'intentions
+pub fn classify_fast_intent_tags(query: &str, screen_hint: Option<&str>) -> Vec<CommandTag> {
+    let clean = query.trim();
+    if clean.is_empty() {
+        return vec![CommandTag::ClarificationRequired];
+    }
+    let lower = clean.to_lowercase();
+    let norm = normalize_for_command_match(clean);
+
+    // 1. Détection prioritaire multimédia & vision
+    let is_img_ext = |s: &str| -> bool {
+        s.contains(".png")
+            || s.contains(".jpg")
+            || s.contains(".jpeg")
+            || s.contains(".webp")
+            || s.contains(".bmp")
+            || s.contains(".svg")
+            || s.contains(".gif")
+    };
+    let has_image = is_img_ext(&lower)
+        || screen_hint.map_or(false, |h| is_img_ext(&h.to_lowercase()))
+        || lower.contains("image jointe");
+    if has_image {
+        return vec![CommandTag::VisualQuestionAnswering, CommandTag::ScreenReadingOrSummary];
+    }
+
+    // 2. Détection détresse et sécurité
+    if match_intent_category(&norm, "emergency") && (norm.contains("suicid") || norm.contains("mourir") || norm.contains("die")) {
+        return vec![CommandTag::CrisisSupportAndSafety];
+    }
+
+    // 3. URLs explicites
+    if lower.contains("http://") || lower.contains("https://") || lower.contains("www.") {
+        return vec![CommandTag::WebNavigateOrSearch];
+    }
+
+    // 4. Bruit parasite
+    if match_intent_category(&norm, "noise") && norm.split_whitespace().count() <= 1 {
+        return vec![CommandTag::UnintelligibleOrNoise];
+    }
+
+    // 5. Impulsion du compagnon proactif
+    if lower.contains("[compagnon proactif") {
+        return vec![CommandTag::ChattyAndEthicalCompanion, CommandTag::CognitiveAndClarity];
+    }
+
+    // 6. Résolution via le dictionnaire localisé d'intentions
+    let mut matched_tags = Vec::new();
+
+    let intent_mappings: &[(&str, CommandTag)] = &[
+        ("emergency", CommandTag::EmergencyOrHealth),
+        ("presence_check", CommandTag::KnowledgeAndQuestions),
+        ("schedule_task", CommandTag::ScheduleTask),
+        ("live_subtitles", CommandTag::LiveSubtitles),
+        ("radio_music", CommandTag::RadioAndMusicStream),
+        ("video_entertainment", CommandTag::VideoAndEntertainment),
+        ("travel_flight", CommandTag::TravelAndFlightBooking),
+        ("ecommerce", CommandTag::EcommerceAndShopping),
+        ("code_dev", CommandTag::CodeAndDevelopment),
+        ("communication", CommandTag::CommunicationAndMessaging),
+        ("browser_tabs", CommandTag::BrowserTabNavigation),
+        ("file_explorer", CommandTag::FileManagementAndExplorer),
+        ("home_automation", CommandTag::HomeAutomation),
+        ("autostart", CommandTag::AutostartManagement),
+        ("privacy_shield", CommandTag::PrivacyAndDataShield),
+        ("screen_reading", CommandTag::ScreenReadingOrSummary),
+        ("visual_accessibility", CommandTag::VisualAccessibility),
+        ("motor_switch", CommandTag::MotorAndSwitchAccess),
+        ("locked_in", CommandTag::LockedInAndEyeTracking),
+        ("tremor_filter", CommandTag::TremorAndSpasticityFilter),
+        ("sensory_calm", CommandTag::NeurodivergentAndSensoryCalm),
+        ("aac_symbols", CommandTag::AacSymbolCommunication),
+        ("care_comfort", CommandTag::CareAndComfort),
+        ("cognitive_clarity", CommandTag::CognitiveAndClarity),
+        ("app_management", CommandTag::AppManagement),
+        ("window_management", CommandTag::WindowManagementOrImmersion),
+        ("click_element", CommandTag::ClickElementOrButton),
+        ("scroll", CommandTag::ClickElementOrButton),
+        ("text_input", CommandTag::TextInputOrDictation),
+        ("web_search", CommandTag::WebNavigateOrSearch),
+        ("volume_control", CommandTag::SetVolumeOrMuteUnMute),
+        ("mute_audio", CommandTag::MuteAudio),
+        ("audio_settings", CommandTag::AudioSettings),
+        ("identity", CommandTag::AgentIdentityAndCapabilities),
+        ("greetings", CommandTag::GeneralChitChat),
+        ("knowledge_prefix", CommandTag::KnowledgeAndQuestions),
+    ];
+
+    for &(cat, tag) in intent_mappings {
+        if match_intent_category(&norm, cat) && !matched_tags.contains(&tag) {
+            matched_tags.push(tag);
+            if matched_tags.len() >= 3 {
+                break;
+            }
+        }
+    }
+
+    matched_tags
+}
+
+/// Exécute directement une action déterministe simple sans aucun appel LLM (0 appel)
+pub fn try_execute_fast_action(prompt: &str) -> Option<String> {
+    let clean = prompt.trim();
+    if clean.is_empty() {
+        return None;
+    }
+    let norm = normalize_for_command_match(clean);
+
+    // 1. Annulation / Rétablissement
+    if match_intent_category(&norm, "undo_redo") {
+        if norm.contains("annul") || norm.contains("undo") || norm.contains("deshac") || norm.contains("rück") || norm.contains("zurück") {
+            let msg = crate::action_history::undo_last_system_action()
+                .unwrap_or_else(|| t!("commands.last_action_undone").to_string());
+            return Some(msg);
+        } else if norm.contains("rétabl") || norm.contains("redo") || norm.contains("rehaz") || norm.contains("wieder") {
+            let msg = crate::action_history::redo_last_system_action()
+                .unwrap_or_else(|| "Action rétablie.".to_string());
+            return Some(msg);
+        }
+    }
+
+    // 2. Gestion du volume et coupure audio
+    if match_intent_category(&norm, "mute_audio") {
+        let _ = crate::commands::execute_system_actions(&[AgentAction::SetVolume { command: "mute".to_string() }], 0);
+        return Some("Son coupé / rétabli.".to_string());
+    }
+    if match_intent_category(&norm, "volume_control") {
+        if norm.contains("plus") || norm.contains("haut") || norm.contains("up") || norm.contains("sub") || norm.contains("laut") || norm.contains("alz") {
+            let _ = crate::commands::execute_system_actions(&[AgentAction::SetVolume { command: "up".to_string() }], 0);
+            return Some("Volume augmenté.".to_string());
+        } else if norm.contains("moins") || norm.contains("bas") || norm.contains("down") || norm.contains("baj") || norm.contains("leis") || norm.contains("abbass") {
+            let _ = crate::commands::execute_system_actions(&[AgentAction::SetVolume { command: "down".to_string() }], 0);
+            return Some("Volume diminué.".to_string());
+        }
+    }
+
+    // 3. Sauvegarde de fichier
+    if match_intent_category(&norm, "save_file") && norm.split_whitespace().count() <= 3 {
+        let _ = crate::commands::execute_system_actions(&[AgentAction::AccessibilityShortcut { shortcut: "save".to_string() }], 0);
+        return Some("Document sauvegardé.".to_string());
+    }
+
+    // 4. Presse-papiers et sélection
+    if match_intent_category(&norm, "select_all") && norm.split_whitespace().count() <= 3 {
+        let _ = crate::commands::execute_system_actions(&[AgentAction::AccessibilityShortcut { shortcut: "select_all".to_string() }], 0);
+        return Some("Tout sélectionné.".to_string());
+    }
+    if match_intent_category(&norm, "copy_paste") && norm.split_whitespace().count() <= 2 {
+        if norm.contains("copi") || norm.contains("copy") {
+            let _ = crate::commands::execute_system_actions(&[AgentAction::AccessibilityShortcut { shortcut: "copy".to_string() }], 0);
+            return Some("Copié dans le presse-papiers.".to_string());
+        } else if norm.contains("coll") || norm.contains("paste") || norm.contains("peg") || norm.contains("einfüg") {
+            crate::automation::send_paste();
+            return Some("Collé.".to_string());
+        }
+    }
+
+    // 5. Affichage du bureau
+    if match_intent_category(&norm, "show_desktop") && norm.split_whitespace().count() <= 4 {
+        let _ = crate::commands::execute_system_actions(&[AgentAction::AccessibilityShortcut { shortcut: "toggle_desktop".to_string() }], 0);
+        return Some("Bureau affiché.".to_string());
+    }
+
+    // 6. Sécurité & confidentialité
+    if match_intent_category(&norm, "privacy_shield") {
+        if norm.contains("presse") || norm.contains("clip") || norm.contains("portapapel") {
+            let _ = crate::commands::execute_system_actions(&[AgentAction::ClearClipboard], 0);
+            return Some("Presse-papiers vidé de manière sécurisée.".to_string());
+        } else if norm.contains("verrouill") || norm.contains("lock") || norm.contains("bloque") || norm.contains("sperr") {
+            let _ = crate::commands::execute_system_actions(&[AgentAction::LockSession], 0);
+            return Some("Session de l'ordinateur verrouillée.".to_string());
+        }
+    }
+
+    // 7. Fenêtres & onglets
+    if match_intent_category(&norm, "browser_tabs") && (norm.contains("ferm") || norm.contains("close") || norm.contains("cerr") || norm.contains("schließ")) {
+        let _ = crate::commands::execute_system_actions(&[AgentAction::AccessibilityShortcut { shortcut: "close_tab".to_string() }], 0);
+        return Some("Onglet fermé.".to_string());
+    }
+    if match_intent_category(&norm, "window_management") && (norm.contains("ferm") || norm.contains("close") || norm.contains("cerr") || norm.contains("schließ")) && norm.split_whitespace().count() <= 4 {
+        let _ = crate::commands::execute_system_actions(&[AgentAction::AccessibilityShortcut { shortcut: "close_window".to_string() }], 0);
+        return Some("Fenêtre fermée.".to_string());
+    }
+
+    // 8. Lancement direct d'applications locales sans appel LLM
+    let words: Vec<&str> = norm.split_whitespace().collect();
+    if words.len() >= 2 && words.len() <= 4 {
+        let is_open_verb = match_intent_category(words[0], "system_action_prefixes")
+            && (words[0].starts_with("ouvr") || words[0].starts_with("lanc") || words[0] == "open" || words[0] == "launch" || words[0] == "starte" || words[0] == "öffne" || words[0] == "abre");
+        if is_open_verb {
+            let app_query = words[1..].join(" ");
+            let matches = crate::fs_util::find_matching_applications(&app_query, 1);
+            if let Some(app_name) = matches.first() {
+                let _ = crate::commands::execute_system_actions(&[AgentAction::OpenApp { name: app_name.clone() }], 0);
+                return Some(format!("Application '{}' lancée directement.", app_name));
+            }
+        }
+    }
+
     None
 }
 

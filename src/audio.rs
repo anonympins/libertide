@@ -88,49 +88,18 @@ fn is_hallucination_or_noise(text: &str) -> bool {
 /// Détecte la présence d'un verbe d'action au début de la phrase pour préchauffer le routeur d'intention
 pub fn detect_action_intent_prefix(text: &str) -> Option<&'static str> {
     let lower = text.trim().to_lowercase();
-    const ACTION_PREFIXES: &[(&str, &str)] = &[
-        ("ouvre", "open_app"),
-        ("ouvrir", "open_app"),
-        ("lance", "launch_app"),
-        ("lancer", "launch_app"),
-        ("demarre", "launch_app"),
-        ("démarre", "launch_app"),
-        ("démarrer", "launch_app"),
-        ("cherche", "search_web"),
-        ("chercher", "search_web"),
-        ("trouve", "search_web"),
-        ("recherche", "search_web"),
-        ("rechercher", "search_web"),
-        ("google", "search_web"),
-        ("ferme", "close_window"),
-        ("fermer", "close_window"),
-        ("quitte", "close_window"),
-        ("quitter", "close_window"),
-        ("clique", "click"),
-        ("cliquer", "click"),
-        ("appuie", "press_key"),
-        ("ecris", "type_text"),
-        ("écris", "type_text"),
-        ("ecrire", "type_text"),
-        ("écrire", "type_text"),
-        ("tape", "type_text"),
-        ("taper", "type_text"),
-        ("mute", "mute_sound"),
-        ("coupe", "mute_sound"),
-        ("monte", "volume_up"),
-        ("baisse", "volume_down"),
-        ("open", "open_app"),
-        ("launch", "launch_app"),
-        ("search", "search_web"),
-        ("close", "close_window"),
-    ];
-    for &(prefix, tag) in ACTION_PREFIXES {
-        if lower.starts_with(prefix) {
-            let rest = &lower[prefix.len()..];
+    let prefixes_csv = crate::intent::get_intent_keywords("system_action_prefixes");
+    for raw_pfx in prefixes_csv.split(',') {
+        let pfx = raw_pfx.trim();
+        if !pfx.is_empty() && lower.starts_with(pfx) {
+            let rest = &lower[pfx.len()..];
             if rest.is_empty() || rest.starts_with(' ') || rest.starts_with('\'') || rest.starts_with(',') {
-                return Some(tag);
+                return Some("action_prefix");
             }
         }
+    }
+    if lower.starts_with("open ") || lower.starts_with("close ") || lower.starts_with("search ") {
+        return Some("action_prefix");
     }
     None
 }
@@ -1676,9 +1645,11 @@ pub fn spawn_audio_worker(event_tx: Sender<AgentEvent>, _api_key: String) -> Sen
 
             let _ = event_tx.send(AgentEvent::StatusChanged(AgentStatus::Listening));
             let mut resampler = ContinuousResampler::new(sample_rate, channels, 16000);
+            let mut aec = crate::aec::AecProcessor::new(16000);
             let mut audio_16k_buffer: Vec<f32> = Vec::with_capacity(16000 * 40);
             let mut speech_detected = false;
             let mut last_speech_time = Instant::now();
+            let mut last_barge_in_time = Instant::now() - Duration::from_secs(5);
             let mut start_recording_time = Instant::now();
             let mut noise_floor: f32 = 0.004;
             const PRE_ROLL_SAMPLES: usize = 8000; // 500 ms à 16 kHz pour sécuriser l'attaque
@@ -1706,10 +1677,25 @@ pub fn spawn_audio_worker(event_tx: Sender<AgentEvent>, _api_key: String) -> Sen
                 resampler.drain_resampled(&mut new_16k);
 
                 if !new_16k.is_empty() {
+                    // Annulation d'écho acoustique (AEC) et détection de double-parole (barge-in)
+                    let aec_result = aec.process(&mut new_16k);
+                    if aec_result.barge_in_detected {
+                        let is_agent_speaking = crate::get_tts_audio_level() > 0.01
+                            || crate::audio_player::get_or_init_audio_player().map_or(false, |p| p.is_playing());
+                        if is_agent_speaking && last_barge_in_time.elapsed() >= Duration::from_millis(1500) {
+                            last_barge_in_time = Instant::now();
+                            println!("[AEC] 🗣️ Barge-in détecté : interruption vocale naturelle de l'agent !");
+                            crate::audio_player::stop_all_playback();
+                            crate::aec::clear_playback_reference();
+                            aec.reset();
+                            let _ = event_tx.send(AgentEvent::BargeInTriggered);
+                        }
+                    }
+
                     let sum_sq: f32 = new_16k.iter().map(|&s| s * s).sum();
                     let rms = (sum_sq / new_16k.len() as f32).sqrt();
 
-                    if !speech_detected {
+                    if !speech_detected && !aec_result.is_reference_active {
                         // Moyenne glissante adaptative du bruit de fond hors parole
                         noise_floor = noise_floor * 0.95 + rms * 0.05;
                     }

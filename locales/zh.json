@@ -603,7 +603,15 @@
     "emergency": "紧急,急救,救护车,120,救命,sos",
     "cognitive_clarity": "简单解释,简单点,一步一步",
     "greetings": "你好,早上好,晚上好,谢谢,非常感谢,再见,晚安",
-    "identity": "你是谁,你能做什么,你叫什么名字"
+    "identity": "你是谁,你能做什么,你叫什么名字",
+    "home_automation": "灯,照明,窗帘,百叶窗,暖气,空调,插座,护理床,床,knx,智能家居,home assistant",
+    "autostart": "开机启动,自启动,开机自启,autostart",
+    "privacy_shield": "剪贴板,清空剪贴板,锁定屏幕,锁屏",
+    "undo_redo": "撤销,重做,取消操作,恢复操作,undo,redo",
+    "save_file": "保存,存盘,save",
+    "copy_paste": "复制,粘贴,copy,paste",
+    "select_all": "全选,全部选择,select all",
+    "show_desktop": "显示桌面,桌面,show desktop"
   },
   "home_automation": {
     "tab_desc": "直接本地智能家居控制 (Home Assistant, KNX-IP, BACnet/IP, Matter, Zigbee)。",

@@ -6,6 +6,7 @@ i18n!("locales", fallback = "en");
 
 mod action_history;
 mod autostart;
+mod aec;
 mod audio;
 mod audio_player;
 mod automation;
@@ -173,6 +174,7 @@ pub struct OverlayApp {
     is_hidden: bool,
     mouse_passthrough: bool,
     is_streaming_narration: bool,
+    is_narration_placeholder: bool,
 
     // Boîte modale de configuration de la clé API
     show_api_key_modal: bool,
@@ -613,6 +615,7 @@ impl OverlayApp {
             is_hidden: false,
             mouse_passthrough: false,
             is_streaming_narration: false,
+            is_narration_placeholder: false,
             show_api_key_modal: has_no_key || open_vault_modal,
             api_key_input: llm_config.api_key.clone(),
             model_input: llm_config.model.clone(),
@@ -939,6 +942,7 @@ impl OverlayApp {
     pub fn stop_speaking(&mut self) {
         self.pending_twitch_speech.clear();
         self.is_streaming_narration = false;
+        self.is_narration_placeholder = false;
         let _ = self.tts_sender.send(TtsCommand::Stop);
         set_tts_audio_level(0.0);
         self.smoothed_audio_level = 0.0;
@@ -955,6 +959,7 @@ impl OverlayApp {
         self.continuous_mode = false;
         self.dictation_mode = false;
         self.is_streaming_narration = false;
+        self.is_narration_placeholder = false;
         self.pending_twitch_speech.clear();
         IS_DICTATION_ACTIVE.store(false, Ordering::SeqCst);
         cancel_all_scheduled_tasks();
@@ -1256,7 +1261,9 @@ impl OverlayApp {
             self.status = AgentStatus::Idle;
         }
         self.mic_manually_disabled = false;
-        self.stop_speaking();
+        if self.status != AgentStatus::Speaking {
+            self.stop_speaking();
+        }
         IS_EMERGENCY_STOPPED.store(false, Ordering::SeqCst);
         self.continuous_mode = true;
         self.is_recording = true;
@@ -1631,6 +1638,7 @@ impl eframe::App for OverlayApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        crate::ui::release_audio_duck_immediate();
         uninstall_switch_keyboard_hook();
     }
 }
@@ -1691,6 +1699,7 @@ fn spawn_event_wake_watcher(
                      AgentEvent::VoicePromptReady(_)
                          | AgentEvent::ReminderTriggered { .. }
                          | AgentEvent::TranscriptionPartial(_)
+                         | AgentEvent::BargeInTriggered
                  );
 
                 if should_wake {

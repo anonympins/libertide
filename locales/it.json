@@ -608,7 +608,15 @@
     "emergency": "urgenza,emergenza,soccorso,ambulanza,112,aiuto",
     "cognitive_clarity": "spiega semplice,piu semplice,passo dopo passo",
     "greetings": "ciao,buongiorno,buonasera,grazie,mille grazie,arrivederci,buonanotte",
-    "identity": "chi sei,chi ti ha creato,cosa sai fare,come ti chiami"
+    "identity": "chi sei,chi ti ha creato,cosa sai fare,come ti chiami",
+    "home_automation": "luce,luci,tapparella,tapparelle,riscaldamento,climatizzatore,climatizzazione,lampada,presa,letto medico,letto ospedaliero,knx,domotica,home assistant",
+    "autostart": "avvio automatico,autostart,avvio al boot",
+    "privacy_shield": "appunti,cancella appunti,svuota appunti,blocca sessione,blocca schermo",
+    "undo_redo": "annulla,annulla azione,ripristina,ripeti,undo,redo",
+    "save_file": "salva,salvare,salva file,save",
+    "copy_paste": "copia,copiare,incolla,incollare,copy,paste",
+    "select_all": "seleziona tutto,selezionare tutto,select all",
+    "show_desktop": "mostra desktop,desktop,mostra scrivania"
   },
   "home_automation": {
     "tab_desc": "Controllo domotico locale diretto (Home Assistant, KNX-IP, BACnet/IP, Matter, Zigbee).",

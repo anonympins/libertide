@@ -2559,13 +2559,6 @@ impl EyeTrackingController {
 
         // Enregistrement dans le buffer circulaire pour détection instantanée de saccade sur 2 frames
         // Le signe de (effective_raw - prev) détermine à lui seul le sens de variation, quelle que soit la position absolue
-        let (d2_x, d2_y) = if self.raw_history_len >= 2 {
-            let prev_idx = (self.raw_history_idx + 4 - 2) % 4;
-            let prev = self.raw_history[prev_idx];
-            (effective_raw_x - prev.0, effective_raw_y - prev.1)
-        } else {
-            (0.0, 0.0)
-        };
         self.raw_history[self.raw_history_idx] = (effective_raw_x, effective_raw_y);
         self.raw_history_idx = (self.raw_history_idx + 1) % 4;
         if self.raw_history_len < 4 {

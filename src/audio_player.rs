@@ -185,6 +185,7 @@ impl AudioPlayer {
                             let rms = (sum_sq / data.len() as f32).sqrt();
                             let level = (rms * 4.5).clamp(0.0, 1.0);
                             crate::set_tts_audio_level(level);
+                            crate::aec::push_playback_output_samples(data, channels, sample_rate);
                         }
                         if !was_empty && now_empty && enable_ducking {
                             crate::ui::release_audio_duck_debounced(crate::ui::AUDIO_DUCK_DEBOUNCE);
@@ -209,6 +210,11 @@ impl AudioPlayer {
                             let rms = (sum_sq / data.len() as f32).sqrt();
                             let level = (rms * 4.5).clamp(0.0, 1.0);
                             crate::set_tts_audio_level(level);
+                            let converted_f32: Vec<f32> = data
+                                .iter()
+                                .map(|&s| s as f32 / i16::MAX as f32)
+                                .collect();
+                            crate::aec::push_playback_output_samples(&converted_f32, channels, sample_rate);
                         }
                         if !was_empty && now_empty && enable_ducking {
                             crate::ui::release_audio_duck_debounced(crate::ui::AUDIO_DUCK_DEBOUNCE);
@@ -337,6 +343,7 @@ impl AudioPlayer {
         if self.enable_ducking {
             crate::ui::release_audio_duck_immediate();
         }
+        crate::aec::clear_playback_reference();
         crate::set_tts_audio_level(0.0);
     }
 
@@ -359,6 +366,13 @@ pub fn get_or_init_audio_player() -> Option<AudioPlayer> {
         *guard = AudioPlayer::new_with_ducking(false).ok();
     }
     guard.clone()
+}
+
+pub fn stop_all_playback() {
+    if let Some(player) = get_or_init_audio_player() {
+        player.stop();
+    }
+    crate::aec::clear_playback_reference();
 }
 
 // ============================================================================

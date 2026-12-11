@@ -608,7 +608,15 @@
     "emergency": "urgence,secours,samu,pompier,malaise,15,18,112",
     "cognitive_clarity": "explique simplement,plus simple,en facile,pas compris,doucement,résume court,étape par étape,etape par etape",
     "greetings": "bonjour,salut,coucou,bonsoir,merci,merci beaucoup,au revoir,bonne nuit,a plus,comment vas tu,ca va,ça va",
-    "identity": "qui es tu,qui t a cree,que sais tu faire,quelles sont tes fonctionnalites,comment tu t appelles"
+    "identity": "qui es tu,qui t a cree,que sais tu faire,quelles sont tes fonctionnalites,comment tu t appelles",
+    "home_automation": "lumiere,lumière,volet,volets,chauffage,clim,climatisation,lampe,prise,lit médicalisé,lit medicalise,knx,domotique,home assistant",
+    "autostart": "demarrage automatique,démarrage automatique,lancement au demarrage,lancement au démarrage,autostart",
+    "privacy_shield": "presse-papier,presse papier,vider le presse-papier,verrouille,verrouiller,bloque l'ordinateur,bloquer la session",
+    "undo_redo": "annule,annuler,reviens en arrière,reviens en arriere,undo,rétablis,rétablir,refais,refaire,redo",
+    "save_file": "enregistre,enregistrer,sauvegarde,sauvegarder,sauve,sauver,save",
+    "copy_paste": "copie,copier,copy,colle,coller,paste",
+    "select_all": "tout sélectionner,tout selectionner,sélectionne tout,selectionne tout,select all",
+    "show_desktop": "affiche le bureau,afficher le bureau,montre le bureau,bureau,show desktop,desktop"
   },
   "home_automation": {
     "tab_desc": "Contrôle domotique local direct (Home Assistant, KNX-IP, BACnet/IP, Matter, Zigbee).",
