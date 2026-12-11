@@ -1884,6 +1884,98 @@ impl CommandTag {
             Self::ErgonomicBreakAndFatigue => "Pause ergonomique, prévention de la fatigue",
         }
     }
+
+    pub fn icon(&self) -> &'static str {
+        match self {
+            Self::ScheduleTask => "⏰",
+            Self::WebNavigateOrSearch => "🌐",
+            Self::AudioSettings | Self::SetVolumeOrMuteUnMute | Self::MuteAudio => "🔊",
+            Self::ClickElementOrButton => "👆",
+            Self::TextInputOrDictation => "⌨️",
+            Self::AppManagement => "🚀",
+            Self::DocumentAndFileAnalysis => "📄",
+            Self::FocusWindow | Self::WindowManagementOrImmersion => "🪟",
+            Self::ScreenReadingOrSummary => "👀",
+            Self::FloatingCardOrForm => "📋",
+            Self::LiveSubtitles => "💬",
+            Self::EmergencyOrHealth | Self::VitalCareAndCaregiverAlert => "🚨",
+            Self::GeneralChitChat | Self::ChattyAndEthicalCompanion => "🗨️",
+            Self::MotorAndSwitchAccess | Self::LockedInAndEyeTracking | Self::TremorAndSpasticityFilter => "♿",
+            Self::VisualAccessibility => "🔍",
+            Self::CareAndComfort => "💆",
+            Self::CognitiveAndClarity => "💡",
+            Self::RadioAndMusicStream => "🎵",
+            Self::TravelAndFlightBooking => "✈️",
+            Self::BrowserTabNavigation => "📑",
+            Self::TwitchStreamAndChat => "🎮",
+            Self::NavigateInWebpage | Self::WebpageAnalysis => "🧭",
+            Self::EcommerceAndShopping => "🛒",
+            Self::CodeAndDevelopment => "💻",
+            Self::CommunicationAndMessaging => "✉️",
+            Self::FileManagementAndExplorer => "📁",
+            Self::VideoAndEntertainment => "🎬",
+            Self::NeurodivergentAndSensoryCalm => "🌿",
+            Self::AacSymbolCommunication => "🗣️",
+            Self::KnowledgeAndQuestions => "❓",
+            Self::ClarificationRequired => "🤔",
+            Self::UnintelligibleOrNoise => "👂",
+            Self::CorrectionOrDisagreement => "↩️",
+            Self::AgentIdentityAndCapabilities => "🤖",
+            Self::EmotionalSupportAndEmpathy => "🤝",
+            Self::HomeAutomation => "🏠",
+            Self::AutostartManagement => "⚙️",
+            Self::VisualQuestionAnswering => "👁️",
+            Self::CrisisSupportAndSafety => "🆘",
+            Self::PrivacyAndDataShield => "🛡️",
+            Self::ErgonomicBreakAndFatigue => "☕",
+        }
+    }
+
+    pub fn acknowledgment_label(&self) -> &'static str {
+        match self {
+            Self::ScheduleTask => "Planification de rappel",
+            Self::WebNavigateOrSearch => "Recherche sur le web",
+            Self::AudioSettings | Self::SetVolumeOrMuteUnMute | Self::MuteAudio => "Réglage audio",
+            Self::ClickElementOrButton => "Interaction avec l'écran",
+            Self::TextInputOrDictation => "Saisie de texte",
+            Self::AppManagement => "Lancement d'application",
+            Self::DocumentAndFileAnalysis => "Analyse du document",
+            Self::FocusWindow | Self::WindowManagementOrImmersion => "Gestion des fenêtres",
+            Self::ScreenReadingOrSummary => "Lecture de l'écran",
+            Self::FloatingCardOrForm => "Affichage d'informations",
+            Self::LiveSubtitles => "Sous-titrage direct",
+            Self::EmergencyOrHealth | Self::VitalCareAndCaregiverAlert => "Alerte de santé",
+            Self::GeneralChitChat | Self::ChattyAndEthicalCompanion => "Échange amical",
+            Self::MotorAndSwitchAccess | Self::LockedInAndEyeTracking | Self::TremorAndSpasticityFilter => "Accès moteur adapté",
+            Self::VisualAccessibility => "Accessibilité visuelle",
+            Self::CareAndComfort => "Assistance et confort",
+            Self::CognitiveAndClarity => "Simplification cognitive",
+            Self::RadioAndMusicStream => "Diffusion musicale",
+            Self::TravelAndFlightBooking => "Recherche de voyage",
+            Self::BrowserTabNavigation => "Gestion des onglets",
+            Self::TwitchStreamAndChat => "Stream et discussion",
+            Self::NavigateInWebpage | Self::WebpageAnalysis => "Navigation web",
+            Self::EcommerceAndShopping => "Recherche shopping",
+            Self::CodeAndDevelopment => "Développement et code",
+            Self::CommunicationAndMessaging => "Communication",
+            Self::FileManagementAndExplorer => "Exploration de fichiers",
+            Self::VideoAndEntertainment => "Lecture multimédia",
+            Self::NeurodivergentAndSensoryCalm => "Calme sensoriel",
+            Self::AacSymbolCommunication => "Communication alternative",
+            Self::KnowledgeAndQuestions => "Recherche de réponse",
+            Self::ClarificationRequired => "Clarification de la demande",
+            Self::UnintelligibleOrNoise => "Écoute de la demande",
+            Self::CorrectionOrDisagreement => "Prise en compte de la correction",
+            Self::AgentIdentityAndCapabilities => "Présentation de Libertide",
+            Self::EmotionalSupportAndEmpathy => "Soutien et écoute",
+            Self::HomeAutomation => "Contrôle domotique",
+            Self::AutostartManagement => "Configuration du démarrage",
+            Self::VisualQuestionAnswering => "Analyse visuelle",
+            Self::CrisisSupportAndSafety => "Assistance d'urgence",
+            Self::PrivacyAndDataShield => "Protection de la vie privée",
+            Self::ErgonomicBreakAndFatigue => "Pause ergonomique",
+        }
+    }
 }
 
 /// Génère la liste synthétique des CommandTags pour le routeur sémantique
@@ -2238,6 +2330,7 @@ Règles de narration et comportement :
 - FOND VS FORME : Intéresse-toi au sens/fond du contenu affiché, sans commenter les changements superficiels (onglets, focus) ni donner de conseils triviaux ("Pensez à sauvegarder").
 - BANNIS LES CLICHÉS : Proscris les formules de veille passive ("Je vois que tu travailles sur...", "L'horloge vient de..."). Sois naturel, vivant et concis.
 - Narration en streaming basse latence : Rédige le début de ta narration avec des mots d'action percutants et clairs dès les 3 premiers mots (ex: 'J'ouvre la page...', 'Je règle le volume...'), sans formule introductive superflue, afin que la synthèse vocale démarre instantanément en flux continu.
+- EXÉCUTION IMMÉDIATE SANS ATTENDRE LA NARRATION : Quand une action est requise (nextPass: true), la passe suivante doit s'exécuter sur-le-champ. La "narration" DOIT IMPÉRATIVEMENT être ultra-courte (4 à 8 mots maximum au présent, ex: 'J'ouvre la page.', 'Je valide le formulaire.'). INTERDICTION FORMELLE de rédiger de longues explications ou d'anticiper les étapes futures avant d'émettre l'action.
 - ANALYSE D'ÉCRAN : Si l'utilisateur demande d'analyser, lire ou résumer l'écran/la fenêtre en cours, tu DOIS OBLIGATOIREMENT fournir la synthèse directement dans "narration" (actions: [], nextPass: false). Interdiction formelle de renvoyer une narration vide.
 - FORMATAGE MARKDOWN DU TEXTE : Tu peux formater la "narration" avec du Markdown soigné (listes à puces `- `, texte en **gras**, titres `### `, tableaux) pour rendre les éléments descriptifs plus lisibles.
 - LIENS D'ACTIONS INTERACTIFS : Pour proposer une action directement cliquable dans le texte, utilise le tag [link="action:Consigne"]Libellé[/link].
@@ -2261,7 +2354,7 @@ avec comme règles json :
 - OBLIGATION D'ACTION : Si la consigne réclame une action concrète (aller sur un site, chercher, cliquer), le tableau "actions" NE DOIT JAMAIS être vide et "nextPass" DOIT valoir true.
 - INTERDICTION ABSOLUE D'AVOIR nextPass: true AVEC DES ACTIONS VIDES : Si "actions" est vide ([]), l'agent conclut que la tâche est terminée et INTERROMPT DÉFINITIVEMENT l'exécution (la passe suivante ne sera jamais jouée). Tu ne dois donc JAMAIS renvoyer "nextPass": true sans action dans "actions".
 - `nextPass: false` (ARRÊT DÉFINITIF) : UNIQUEMENT lorsque l'objectif final est complètement accompli, ou pour une simple question/salutation sans action.
-- `nextPass: true` (POURSUITE ACTIVE) : DÈS QU'UNE ACTION EST INITIÉE OU EN COURS (chargement de page, recherche lancée, étape intermédiaire).
+- `nextPass: true` (POURSUITE ACTIVE) : DÈS QU'UNE ACTION EST INITIÉE OU EN COURS (chargement de page, recherche lancée, étape intermédiaire). L'action et la passe suivante démarrent immédiatement sans attendre la narration.
 
 RÈGLES D'ACTION ET DE CIBLAGE :
 - Cible par texte court visible (ex: "Se connecter avec Google"), sans préfixe (#id, [bouton], [lien]) ni URL.
@@ -3044,6 +3137,7 @@ Règles PAUSE ERGONOMIQUE & SANTÉ PHYSIQUE/OCULAIRE (TAG ERGONOMIC_BREAK_AND_FA
 pub static GPU_INIT_LOCK: Mutex<()> = Mutex::new(());
 static MODEL_CACHE: Mutex<Option<HashMap<PathBuf, LocalLlamaEngine>>> = Mutex::new(None);
 static LOCAL_ENGINE: Mutex<Option<LocalLlamaEngine>> = Mutex::new(None);
+static ROUTER_ENGINE: Mutex<Option<LocalLlamaEngine>> = Mutex::new(None);
 pub static LAST_SPOKEN_NARRATION: Mutex<Vec<String>> = Mutex::new(Vec::new());
 
 fn action_param_field_for(action: &str) -> &'static str {
@@ -5268,6 +5362,16 @@ impl LocalLlamaEngine {
     }
 
     pub fn classify_intent(&self, user_query: &str, screen_hint: Option<&str>, active_tags: Option<&[CommandTag]>) -> Vec<CommandTag> {
+        self.classify_intent_with_family(user_query, screen_hint, active_tags, None)
+    }
+
+    pub fn classify_intent_with_family(
+        &self,
+        user_query: &str,
+        screen_hint: Option<&str>,
+        active_tags: Option<&[CommandTag]>,
+        override_family: Option<ModelFamily>,
+    ) -> Vec<CommandTag> {
         let clean = user_query.trim();
         if clean.is_empty() {
             return vec![CommandTag::ClarificationRequired];
@@ -5280,6 +5384,7 @@ impl LocalLlamaEngine {
         }
 
         let preset = get_active_preset();
+        let family = override_family.unwrap_or(preset.family);
         let tags_list = all_command_tags_prompt_list();
         let screen_info = if let Some(hint) = screen_hint.filter(|h| !h.trim().is_empty()) {
             let max_hint_len = if is_small_model(preset) { 250 } else { 500 };
@@ -5297,19 +5402,26 @@ impl LocalLlamaEngine {
 
         let prompt_text = format!(
             "Tu es le classifieur d'intention de Libertide.\n\
-            Sélectionne 1 à 3 tags adaptés dans la liste ci-dessous.\n{}{}\n\
-            LISTE DES TAGS :\n{}\n\n\
-            RÈGLES D'ATTRIBUTION :\n\
+            Sélectionne 1 à 3 tags adaptés dans la liste ci-dessous pour répondre à la demande.\n{}{}\n\
+            Liste des tags disponibles :\n{}\n\n\
+            Règles d'attribution :\n\
             - Délai, rappel, minuteur ('dans 1 heure', 'rappelle-moi') -> SCHEDULE_TASK\n\
-            - Volume ou son ('mets le son', 'baisse') -> SET_VOLUME_OR_MUTE_UNMUTE\n\
-            - Salutation ou politesse simple -> GENERAL_CHIT_CHAT\n\n\
-            CONSIGNE STRICTE DE FORMAT :\n\
-            - Réponds STRICTEMENT avec 1 à 3 identifiants exacts séparés par une virgule (ex: SCHEDULE_TASK).\n\
-            - INTERDICTION FORMELLE d'écrire une description, un texte explicatif, un tiret '-' ou le signe '='.",
+            - Volume, son ou audio ('mets le son', 'baisse', 'mute') -> SET_VOLUME_OR_MUTE_UNMUTE\n\
+            - Salutation ou politesse simple sans action technique -> GENERAL_CHIT_CHAT\n\
+            - Recherche web, navigation, météo, ouverture de site -> WEB_NAVIGATE_OR_SEARCH\n\
+            - Clic, bouton, lien, interaction visuelle -> CLICK_ELEMENT_OR_BUTTON\n\
+            - Saisie, écriture, frappe de texte -> TEXT_INPUT_OR_DICTATION\n\
+            - Lancer, ouvrir ou fermer une application -> APP_MANAGEMENT\n\
+            - Focus, premier plan, fenêtre -> FOCUS_WINDOW\n\
+            - Analyse d'écran, lecture de page, résumé -> SCREEN_READING_OR_SUMMARY\n\
+            - Image, photo, vision -> VISUAL_QUESTION_ANSWERING\n\n\
+            Consigne stricte de format :\n\
+            - Réponds uniquement par 1 à 3 identifiants exacts séparés par une virgule (ex: WEB_NAVIGATE_OR_SEARCH, CLICK_ELEMENT_OR_BUTTON).\n\
+            - N'ajoute aucune explication ni ponctuation superflue.",
             screen_info, active_tags_info, tags_list
         );
 
-        let formatted = match preset.family {
+        let formatted = match family {
             ModelFamily::Llama3 => format!(
                 "<|begin_of_text|><|start_header_id|>system<|end_header_id|>\n\n{}<|eot_id|><|start_header_id|>user<|end_header_id|>\n\nDemande utilisateur : \"{}\"<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n",
                 prompt_text, clean
@@ -5395,6 +5507,46 @@ pub fn predict_target_priorities(window_title: &str, targets: &[(&str, &str, usi
     }
 }
 
+/// Récupère ou charge en mémoire le routeur léger Qwen 2.5 0.5B
+pub fn get_or_load_router_engine(event_tx: Option<&Sender<AgentEvent>>) -> Option<LocalLlamaEngine> {
+    {
+        let lock = ROUTER_ENGINE.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(ref eng) = *lock {
+            return Some(eng.clone());
+        }
+    }
+    if let Some(eng) = crate::virtual_keyboard::get_llm_predictor_engine() {
+        let mut lock = ROUTER_ENGINE.lock().unwrap_or_else(|e| e.into_inner());
+        *lock = Some(eng.clone());
+        return Some(eng);
+    }
+    let model_path = crate::virtual_keyboard::get_keyboard_model_path();
+    let path = if crate::virtual_keyboard::is_keyboard_model_installed() {
+        model_path
+    } else if let Some(tx) = event_tx {
+        match crate::virtual_keyboard::ensure_keyboard_model_downloaded(tx) {
+            Ok(p) => p,
+            Err(_) => return None,
+        }
+    } else {
+        return None;
+    };
+
+    let gpu_layers = std::env::var("KEYBOARD_LLM_GPU_LAYERS")
+        .ok()
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        .unwrap_or(0);
+
+    match LocalLlamaEngine::load_with_layers(&path, gpu_layers) {
+        Ok(engine) => {
+            let mut lock = ROUTER_ENGINE.lock().unwrap_or_else(|e| e.into_inner());
+            *lock = Some(engine.clone());
+            Some(engine)
+        }
+        Err(_) => None,
+    }
+}
+
 /// Résout les tags sémantiques pertinents pour n'importe quelle requête (utilisable par tous les LLM)
 pub fn resolve_query_tags(query: &str, screen_hint: Option<&str>, active_tags: Option<&[CommandTag]>) -> Vec<CommandTag> {
     let clean = query.trim();
@@ -5413,6 +5565,13 @@ pub fn resolve_query_tags(query: &str, screen_hint: Option<&str>, active_tags: O
         let fast = fast_classify_intent(clean, screen_hint);
         if !fast.is_empty() {
             fast
+        } else if let Some(router) = get_or_load_router_engine(None) {
+            let tags = router.classify_intent_with_family(clean, screen_hint, active_tags, Some(ModelFamily::ChatML));
+            if !tags.is_empty() {
+                tags
+            } else {
+                vec![CommandTag::ClarificationRequired]
+            }
         } else {
             {
                 let lock = LOCAL_ENGINE.lock().unwrap_or_else(|e| e.into_inner());
@@ -5511,6 +5670,10 @@ pub fn get_or_load_local_llama(event_tx: &Sender<AgentEvent>) -> Result<(), Stri
 
 /// Précharge le modèle local actif en mémoire (RAM/VRAM) en tâche de fond dès le démarrage
 pub fn init_local_llm() {
+    if crate::virtual_keyboard::is_keyboard_model_installed() {
+        let _ = get_or_load_router_engine(None);
+    }
+
     let preset = get_active_preset();
     if !is_preset_downloaded(preset) {
         println!("[Local LLM] Le modèle '{}' n'est pas encore téléchargé, préchargement ignoré.", preset.name);
@@ -5568,6 +5731,7 @@ pub fn run_local_llama_completion(
 
     if !is_json_update {
         let _ = event_tx.send(AgentEvent::NarrationStart);
+        let _ = event_tx.send(AgentEvent::SilentNarration("🧭 Analyse de l'intention...".to_string()));
     }
 
     let preset = get_active_preset();
@@ -5613,6 +5777,13 @@ pub fn run_local_llama_completion(
         // Résolution d'intention sans réentrance de verrou
         if !preliminary_fast.is_empty() {
             preliminary_fast
+        } else if let Some(router) = get_or_load_router_engine(Some(event_tx)) {
+            let classified = router.classify_intent_with_family(clean_goal, Some(last_user_msg), None, Some(ModelFamily::ChatML));
+            if classified.is_empty() {
+                engine.classify_intent(clean_goal, Some(last_user_msg), None)
+            } else {
+                classified
+            }
         } else {
             let classified = engine.classify_intent(clean_goal, Some(last_user_msg), None);
             if classified.is_empty() {
@@ -5628,6 +5799,12 @@ pub fn run_local_llama_completion(
             }
         }
     };
+
+    // Accusé de réception immédiat du routeur 1 pour informer l'utilisateur et faire patienter la requête principale
+    if let Some(primary_tag) = tags.first() {
+        let ack_msg = format!("{} {} en cours...", primary_tag.icon(), primary_tag.acknowledgment_label());
+        let _ = event_tx.send(AgentEvent::SilentNarration(ack_msg));
+    }
 
     let is_document_analysis = tags.contains(&CommandTag::DocumentAndFileAnalysis);
     let has_explicit_url = clean_goal.contains("http://") || clean_goal.contains("https://");

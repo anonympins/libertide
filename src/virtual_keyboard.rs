@@ -1067,6 +1067,11 @@ pub fn init_llm_predictor_engine() {
     }
 }
 
+pub fn get_llm_predictor_engine() -> Option<crate::local_llm::LocalLlamaEngine> {
+    let guard = LLM_PREDICTOR_ENGINE.lock().ok()?;
+    guard.clone()
+}
+
 fn spawn_llm_prediction_worker() {
     let mut tx_guard = match LLM_REQUEST_TX.lock() {
         Ok(g) => g,
