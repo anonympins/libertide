@@ -206,6 +206,27 @@ impl AecProcessor {
 
     /// Traite un bloc d'échantillons microphone (16 kHz) et soustrait l'écho acoustique
     pub fn process(&mut self, mic_samples: &mut [f32]) -> AecResult {
+        let ring_guard = match AEC_REFERENCE_RING.lock() {
+            Ok(g) => g,
+            Err(e) => e.into_inner(),
+        };
+
+        let Some(ref ring) = *ring_guard else {
+            if self.barge_in_cooldown_frames > 0 {
+                self.barge_in_cooldown_frames -= 1;
+            }
+            return AecResult {
+                barge_in_detected: false,
+                is_reference_active: false,
+                erle_db: 0.0,
+            };
+        };
+
+        self.process_with_ring(mic_samples, ring)
+    }
+
+    /// Traite un bloc d'échantillons microphone (16 kHz) avec un tampon de référence fourni
+    pub fn process_with_ring(&mut self, mic_samples: &mut [f32], ring: &AecReferenceRing) -> AecResult {
         if mic_samples.is_empty() || !is_aec_enabled() {
             if self.barge_in_cooldown_frames > 0 {
                 self.barge_in_cooldown_frames -= 1;
@@ -220,19 +241,6 @@ impl AecProcessor {
         if self.barge_in_cooldown_frames > 0 {
             self.barge_in_cooldown_frames -= 1;
         }
-
-        let ring_guard = match AEC_REFERENCE_RING.lock() {
-            Ok(g) => g,
-            Err(e) => e.into_inner(),
-        };
-
-        let Some(ref ring) = *ring_guard else {
-            return AecResult {
-                barge_in_detected: false,
-                is_reference_active: false,
-                erle_db: 0.0,
-            };
-        };
 
         let is_ref_active = ring.is_reference_active();
         if !is_ref_active {
@@ -399,7 +407,7 @@ mod tests {
         ring.push_samples(&test_signal);
 
         let mut mic_samples = test_signal[..160].to_vec();
-        let res = aec.process(&mut mic_samples);
+        let res = aec.process_with_ring(&mut mic_samples, &ring);
 
         assert!(res.is_reference_active);
         // Le résidu traité doit être contenu
