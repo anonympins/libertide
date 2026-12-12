@@ -21,6 +21,10 @@ pub enum AppTheme {
     CyberCyan,
     EmeraldGreen,
     NeonPurple,
+    ArcadeRetro,
+    GivrePolaire,
+    SolaireCrepuscule,
+    PhosphoreTerminal,
     HighContrastYellow,
     HighContrastWhite,
     SoftAmber,
@@ -52,6 +56,10 @@ impl AppTheme {
         Self::CyberCyan,
         Self::EmeraldGreen,
         Self::NeonPurple,
+        Self::ArcadeRetro,
+        Self::GivrePolaire,
+        Self::SolaireCrepuscule,
+        Self::PhosphoreTerminal,
         Self::HighContrastYellow,
         Self::HighContrastWhite,
         Self::SoftAmber,
@@ -60,13 +68,17 @@ impl AppTheme {
 
     pub fn display_name(&self) -> &'static str {
         match self {
-            Self::CyberCyan => "Cyber Cyan (Sombre moderne)",
-            Self::EmeraldGreen => "Émeraude Menthe (Vert apaisant)",
-            Self::NeonPurple => "Améthyste Néon (Violet moderne)",
-            Self::HighContrastYellow => "Contraste Élevé Jaune (WCAG AAA)",
-            Self::HighContrastWhite => "Contraste Élevé Blanc & Noir",
-            Self::SoftAmber => "Ambre Doux (Confort visuel / Nuit)",
-            Self::ColorblindFriendly => "Bleu & Jaune (Daltonisme safe)",
+            Self::CyberCyan => "Cyber cyan (sombre moderne)",
+            Self::EmeraldGreen => "Émeraude menthe (vert apaisant)",
+            Self::NeonPurple => "Améthyste néon (violet moderne)",
+            Self::ArcadeRetro => "Arcade rétro (néon et magenta)",
+            Self::GivrePolaire => "Givre polaire (bleu arctique)",
+            Self::SolaireCrepuscule => "Solaire crépuscule (orange et pêche)",
+            Self::PhosphoreTerminal => "Phosphore terminal (vert CRT)",
+            Self::HighContrastYellow => "Contraste élevé jaune (WCAG AAA)",
+            Self::HighContrastWhite => "Contraste élevé blanc et noir",
+            Self::SoftAmber => "Ambre doux (confort visuel et nuit)",
+            Self::ColorblindFriendly => "Bleu et jaune (daltonisme)",
         }
     }
 
@@ -75,6 +87,10 @@ impl AppTheme {
             Self::CyberCyan => "Thème sombre par défaut avec accents cyan néon.",
             Self::EmeraldGreen => "Teintes vert menthe et forêt sombre relaxantes pour la vue.",
             Self::NeonPurple => "Violet électrique et magenta sombre pour un style néo-synthwave.",
+            Self::ArcadeRetro => "Ambiance synthwave et salle d'arcade rétro aux accents fuchsia et bleu électrique.",
+            Self::GivrePolaire => "Teintes froides et pures inspirées des glaciers avec un contraste apaisant et cristallin.",
+            Self::SolaireCrepuscule => "Palette chaleureuse et lumineuse aux teintes de coucher de soleil et d'agrumes vifs.",
+            Self::PhosphoreTerminal => "Hommage aux anciens moniteurs d'ordinateur à haute lisibilité et vert cathodique éclatant.",
             Self::HighContrastYellow => "Noir pur et jaune d'or à fort contraste. Recommandé pour la malvoyance et la basse vision.",
             Self::HighContrastWhite => "Bordures et textes en blanc éclatant sur fond noir mat.",
             Self::SoftAmber => "Teintes chaudes réduisant la lumière bleue et la fatigue oculaire nocturne.",
@@ -87,6 +103,10 @@ impl AppTheme {
             Self::CyberCyan => "cyber_cyan",
             Self::EmeraldGreen => "emerald_green",
             Self::NeonPurple => "neon_purple",
+            Self::ArcadeRetro => "arcade_retro",
+            Self::GivrePolaire => "givre_polaire",
+            Self::SolaireCrepuscule => "solaire_crepuscule",
+            Self::PhosphoreTerminal => "phosphore_terminal",
             Self::HighContrastYellow => "high_contrast_yellow",
             Self::HighContrastWhite => "high_contrast_white",
             Self::SoftAmber => "soft_amber",
@@ -99,6 +119,10 @@ impl AppTheme {
             "cyber_cyan" | "cyan" | "default" | "sombre" => Some(Self::CyberCyan),
             "emerald_green" | "emerald" | "green" | "vert" | "emeraude" | "émeraude" => Some(Self::EmeraldGreen),
             "neon_purple" | "purple" | "violet" | "amethyste" | "améthyste" => Some(Self::NeonPurple),
+            "arcade_retro" | "arcade" | "retro" | "synthwave" | "80s" => Some(Self::ArcadeRetro),
+            "givre_polaire" | "givre" | "polaire" | "glacier" | "frost" | "nordic" => Some(Self::GivrePolaire),
+            "solaire_crepuscule" | "solaire" | "crepuscule" | "crépuscule" | "sunset" | "coral" | "orange" => Some(Self::SolaireCrepuscule),
+            "phosphore_terminal" | "phosphore" | "terminal" | "matrix" | "crt" => Some(Self::PhosphoreTerminal),
             "high_contrast_yellow" | "yellow" | "jaune" | "wcag" => Some(Self::HighContrastYellow),
             "high_contrast_white" | "white" | "blanc" => Some(Self::HighContrastWhite),
             "soft_amber" | "amber" | "ambre" | "nuit" => Some(Self::SoftAmber),
@@ -111,7 +135,11 @@ impl AppTheme {
         match self {
             Self::CyberCyan => Self::EmeraldGreen,
             Self::EmeraldGreen => Self::NeonPurple,
-            Self::NeonPurple => Self::HighContrastYellow,
+            Self::NeonPurple => Self::ArcadeRetro,
+            Self::ArcadeRetro => Self::GivrePolaire,
+            Self::GivrePolaire => Self::SolaireCrepuscule,
+            Self::SolaireCrepuscule => Self::PhosphoreTerminal,
+            Self::PhosphoreTerminal => Self::HighContrastYellow,
             Self::HighContrastYellow => Self::HighContrastWhite,
             Self::HighContrastWhite => Self::SoftAmber,
             Self::SoftAmber => Self::ColorblindFriendly,
@@ -187,6 +215,78 @@ impl AppTheme {
                 avatar_core: Color32::from_rgb(190, 105, 255),
                 modal_bg: Color32::from_rgb(16, 12, 24),
                 tab_active_bg: Color32::from_rgba_unmultiplied(190, 105, 255, 60),
+                tab_inactive_bg: Color32::from_rgba_unmultiplied(255, 255, 255, 10),
+            },
+            Self::ArcadeRetro => ThemeColors {
+                clear_color: [0.05, 0.02, 0.08, 0.85],
+                panel_bg: Color32::from_rgb(16, 8, 22),
+                control_bg: Color32::from_rgb(24, 12, 34),
+                border: Color32::from_rgb(255, 42, 133),
+                border_subtle: Color32::from_rgba_unmultiplied(255, 42, 133, 60),
+                accent: Color32::from_rgb(255, 42, 133),
+                accent_text: Color32::from_rgb(255, 220, 240),
+                text_primary: Color32::WHITE,
+                text_secondary: Color32::from_rgb(215, 175, 225),
+                text_user: Color32::from_rgb(0, 240, 255),
+                text_agent: Color32::WHITE,
+                avatar_ring: [255, 42, 133],
+                avatar_core: Color32::from_rgb(0, 230, 255),
+                modal_bg: Color32::from_rgb(14, 6, 20),
+                tab_active_bg: Color32::from_rgba_unmultiplied(255, 42, 133, 60),
+                tab_inactive_bg: Color32::from_rgba_unmultiplied(255, 255, 255, 10),
+            },
+            Self::GivrePolaire => ThemeColors {
+                clear_color: [0.03, 0.06, 0.10, 0.85],
+                panel_bg: Color32::from_rgb(8, 16, 26),
+                control_bg: Color32::from_rgb(14, 24, 38),
+                border: Color32::from_rgb(100, 210, 255),
+                border_subtle: Color32::from_rgba_unmultiplied(100, 210, 255, 60),
+                accent: Color32::from_rgb(100, 220, 255),
+                accent_text: Color32::from_rgb(230, 248, 255),
+                text_primary: Color32::WHITE,
+                text_secondary: Color32::from_rgb(175, 210, 235),
+                text_user: Color32::from_rgb(140, 245, 230),
+                text_agent: Color32::WHITE,
+                avatar_ring: [100, 210, 255],
+                avatar_core: Color32::from_rgb(100, 220, 255),
+                modal_bg: Color32::from_rgb(6, 12, 22),
+                tab_active_bg: Color32::from_rgba_unmultiplied(100, 210, 255, 55),
+                tab_inactive_bg: Color32::from_rgba_unmultiplied(255, 255, 255, 10),
+            },
+            Self::SolaireCrepuscule => ThemeColors {
+                clear_color: [0.08, 0.04, 0.06, 0.85],
+                panel_bg: Color32::from_rgb(22, 12, 18),
+                control_bg: Color32::from_rgb(32, 18, 26),
+                border: Color32::from_rgb(255, 120, 60),
+                border_subtle: Color32::from_rgba_unmultiplied(255, 120, 60, 60),
+                accent: Color32::from_rgb(255, 130, 70),
+                accent_text: Color32::from_rgb(255, 235, 220),
+                text_primary: Color32::WHITE,
+                text_secondary: Color32::from_rgb(225, 180, 180),
+                text_user: Color32::from_rgb(255, 215, 130),
+                text_agent: Color32::WHITE,
+                avatar_ring: [255, 120, 60],
+                avatar_core: Color32::from_rgb(255, 180, 50),
+                modal_bg: Color32::from_rgb(18, 10, 14),
+                tab_active_bg: Color32::from_rgba_unmultiplied(255, 120, 60, 60),
+                tab_inactive_bg: Color32::from_rgba_unmultiplied(255, 255, 255, 10),
+            },
+            Self::PhosphoreTerminal => ThemeColors {
+                clear_color: [0.01, 0.04, 0.02, 0.90],
+                panel_bg: Color32::from_rgb(4, 12, 6),
+                control_bg: Color32::from_rgb(8, 20, 12),
+                border: Color32::from_rgb(50, 255, 80),
+                border_subtle: Color32::from_rgba_unmultiplied(50, 255, 80, 60),
+                accent: Color32::from_rgb(50, 255, 80),
+                accent_text: Color32::from_rgb(220, 255, 225),
+                text_primary: Color32::from_rgb(225, 255, 230),
+                text_secondary: Color32::from_rgb(140, 220, 155),
+                text_user: Color32::from_rgb(240, 255, 120),
+                text_agent: Color32::WHITE,
+                avatar_ring: [50, 255, 80],
+                avatar_core: Color32::from_rgb(50, 255, 80),
+                modal_bg: Color32::from_rgb(2, 8, 4),
+                tab_active_bg: Color32::from_rgba_unmultiplied(50, 255, 80, 55),
                 tab_inactive_bg: Color32::from_rgba_unmultiplied(255, 255, 255, 10),
             },
             Self::HighContrastYellow => ThemeColors {
@@ -268,7 +368,19 @@ impl AppTheme {
 pub fn localized_theme_name(theme: AppTheme) -> String {
     let key = theme.key().to_lowercase();
     let name_low = theme.display_name().to_lowercase();
-    if key.contains("cyan") || name_low.contains("cyan") {
+    if key.contains("arcade") || name_low.contains("arcade") {
+        let tr = t!("themes.arcade_retro.name").to_string();
+        if tr.starts_with("themes.") || tr.is_empty() { theme.display_name().to_string() } else { tr }
+    } else if key.contains("givre") || name_low.contains("givre") || key.contains("polaire") || name_low.contains("polaire") {
+        let tr = t!("themes.givre_polaire.name").to_string();
+        if tr.starts_with("themes.") || tr.is_empty() { theme.display_name().to_string() } else { tr }
+    } else if key.contains("solaire") || name_low.contains("solaire") || key.contains("crepuscule") {
+        let tr = t!("themes.solaire_crepuscule.name").to_string();
+        if tr.starts_with("themes.") || tr.is_empty() { theme.display_name().to_string() } else { tr }
+    } else if key.contains("phosphore") || name_low.contains("phosphore") || key.contains("terminal") {
+        let tr = t!("themes.phosphore_terminal.name").to_string();
+        if tr.starts_with("themes.") || tr.is_empty() { theme.display_name().to_string() } else { tr }
+    } else if key.contains("cyan") || name_low.contains("cyan") {
         t!("themes.cyber_cyan.name").to_string()
     } else if key.contains("emerald") || key.contains("emeraude") || name_low.contains("menthe") || name_low.contains("emerald") || name_low.contains("émeraude") {
         t!("themes.mint_emerald.name").to_string()
@@ -290,7 +402,19 @@ pub fn localized_theme_name(theme: AppTheme) -> String {
 pub fn localized_theme_desc(theme: AppTheme) -> String {
     let key = theme.key().to_lowercase();
     let name_low = theme.display_name().to_lowercase();
-    if key.contains("cyan") || name_low.contains("cyan") {
+    if key.contains("arcade") || name_low.contains("arcade") {
+        let tr = t!("themes.arcade_retro.desc").to_string();
+        if tr.starts_with("themes.") || tr.is_empty() { theme.description().to_string() } else { tr }
+    } else if key.contains("givre") || name_low.contains("givre") || key.contains("polaire") || name_low.contains("polaire") {
+        let tr = t!("themes.givre_polaire.desc").to_string();
+        if tr.starts_with("themes.") || tr.is_empty() { theme.description().to_string() } else { tr }
+    } else if key.contains("solaire") || name_low.contains("solaire") || key.contains("crepuscule") {
+        let tr = t!("themes.solaire_crepuscule.desc").to_string();
+        if tr.starts_with("themes.") || tr.is_empty() { theme.description().to_string() } else { tr }
+    } else if key.contains("phosphore") || name_low.contains("phosphore") || key.contains("terminal") {
+        let tr = t!("themes.phosphore_terminal.desc").to_string();
+        if tr.starts_with("themes.") || tr.is_empty() { theme.description().to_string() } else { tr }
+    } else if key.contains("cyan") || name_low.contains("cyan") {
         t!("themes.cyber_cyan.desc").to_string()
     } else if key.contains("emerald") || key.contains("emeraude") || name_low.contains("menthe") || name_low.contains("emerald") || name_low.contains("émeraude") {
         t!("themes.mint_emerald.desc").to_string()
