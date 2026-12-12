@@ -400,6 +400,14 @@ pub fn get_intent_keywords(key: &str) -> String {
         "copy_paste" => t!("intents.copy_paste").to_string(),
         "select_all" => t!("intents.select_all").to_string(),
         "show_desktop" => t!("intents.show_desktop").to_string(),
+        "batch_scripting" => {
+            let tr = t!("intents.batch_scripting").to_string();
+            if tr == "intents.batch_scripting" || tr.is_empty() {
+                "tir de performance,test de charge,benchmark,test de perf,requetes groupees,requêtes groupées,sites actifs,verifier sites,vérifier sites,serveurs actifs,batch http,automatisation requetes,automatisation requêtes,load test,stress test,ping sites,healthcheck,uptime,sont actifs,est actif".to_string()
+            } else {
+                tr
+            }
+        }
         _ => String::new(),
     }
 }
@@ -468,6 +476,19 @@ pub fn classify_fast_intent_tags(query: &str, screen_hint: Option<&str>) -> Vec<
         return vec![CommandTag::CrisisSupportAndSafety];
     }
 
+    // 2b. Détection tirs de performance, tests de charge, surveillance de serveurs et requêtes par lots
+    if match_intent_category(&norm, "batch_scripting")
+        || norm.contains("tir de performance")
+        || norm.contains("test de charge")
+        || norm.contains("test de perf")
+        || norm.contains("benchmark")
+        || norm.contains("stress test")
+        || norm.contains("load test")
+        || ((norm.contains("actif") || norm.contains("actifs")) && (norm.contains("site") || norm.contains("serveur")))
+    {
+        return vec![CommandTag::ScriptingAndBatchProcessing, CommandTag::FloatingCardOrForm];
+    }
+
     // 3. URLs explicites
     if lower.contains("http://") || lower.contains("https://") || lower.contains("www.") {
         return vec![CommandTag::WebNavigateOrSearch];
@@ -523,6 +544,7 @@ pub fn classify_fast_intent_tags(query: &str, screen_hint: Option<&str>) -> Vec<
         ("identity", CommandTag::AgentIdentityAndCapabilities),
         ("greetings", CommandTag::GeneralChitChat),
         ("knowledge_prefix", CommandTag::KnowledgeAndQuestions),
+        ("batch_scripting", CommandTag::ScriptingAndBatchProcessing),
     ];
 
     for &(cat, tag) in intent_mappings {

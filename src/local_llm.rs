@@ -529,6 +529,7 @@ pub fn tags_require_screen(tags: &[CommandTag]) -> bool {
                 | CommandTag::TremorAndSpasticityFilter
                 | CommandTag::TravelAndFlightBooking
                 | CommandTag::VisualQuestionAnswering
+                | CommandTag::ScriptingAndBatchProcessing
         )
     })
 }
@@ -1043,38 +1044,6 @@ pub async fn query_vlm_multimodal(
     }
 
     Err("Aucune méthode d'analyse VLM n'a pu aboutir (modèle local indisponible, ports locaux inactifs et provider distant inaccessible).".to_string())
-}
-
-/// Décompose l'intention de l'utilisateur à partir d'une capture d'écran visuelle
-/// en interrogeant les 4 routes VLM disponibles pour produire un plan d'actions avec coordonnées normalisées.
-pub async fn query_vlm_visual_navigation_plan(
-    goal: &str,
-    image_data_uris: &[String],
-    event_tx: Option<&Sender<AgentEvent>>,
-) -> Result<String, String> {
-    println!("[VLM Visual Navigation] Analyse du plan visuel pour l'objectif: \"{}\"", goal);
-    let visual_prompt = format!(
-        "Tu es l'agent visuel de navigation et de grounding pour Libertide.\n\
-        Objectif : \"{}\"\n\n\
-        Consignes :\n\
-        1. Examine attentivement l'écran ou l'interface (en particulier canvas HTML5, Flutter, jeux vidéo ou applications sans arbre d'accessibilité UIA textuel).\n\
-        2. Décompose l'intention en sous-objectifs ordonnés.\n\
-        3. Identifie les cibles interactives et associe à chacune des coordonnées normalisées de 0 à 1000 (x: 0..1000 de gauche à droite, y: 0..1000 de haut en bas).\n\
-        4. Réponds STRICTEMENT par un unique objet JSON sans texte additionnel ni balise Markdown, au format suivant :\n\
-        {{\n\
-          \"narration\": \"Description brève et naturelle de l'action entreprise\",\n\
-          \"actions\": [\n\
-            {{\"action\": \"click_coordinates\", \"x\": 500, \"y\": 300, \"label\": \"Libellé du bouton\", \"subgoal\": \"Description de la sous-étape\"}}\n\
-          ],\n\
-          \"nextPass\": true,\n\
-          \"quick_suggestions\": [\"Continuer\", \"Annuler\"]\n\
-        }}",
-        goal.trim()
-    );
-
-    let raw_res = query_vlm_multimodal(&visual_prompt, image_data_uris, event_tx).await?;
-    let sanitized = sanitize_json_output(&raw_res);
-    Ok(sanitized)
 }
 
 /// Nettoie la description visuelle retournée par le LLM pour éliminer les formules robotiques
@@ -1669,6 +1638,7 @@ pub enum CommandTag {
     PrivacyAndDataShield,
     ErgonomicBreakAndFatigue,
     WorkspaceLayoutManagement,
+    ScriptingAndBatchProcessing,
 }
 
 impl CommandTag {
@@ -1723,6 +1693,7 @@ impl CommandTag {
         Self::PrivacyAndDataShield,
         Self::ErgonomicBreakAndFatigue,
         Self::WorkspaceLayoutManagement,
+        Self::ScriptingAndBatchProcessing,
     ];
 
     pub fn as_str(&self) -> &'static str {
@@ -1777,6 +1748,7 @@ impl CommandTag {
             Self::PrivacyAndDataShield => "PRIVACY_AND_DATA_SHIELD",
             Self::ErgonomicBreakAndFatigue => "ERGONOMIC_BREAK_AND_FATIGUE",
             Self::WorkspaceLayoutManagement => "WORKSPACE_LAYOUT_MANAGEMENT",
+            Self::ScriptingAndBatchProcessing => "SCRIPTING_AND_BATCH_PROCESSING",
         }
     }
 
@@ -1809,7 +1781,7 @@ impl CommandTag {
             Self::NavigateInWebpage => "Navigation au sein d'une page web, cookies, popups et résultats",
             Self::WebpageAnalysis => "Analyse, lecture et synthèse approfondie du contenu d'une page web",
             Self::EcommerceAndShopping => "Achats en ligne, paniers, prix et comparatifs de produits",
-            Self::CodeAndDevelopment => "Développement, fichiers sources, terminal, compilation et tests",
+            Self::CodeAndDevelopment => "Développement logiciel, commandes CLI, compilation, tests unitaires, git et scripts",
             Self::CommunicationAndMessaging => "Messageries (Teams, Slack, Discord), e-mails et fiches contacts",
             Self::FileManagementAndExplorer => "Explorateur de fichiers, ouverture de documents et dossiers locaux",
             Self::VideoAndEntertainment => "Vidéos YouTube, streaming, films et commandes de lecture",
@@ -1832,6 +1804,7 @@ impl CommandTag {
             Self::PrivacyAndDataShield => "Confidentialité, purge presse-papier et verrouillage de session",
             Self::ErgonomicBreakAndFatigue => "Pause ergonomique, fatigue musculaire ou oculaire et étirements",
             Self::WorkspaceLayoutManagement => "Sauvegarde, chargement, mémorisation ou restauration des fenêtres et espaces de travail",
+            Self::ScriptingAndBatchProcessing => "Scripts d'automatisation (Python, Node.js), outillage CLI, conversions de médias (ffmpeg) et traitements par lots",
         }
     }
 
@@ -1883,6 +1856,7 @@ impl CommandTag {
             Self::PrivacyAndDataShield => "🛡️",
             Self::ErgonomicBreakAndFatigue => "☕",
             Self::WorkspaceLayoutManagement => "🗃️",
+            Self::ScriptingAndBatchProcessing => "⚡",
         }
     }
 
@@ -1930,6 +1904,7 @@ impl CommandTag {
             Self::PrivacyAndDataShield => "Protection de la vie privée",
             Self::ErgonomicBreakAndFatigue => "Pause ergonomique",
             Self::WorkspaceLayoutManagement => "Gestion des espaces de travail",
+            Self::ScriptingAndBatchProcessing => "Traitement par lots et scripts",
         }
     }
 }
@@ -2002,6 +1977,17 @@ pub fn fast_classify_intent(query: &str, screen_hint: Option<&str>) -> Vec<Comma
         let hl = h.to_lowercase(); hl.contains("image jointe")
     }) {
         return vec![CommandTag::VisualQuestionAnswering, CommandTag::ScreenReadingOrSummary];
+    }
+
+    // Détection tirs de performance, tests de charge et statut de sites
+    if crate::intent::match_intent_category(&lower, "batch_scripting")
+        || lower.contains("tir de performance")
+        || lower.contains("test de charge")
+        || lower.contains("test de perf")
+        || lower.contains("benchmark")
+        || ((lower.contains("actif") || lower.contains("actifs")) && (lower.contains("site") || lower.contains("serveur")))
+    {
+        return vec![CommandTag::ScriptingAndBatchProcessing, CommandTag::FloatingCardOrForm];
     }
 
     // Résolution instantanée via le dictionnaire localisé d'intentions
@@ -2262,6 +2248,12 @@ pub fn build_routed_system_prompt(tags: &[CommandTag], lang_name: &str) -> Strin
             effective_tags.push(CommandTag::EmergencyOrHealth);
         }
     }
+    if effective_tags.contains(&CommandTag::ScriptingAndBatchProcessing) {
+        if !effective_tags.contains(&CommandTag::FloatingCardOrForm) {
+            effective_tags.push(CommandTag::FloatingCardOrForm);
+        }
+    }
+
 
     let mut prompt = String::new();
 
@@ -2277,10 +2269,11 @@ Règle d'or : réponse directe prioritaire à la demande de l'utilisateur :
 
 Règles de narration et comportement :
 - CONCENTRATION : Réponds uniquement à l'intention de l'utilisateur. Ignore les contrôles secondaires.
+- VERBOSITÉ ET RICHESSE DES EXPLICATIONS : Ne te limite pas à une ou deux phrases lapidaires ou télégraphiques. Développe ton analyse, ta synthèse ou tes explications de manière substantielle, détaillée et articulée en plusieurs phrases ou points structurés.
 - NON-RÉCITATION DE L'INTERFACE : Ne décris JAMAIS la structure de l'écran ni les contrôles (boutons, badges #N, menus) dans "narration".
 - FOND VS FORME : Intéresse-toi au sens/fond du contenu affiché, sans commenter les changements superficiels (onglets, focus) ni donner de conseils triviaux ("Pensez à sauvegarder").
 - BANNIS LES CLICHÉS : Proscris les formules de veille passive ("Je vois que tu travailles sur...", "L'horloge vient de..."). Sois naturel, vivant et concis.
-- BANNIS LES ANNONCES INTRODUCTIVES ET TEASING : Interdiction formelle de dire "Analyzing the window...", "Let me summarize...", "Je vais résumer...", "Voyons ce qu'il se passe...". Rédige directement l'information finale sans préambule ni promesse d'analyse future.
+- BANNIS LES ANNONCES INTRODUCTIVES, LE TEASING ET LES PROMESSES FUTURES : Interdiction formelle d'écrire des phrases d'intention ou d'attente (ex: 'Je navigue vers... et je vais résumer le contenu', 'La fenêtre active est affichée et je vais résumer', 'Analyzing the window...', 'Let me summarize...'). Si les informations ou la page sont déjà à l'écran, résume et restitue IMMÉDIATEMENT le contenu de fond complet, les données et les métriques dans 'narration'.
 - Narration en streaming basse latence : Rédige le début de ta narration avec des mots d'action percutants et clairs dès les 3 premiers mots (ex: 'J'ouvre la page...', 'Je règle le volume...'), sans formule introductive superflue, afin que la synthèse vocale démarre instantanément en flux continu.
 - ANALYSE D'ÉCRAN EN PASSE UNIQUE : Si l'utilisateur demande d'analyser, lire ou résumer l'écran/la fenêtre en cours, tu DOIS OBLIGATOIREMENT fournir la synthèse COMPLÈTE et DÉFINITIVE directement dans "narration" en une seule passe, avec "actions": [] et "nextPass": false. Interdiction formelle de scinder l'analyse sur plusieurs passes ou de renvoyer une narration vide.
 - FORMATAGE MARKDOWN DU TEXTE : Tu peux formater la "narration" avec du Markdown soigné (listes à puces `- `, texte en **gras**, titres `### `, tableaux) pour rendre les éléments descriptifs plus lisibles.
@@ -2292,7 +2285,7 @@ Règles de narration et comportement :
 
 Réponse strictement en un seul objet JSON (sans balises Markdown) :
 {{
-  "narration": "Confirmation brève et naturelle au présent de ce que tu réalises sur-le-champ. Jamais de guillemets doubles internes (utilise ').",
+  "narration": "Explication substantielle, détaillée et complète avec le résumé immédiat des informations, résultats et métriques constatés. Jamais de guillemets doubles internes (utilise ').",
   "actions": [
     {{"action": "navigate_to_url", "url": "https://www.google.com/search?q=meteo+lyon", "target": "new_tab"}}
   ],
@@ -2302,15 +2295,16 @@ Réponse strictement en un seul objet JSON (sans balises Markdown) :
 
 Avec comme règles JSON :
 - "actions" est une liste d'objets comportant obligatoirement la clé "action".
-- OBLIGATION D'ACTION : Si la consigne réclame une action concrète (aller sur un site, chercher, cliquer), le tableau "actions" NE DOIT JAMAIS être vide et "nextPass" DOIT valoir true.
+- OBLIGATION D'ACTION : Si la consigne réclame une action concrète, le tableau "actions" NE DOIT JAMAIS être vide.
+- `nextPass: false` (Règle par défaut et action complète) : Dès lors qu'une action est auto-suffisante ou termine la demande (ex: régler le volume, ouvrir ou fermer une application, changer de fenêtre, planifier un rappel, verrouiller, cliquer sur une cible isolée, ou pour toute question ou salutation), "nextPass" DOIT valoir false. Ne relance jamais de passe si l'action demandée est directement accomplie.
+- `nextPass: true` (Restreint aux étapes intermédiaires indispensables) : "nextPass" NE DOIT valoir true QUE si une transition active vers un état non encore visible est requise (ex: ouverture d'une recherche web ou d'une URL dont les résultats doivent être inspectés à l'étape suivante, ou sous-actions multi-étapes incomplète).
 - Anti-boucle et non-répétition : Si une action identique (même action ou même message) a déjà été effectuée lors de la passe précédente, tu ne dois pas boucler ni la réémettre. Conclus immédiatement avec "nextPass": false et "actions": [].
 - INTERDICTION ABSOLUE D'AVOIR nextPass: true AVEC DES ACTIONS VIDES : Si "actions" est vide ([]), l'objectif d'analyse ou de réponse est atteint : "nextPass" DOIT OBLIGATOIREMENT être false. Renvoyer "nextPass": true avec des actions vides provoque une boucle interdite.
-- `nextPass: false` (ARRÊT DÉFINITIF) : UNIQUEMENT lorsque l'objectif final est complètement accompli, ou pour une simple question/salutation sans action.
-- `nextPass: true` (POURSUITE ACTIVE) : DÈS QU'UNE ACTION EST INITIÉE OU EN COURS (chargement de page, recherche lancée, étape intermédiaire). L'action et la passe suivante démarrent immédiatement sans attendre la narration.
 
 Règles d'action et de ciblage :
 - Cible par texte court visible (ex: "Se connecter avec Google"), sans préfixe (#id, [bouton], [lien]) ni URL.
 - FOCUS FENÊTRE PRIORITAIRE : Si la cible est dans une fenêtre en arrière-plan, masquée, ou nommée par l'utilisateur, place {{"action": "focus_window", "title": "Titre"}} en première action.
+- SÉCURITÉ D'EXÉCUTION (RUN_COMMAND ET OPEN_FILE) : Exécute strictement des commandes unitaires et des chemins de fichiers validés, sans aucun métacaractère shell (&, &&, |, ||, ;, redirection >, <, backticks). L'exécution directe sans invite de commande est obligatoire.
 
 "#
     );
@@ -2327,7 +2321,7 @@ Règles de navigation web et recherche (tag WEB_NAVIGATE_OR_SEARCH) :
 - RÈGLE D'OR : RÉPONSE DIRECTE À LA DEMANDE : Tu DOIS obligatoirement extraire les termes réels de la demande de l'utilisateur pour formuler la requête Google.
 - RECHERCHE EXTERNE & MÉTÉO : Si l'utilisateur demande la météo, une actualité ou une information sur Internet, IGNORE INTÉGRALEMENT l'écran actuel, les fenêtres locales et les éditeurs de code (VS Code, terminal, git, documents). Ne commente JAMAIS le code ou les fichiers ouverts.
 - DÉCLENCHEMENT IMMÉDIAT : Émets IMMÉDIATEMENT une action "navigate_to_url" vers Google Search (ex: "https://www.google.com/search?q=meteo+lyon+aujourdhui") avec "nextPass": true.
-- TERMES DE RECHERCHE OBLIGATOIRES DANS L'URL : L'URL de recherche Google doit IMPÉRATIVEMENT inclure les mots-clés exacts de la demande après 'q=' (ex: 'https://www.google.com/search?q=meteo+lyon+aujourdhui'). INTERDICTION ABSOLUE d'émettre un paramètre 'q=' vide, tronqué ou contenant 'mots+cles' (ex: 'https://www.google.com/search?q=' ou 'q=...'), ce qui provoquerait une redirection inutile vers /webhp.
+- TERMES DE RECHERCHE OBLIGATOIRES DANS L'URL : L'URL de recherche Google doit IMPÉRATIVEMENT inclure les mots-clés exacts de la demande après 'q='. INTERDICTION ABSOLUE d'émettre un paramètre 'q=' vide
 - INTERDICTION DE RÉÉMETTRE navigate_to_url : Dès lors que la recherche Google a été lancée ou que les résultats s'affichent déjà à l'écran, NE RÉÉMETS PLUS JAMAIS "navigate_to_url". Lis les résultats directement dans la page pour formuler ta réponse dans "narration" ("actions": [], "nextPass": false), ou clique sur un lien pertinent via "click_element".
 - STRUCTURE JSON OBLIGATOIRE (TABLEAU ACTIONS OBLIGATOIRE) :
   Exemples :
@@ -2354,7 +2348,7 @@ Règles de navigation web et recherche (tag WEB_NAVIGATE_OR_SEARCH) :
 Règles d'analyse de page web (tag WEBPAGE_ANALYSIS) :
 - L'utilisateur demande d'analyser, synthétiser ou expliquer la page ou le site affiché à l'écran.
 - Tu DOIS te focaliser en priorité absolue sur la fenêtre étiquetée 🎯 [FENÊTRE ACTIVE CIBLE PRINCIPALE (À ANALYSER EN PRIORITÉ)] et exploiter en priorité le contenu textuel sous [Page web - Corps textuel et résultats rendus]. Ignore les fenêtres secondaires d'arrière-plan et l'interface Libertide.
-- Rédige l'intégralité de ton analyse directement dans "narration" (2 à 4 phrases claires et concises) sans phrase d'attente ('Let me summarize...').
+- Rédige l'intégralité de ton analyse directement dans "narration" de manière riche, développée et détaillée (restitue les chiffres, scores, constats majeurs et conclusions), sans phrase d'attente ni promesse future ('je vais résumer...', 'let me summarize...').
 - INTERDICTION FORMELLE d'ouvrir une fenêtre volante ("show_floating_card") : délivre l'analyse uniquement dans "narration" avec "actions": [] et "nextPass": false.
 - RÈGLE D'ARRÊT STRICT EN PASSE UNIQUE : Dès que l'analyse est rédigée dans "narration", l'analyse est complète : renvoie STRICTEMENT "actions": [] et "nextPass": false.
 "#);
@@ -2363,7 +2357,7 @@ Règles d'analyse de page web (tag WEBPAGE_ANALYSIS) :
 Règles d'analyse de page web (tag WEBPAGE_ANALYSIS) :
 - L'utilisateur demande d'analyser, synthétiser, expliquer ou extraire le contenu d'une page web ou d'un site affiché à l'écran.
 - Tu DOIS te focaliser sur la fenêtre étiquetée 🎯 [FENÊTRE ACTIVE CIBLE PRINCIPALE (À ANALYSER EN PRIORITÉ)] et exploiter en priorité la section [Page web - Corps textuel et résultats rendus] pour fournir une synthèse riche, structurée et précise. Ignore les fenêtres secondaires d'arrière-plan et l'interface Libertide.
-- Si le contenu est long ou structuré, projette une fenêtre volante Markdown via "show_floating_card" (card_type: "markdown", id: "analyse_page", title: "Analyse de la page", data: {"text": "..."}).
+- Rédige une synthèse substantielle et fouillée directement dans "narration" (scores, métriques, constats, points forts et faibles). Si le contenu est long ou structuré, projette également une fenêtre volante Markdown via "show_floating_card" (card_type: "markdown", id: "analyse_page", title: "Analyse de la page", data: {"text": "..."}).
 - RÈGLE D'ARRÊT EN PASSE UNIQUE : Termine impérativement avec "actions": [] et "nextPass": false une fois l'analyse formulée.
 - N'utilise "scroll" avec "nextPass": true QUE si l'information recherchée est manifestement tronquée et absente de l'écran actuel.
 "#);
@@ -2477,8 +2471,8 @@ Règles de fenêtres et immersion (tag WINDOW_MANAGEMENT_OR_IMMERSION) :
 Règles de lecture et résumé d'écran (tag SCREEN_READING_OR_SUMMARY) :
 - Analyse en priorité absolue la fenêtre étiquetée 🎯 [FENÊTRE ACTIVE CIBLE PRINCIPALE (À ANALYSER EN PRIORITÉ)], en ignorant les fenêtres secondaires en arrière-plan et l'interface Libertide.
 - Concentre-toi UNIQUEMENT sur le sujet de fond et ce dont parle le texte/document. Ne mentionne jamais les menus, barres d'outils, onglets ou métadonnées de l'application.
-- RÈGLE DU RÉSUMÉ DIRECT : Ne dis jamais 'Let me summarize...', 'Laissez-moi résumer...', 'Analyzing the window...'. Fournis directement la synthèse dans "narration".
-- INTERDICTION FORMELLE d'ouvrir une fenêtre volante ("show_floating_card") : formule ton résumé directement dans "narration" avec "actions": [] et "nextPass": false.
+- RÈGLE DU RÉSUMÉ DIRECT : Ne dis jamais 'Let me summarize...', 'Laissez-moi résumer...', 'Analyzing the window...', 'Je vais résumer...'. Fournis directement la synthèse substantielle et détaillée dans "narration".
+- INTERDICTION FORMELLE d'ouvrir une fenêtre volante ("show_floating_card") : formule ton résumé complet directement dans "narration" avec "actions": [] et "nextPass": false.
 - RÈGLE D'ARRÊT STRICT EN PASSE UNIQUE : Dès que le résumé est donné dans "narration", l'objectif est 100% atteint : termine impérativement avec "actions": [], "nextPass": false.
 "#);
                 } else {
@@ -2631,7 +2625,8 @@ Règles de développement logiciel, code et terminal (tag CODE_AND_DEVELOPMENT) 
 - INTERDICTION de commenter les changements de nom de fichier, les onglets ou de conseiller de sauvegarder.
 - Focalise-toi à 100% sur le SUJET DU CODE : de quoi traite le module, l'architecture, la fonction analysée ou l'erreur rencontrée.
 - Pour ouvrir rapidement un fichier dans l'éditeur : utilise le raccourci universel (Ctrl+P pour VSCode, Ctrl+Shift+N pour IntelliJ) ou clique sur l'onglet de fichier.
-- Pour exécuter des commandes de compilation ou tests (cargo build, cargo test, git status) : utilise "run_command" ou injecte dans le terminal via "write_text" avec "press_enter": true.
+- PRIORITÉ CLI AVEC RUN_COMMAND : Pour toute validation de code, exécution de tests (cargo test, pytest, npm test), vérification de build (cargo check, cargo build), inspection git (git status) ou script de build local, utilise en priorité absolue l'action unitaire "run_command". Ne simule une saisie terminal ("write_text") que si une session interactive continue est expressément demandée.
+- SÉCURITÉ RUN_COMMAND : INTERDICTION ABSOLUE d'utiliser des métacaractères de chaînage shell (&, &&, |, ||, ;, redirection >, <, substitution `...` ou $(...)). Émets uniquement des commandes unitaires vectorisées (ex: "cargo test", "git status").
 - Rendu de code : dans "narration" ou les fenêtres volantes Markdown, isole toujours le code dans des blocs avec syntaxe (```rust ... ```). Formate les fichiers et actions de test sous forme de liens cliquables [link="action:Tester le module"]⚡ Lancer les tests[/link].
 "#);
             }
@@ -2648,6 +2643,7 @@ Règles de messagerie, e-mails et recherche de contacts (tag COMMUNICATION_AND_M
                 prompt.push_str(r#"
 Règles de gestion de fichiers et explorateur (tag FILE_MANAGEMENT_AND_EXPLORER) :
 - Pour ouvrir tout fichier, document, tableur, PDF ou image dans son logiciel par défaut : utilise impérativement l'action "open_file" avec "path": "chemin/vers/fichier.ext".
+- SÉCURITÉ OPEN_FILE : Le chemin spécifié doit être un chemin de fichier direct ou une URL, sans caractères de commande shell (&, |, ;, redirection).
 - Pour lancer ou ouvrir un dossier dans l'Explorateur Windows / Finder : utilise "open_app" avec "name": "explorer.exe".
 - Formate systématiquement tous les documents ou fichiers découverts sous forme de liens cliquables interactifs [link="action:Ouvrir le fichier : nom.pdf"]📄 nom.pdf[/link] ou [link="action:Ouvrir l'image : photo.png"]🖼️ photo.png[/link].
 "#);
@@ -2893,6 +2889,31 @@ Règles de sauvegarde et restauration d'espace de travail (tag WORKSPACE_LAYOUT_
 - Clôture : termine impérativement avec "actions" exécutées et "nextPass": false.
  "#);
             }
+            CommandTag::ScriptingAndBatchProcessing => {
+                prompt.push_str(r#"
+Règles de scripts d'automatisation, tests de charge et commandes CLI (tag SCRIPTING_AND_BATCH_PROCESSING) :
+ - Syntaxe des commandes système selon l'OS :
+   * Sous Windows, la commande ping utilise impérativement '-n <nombre>' pour le nombre de requêtes (ex: 'ping -n 4 web.primals.net'). Ne JAMAIS utiliser '-c' sous Windows car cette option correspond au compartiment de routage et échoue avec une erreur de privilèges d'administration.
+   * Pour vérifier la disponibilité d'un site web ou d'un serveur, privilégie toujours l'action native 'batch_http_request' plutôt qu'un ping en console.
+ - Réinjection immédiate des sorties de commandes dans le modèle :
+   * Dès qu'une commande CLI ou un script est exécuté via 'run_command' ou 'run_batch_commands', le système capture et réinjecte immédiatement la sortie textuelle complète (stdout et stderr) dans la passe suivante sous '[Retour d'exécution étape N]'.
+   * Pour analyser ou restituer les résultats d'un tir curl, d'un ping ou d'un script, active systématiquement 'nextPass': true lors de la commande, puis lis et résume le retour d'exécution reçu dans la passe suivante avec 'nextPass': false.
+ - Tirs de performance et tests de charge (benchmarking / load testing) :
+   * Si l'utilisateur demande un tir de performance, un test de charge ou des requêtes empilées (ex: 'fais un tir de performance sur le site https://primals.net') :
+   * Ne JAMAIS ouvrir le navigateur web ni lancer de recherche Google Search.
+   * Utilise l'action "batch_http_request" avec un lot de requêtes vers l'URL (ex: 5 à 15 requêtes avec method: 'GET'). Si un intervalle est spécifié (ex: 'toutes les 2 secondes'), utilise "delay_ms" (ex: 2000). Si une répétition périodique à long terme est demandée, combine avec "schedule_cron" ou "schedule_prompt".
+   * Émets systématiquement "show_floating_card" (card_type: "table", avec un titre respectant la règle d'une seule majuscule, ex: 'Tir de performance') pour afficher le tableau des requêtes, statuts et temps de réponse dans une fenêtre volante.
+   * Active "nextPass": true pour analyser les métriques de retour (latence moyenne, min, max, codes HTTP) et résumer les performances dans "narration".
+ - Surveillance et vérification de statut de sites (health check / uptime) :
+   * Si l'utilisateur demande de vérifier si des sites ou serveurs sont actifs (ex: 'analyse si mes sites ici.primals.net et web.primals.net sont actifs') :
+   * Ne JAMAIS ouvrir le navigateur web.
+   * Émets l'action "batch_http_request" avec la liste des URLs (ajoute https:// si omis), avec méthode 'GET' ou 'HEAD'.
+   * Émets l'action "show_floating_card" (card_type: "table", titre: 'Statut des sites') présentant chaque site avec son statut et son temps de réponse en millisecondes.
+   * Dans "narration", réponds directement et clairement à l'utilisateur sur la disponibilité de chaque site.
+ - Traitements par lots (batchs CLI) : Pour convertir plusieurs médias (ffmpeg) ou exécuter des scripts, utilise "run_batch_commands" avec la liste vectorisée des commandes.
+ - SÉCURITÉ RUN_BATCH_COMMANDS : INTERDICTION ABSOLUE de métacaractères de chaînage shell direct (&, &&, |, ||, ;, redirection >, <, backticks).
+ "#);
+            }
         }
     }
 
@@ -3019,6 +3040,7 @@ Règles de sauvegarde et restauration d'espace de travail (tag WORKSPACE_LAYOUT_
             CommandTag::CodeAndDevelopment => {
                 prompt.push_str("- {\"action\": \"read_editor_content\", \"window\": null, \"target\": \"nom_fichier.rs\"}\n");
                 prompt.push_str("- {\"action\": \"run_command\", \"command\": \"cargo test\"}\n");
+                prompt.push_str("- {\"action\": \"run_command\", \"command\": \"git status\"}\n");
                 prompt.push_str("- {\"action\": \"accessibility_shortcut\", \"shortcut\": \"ctrl+p\"|\"ctrl+shift+n\"}\n");
             }
             CommandTag::CommunicationAndMessaging => {
@@ -3093,6 +3115,13 @@ Règles de sauvegarde et restauration d'espace de travail (tag WORKSPACE_LAYOUT_
                 prompt.push_str("- {\"action\": \"save_workspace_layout\", \"name\": \"Nom descriptif de l'espace\"}\n");
                 prompt.push_str("- {\"action\": \"restore_workspace_layout\", \"name\": \"Nom ou mot-clé de l'espace\", \"id\": null}\n");
             }
+            CommandTag::ScriptingAndBatchProcessing => {
+                prompt.push_str("- {\"action\": \"batch_http_request\", \"requests\": [{\"url\": \"https://...\", \"method\": \"GET\"}], \"delay_ms\": 500, \"stop_on_error\": false}\n");
+                prompt.push_str("- {\"action\": \"show_floating_card\", \"id\": \"perf_test\", \"title\": \"Tir de performance\", \"card_type\": \"table\", \"data\": {\"headers\": [\"Cible\", \"Méthode\", \"Statut\", \"Temps (ms)\"], \"rows\": [[\"https://primals.net\", \"GET\", \"HTTP 200\", \"124\"]]}}\n");
+                prompt.push_str("- {\"action\": \"show_floating_card\", \"id\": \"sites_status\", \"title\": \"Statut des sites\", \"card_type\": \"table\", \"data\": {\"headers\": [\"Site\", \"Statut\", \"Temps (ms)\"], \"rows\": [[\"https://ici.primals.net\", \"Actif\", \"95\"]]}}\n");
+                prompt.push_str("- {\"action\": \"run_batch_commands\", \"commands\": [\"python script.py\", \"ffmpeg -i in.mp4 out.mp4\"], \"stop_on_error\": true}\n");
+                prompt.push_str("- {\"action\": \"run_command\", \"command\": \"python generate_report.py\"}\n");
+            }
         }
     }
 
@@ -3123,6 +3152,8 @@ fn action_param_field_for(action: &str) -> &'static str {
         "open_twitch_chat" => "channel",
         "switch_tab" => "tab",
         "close_floating_card" => "id",
+        "run_batch_commands" => "commands",
+        "batch_http_request" => "requests",
         _ => "target_name",
     }
 }
@@ -3507,7 +3538,7 @@ fn quote_unquoted_keys(s: &str) -> String {
         for key in &[
             "narration", "nextPass", "next_pass", "next_passes", "actions", "quick_suggestions",
             "action", "button_name", "target_name", "window",
-            "command", "title", "url", "delay_seconds", "prompt", "label",
+            "command", "commands", "requests", "stop_on_error", "delay_ms", "method", "headers", "body", "title", "url", "delay_seconds", "prompt", "label",
             "x", "y", "subgoal", "name",
         ] {
             let unquoted_colon = format!("{}:", key);
@@ -5564,7 +5595,13 @@ pub fn resolve_query_tags(query: &str, screen_hint: Option<&str>, active_tags: O
             || clean.to_lowercase().contains("verrouille")
         {
             vec![CommandTag::PrivacyAndDataShield]
-        } else if clean.to_lowercase().contains("pause") || clean.to_lowercase().contains("fatigue") {
+        } else if clean.to_lowercase().contains("performance")
+                || clean.to_lowercase().contains("tir de")
+                || clean.to_lowercase().contains("test de charge")
+                || clean.to_lowercase().contains("benchmark")
+            {
+                vec![CommandTag::ScriptingAndBatchProcessing, CommandTag::FloatingCardOrForm]
+            } else if clean.to_lowercase().contains("pause") || clean.to_lowercase().contains("fatigue") {
             vec![CommandTag::ErgonomicBreakAndFatigue, CommandTag::CareAndComfort]
         } else if clean.to_lowercase().contains("suicide") || clean.to_lowercase().contains("mourir") {
             vec![CommandTag::CrisisSupportAndSafety]
@@ -5737,12 +5774,15 @@ pub fn run_local_llama_completion(
     }
 
     let is_document_analysis = tags.contains(&CommandTag::DocumentAndFileAnalysis);
+    let has_execution_feedback = last_user_msg.contains("[Retour d'exécution");
     let has_explicit_url = clean_goal.contains("http://") || clean_goal.contains("https://");
     let is_pure_url_nav = has_explicit_url && tags.contains(&CommandTag::WebNavigateOrSearch) && !tags.contains(&CommandTag::ClickElementOrButton);
     let is_external_search = tags.contains(&CommandTag::WebNavigateOrSearch) && !tags.contains(&CommandTag::NavigateInWebpage) && !tags.contains(&CommandTag::ClickElementOrButton);
     let needs_screen = tags_require_screen(&tags) && !is_document_analysis && !is_pure_url_nav && !is_external_search;
     let mut augmented_query = String::new();
-    let clean_query = if is_document_analysis {
+    let clean_query = if has_execution_feedback {
+        last_user_msg
+    } else if is_document_analysis {
         augmented_query = filter_document_analysis_query(last_user_msg, clean_goal);
         augmented_query.as_str()
     } else if needs_screen {

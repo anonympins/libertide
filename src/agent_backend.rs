@@ -482,7 +482,7 @@ pub async fn call_llm_prompt(
     let is_local_target = llm_config.provider.is_local_or_custom_endpoint(&llm_config.endpoint);
     if llm_config.api_key.is_empty() && !is_local_target {
         let _ = event_tx.send(AgentEvent::ReplaceNarration {
-            text: format!("Veuillez renseigner {} dans le fichier .env.", llm_config.provider.env_key_name()),
+            text: format!("Veuillez renseigner {} dans les réglages du profil sécurisé.", llm_config.provider.env_key_name()),
             quick_suggestions: Vec::new(),
         });
         let _ = event_tx.send(AgentEvent::RequestApiKey);
@@ -575,10 +575,18 @@ pub async fn call_llm_prompt(
         };
 
         let mut hist_snapshot = if !local_opts.include_history {
-            vec![ChatMessage {
-                role: "user".to_string(),
-                content: safe_full_prompt.clone(),
-            }]
+            let guard = history.lock().await;
+            if guard.len() > 1 {
+                vec![
+                    guard.first().cloned().unwrap_or_else(|| ChatMessage { role: "user".to_string(), content: safe_full_prompt.clone() }),
+                    guard.last().cloned().unwrap(),
+                ]
+            } else {
+                vec![ChatMessage {
+                    role: "user".to_string(),
+                    content: safe_full_prompt.clone(),
+                }]
+            }
         } else {
             let guard = history.lock().await;
             get_recent_history_capped_at_user_messages(&guard, 4)
@@ -1232,6 +1240,36 @@ pub async fn call_llm_prompt(
             return;
         }
 
+        // Si un lot de requêtes HTTP vient de s'exécuter et qu'aucune fenêtre volante de rapport n'a été spécifiée
+        let had_explicit_card = shown_card_ids.iter().any(|id| id == "batch_http_card" || id == "perf_test" || id == "site_status");
+        if !had_explicit_card {
+            if let Ok(mut lock) = crate::commands::LAST_BATCH_HTTP_REPORT.lock() {
+                if let Some(rep) = lock.take() {
+                    let title = rep.card_title.unwrap_or_else(|| {
+                        if rep.is_perf_test {
+                            "Tir de performance".to_string()
+                        } else {
+                            "Statut des sites".to_string()
+                        }
+                    });
+                    let card = FloatingCard::new(
+                        "batch_http_card",
+                        title,
+                        FloatingContentType::Table {
+                            headers: vec![
+                                "Cible".to_string(),
+                                "Méthode".to_string(),
+                                "Statut".to_string(),
+                                "Temps (ms)".to_string(),
+                            ],
+                            rows: rep.rows,
+                        },
+                    );
+                    let _ = event_tx.send(AgentEvent::ShowFloatingCard(card));
+                }
+            }
+        }
+
         let action_failed = report.contains("introuvable")
             || report.contains("non réactive")
             || report.contains("Ciblage rejeté");
@@ -1282,7 +1320,7 @@ pub async fn call_llm_prompt(
                     let safe_screen = truncate_with_notice(screen_after_clean.trim(), max_screen);
                     step_feedback.push_str(&format!("[État de l'écran suite aux actions] :\n{safe_screen}\n\n"));
                 }
-                let compact_report = truncate_with_notice(&report, 1500);
+                let compact_report = truncate_with_notice(&report, 6000);
                 step_feedback.push_str(&format!("[Retour d'exécution étape {pass}] :\n{compact_report}"));
             }
 

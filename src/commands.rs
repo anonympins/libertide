@@ -1,3 +1,4 @@
+use crate::Instant;
 use crate::Ordering;
 use std::time::Duration;
 
@@ -27,6 +28,22 @@ use crate::window_util::*;
 
 #[cfg(windows)]
 const CREATE_NEW_CONSOLE: u32 = 0x00000010;
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x08000000;
+
+#[derive(Clone, Debug)]
+pub struct BatchHttpReport {
+    pub total: usize,
+    pub success_count: usize,
+    pub min_latency_ms: u128,
+    pub avg_latency_ms: u128,
+    pub max_latency_ms: u128,
+    pub rows: Vec<Vec<String>>,
+    pub is_perf_test: bool,
+    pub card_title: Option<String>,
+}
+
+pub static LAST_BATCH_HTTP_REPORT: std::sync::Mutex<Option<BatchHttpReport>> = std::sync::Mutex::new(None);
 
 fn sanitize_target_name(target: &str) -> String {
     let t = target.trim();
@@ -46,6 +63,123 @@ fn sanitize_target_name(target: &str) -> String {
     };
     let clean = without_type.trim_matches('"').trim_matches('\'').trim();
     if clean.is_empty() { t.to_string() } else { clean.to_string() }
+}
+
+fn execute_vectorized_command(command: &str) -> Result<String, String> {
+    let trimmed = command.trim();
+    if trimmed.is_empty() {
+        return Err("Commande vide".to_string());
+    }
+
+    let mut tokens = Vec::new();
+    let mut current = String::new();
+    let mut in_single = false;
+    let mut in_double = false;
+    let mut escaped = false;
+
+    for c in trimmed.chars() {
+        if escaped {
+            current.push(c);
+            escaped = false;
+            continue;
+        }
+        match c {
+            '\\' if !in_single => escaped = true,
+            '\'' if !in_double => in_single = !in_single,
+            '"' if !in_single => in_double = !in_double,
+            '&' | '|' | ';' | '`' | '$' | '<' | '>' if !in_single && !in_double => {
+                return Err("Caractères de chaînage shell ou de redirection non autorisés".to_string());
+            }
+            '\n' | '\r' => {
+                return Err("Sauts de ligne non autorisés dans la commande".to_string());
+            }
+            c if c.is_whitespace() && !in_single && !in_double => {
+                if !current.is_empty() {
+                    tokens.push(std::mem::take(&mut current));
+                }
+            }
+            _ => current.push(c),
+        }
+    }
+    if !current.is_empty() {
+        tokens.push(current);
+    }
+
+    if tokens.is_empty() {
+        return Err("Aucun exécutable spécifié".to_string());
+    }
+
+    let program = tokens.remove(0);
+
+    #[cfg(windows)]
+    {
+        let is_cmd = program.eq_ignore_ascii_case("cmd") || program.eq_ignore_ascii_case("cmd.exe");
+        let is_powershell = program.eq_ignore_ascii_case("powershell") || program.eq_ignore_ascii_case("powershell.exe");
+
+        if tokens.is_empty() && (is_cmd || is_powershell) {
+            let mut c = std::process::Command::new(&program);
+            c.creation_flags(CREATE_NEW_CONSOLE);
+            return if c.spawn().is_ok() {
+                Ok("Console interactive lancée dans une nouvelle fenêtre.".to_string())
+            } else {
+                Err("Échec du lancement de la console.".to_string())
+            };
+        }
+
+        let mut cmd = std::process::Command::new(&program);
+        cmd.creation_flags(CREATE_NO_WINDOW);
+        cmd.args(&tokens);
+
+        let output_res = cmd.output().or_else(|_| {
+            let mut c = std::process::Command::new("cmd.exe");
+            c.creation_flags(CREATE_NO_WINDOW);
+            c.arg("/C");
+            c.arg(&program);
+            c.args(&tokens);
+            c.output()
+        });
+
+        match output_res {
+            Ok(out) => {
+                let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+                let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+                let combined = if !stdout.trim().is_empty() && !stderr.trim().is_empty() {
+                    format!("{}\n{}", stdout.trim(), stderr.trim())
+                } else if !stdout.trim().is_empty() {
+                    stdout.trim().to_string()
+                } else if !stderr.trim().is_empty() {
+                    stderr.trim().to_string()
+                } else {
+                    format!("Code de sortie : {}", out.status.code().unwrap_or(0))
+                };
+                Ok(combined)
+            }
+            Err(e) => Err(format!("Échec de lancement : {e}")),
+        }
+    }
+
+    #[cfg(not(windows))]
+    {
+        let mut cmd = std::process::Command::new(&program);
+        cmd.args(&tokens);
+        match cmd.output() {
+            Ok(out) => {
+                let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+                let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+                let combined = if !stdout.trim().is_empty() && !stderr.trim().is_empty() {
+                    format!("{}\n{}", stdout.trim(), stderr.trim())
+                } else if !stdout.trim().is_empty() {
+                    stdout.trim().to_string()
+                } else if !stderr.trim().is_empty() {
+                    stderr.trim().to_string()
+                } else {
+                    format!("Code de sortie : {}", out.status.code().unwrap_or(0))
+                };
+                Ok(combined)
+            }
+            Err(e) => Err(format!("Échec de lancement : {e}")),
+        }
+    }
 }
 
 #[cfg(windows)]
@@ -792,18 +926,206 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
                     .map(|(h, _)| h.0 as isize)
                     .collect();
 
-                let ok = run_system_command(command);
-                let status = if ok { "exécutée avec succès" } else { "échec d'exécution" };
-                feedback.push(format!("Commande système '{}' ({status}).", command));
+                match execute_vectorized_command(command) {
+                    Ok(output) => {
+                        let out_trimmed = output.trim();
+                        if out_trimmed.is_empty() {
+                            feedback.push(format!("Commande système '{}' exécutée avec succès (aucune sortie).", command));
+                        } else {
+                            feedback.push(format!("Résultat de la commande '{}' :\n```\n{}\n```", command, out_trimmed));
+                        }
 
-                if ok {
-                    if let Some(new_hwnd) = wait_for_new_window(&initial_hwnds, Duration::from_millis(1500), request_id) {
-                        force_foreground_window(new_hwnd);
-                        restore_if_iconic(new_hwnd);
-                        active_user_hwnd = Some(new_hwnd);
-                        preferred_target_hwnd = Some(new_hwnd);
-                        user_windows = list_user_windows();
+                        if let Some(new_hwnd) = wait_for_new_window(&initial_hwnds, Duration::from_millis(500), request_id) {
+                            force_foreground_window(new_hwnd);
+                            restore_if_iconic(new_hwnd);
+                            active_user_hwnd = Some(new_hwnd);
+                            preferred_target_hwnd = Some(new_hwnd);
+                            user_windows = list_user_windows();
+                        }
                     }
+                    Err(err) => {
+                        feedback.push(format!("Commande refusée pour des raisons de sécurité : {err}"));
+                    }
+                }
+            }
+            AgentAction::RunBatchCommands { commands, stop_on_error, delay_ms } => {
+                if commands.is_empty() {
+                    feedback.push("Aucune commande dans le traitement par lots.".to_string());
+                    continue;
+                }
+                let stop_on_err = stop_on_error.unwrap_or(true);
+                let delay = delay_ms.map(Duration::from_millis);
+                let total = commands.len();
+                let mut success_count = 0;
+
+                feedback.push(format!("Démarrage du traitement par lots ({total} commande(s))..."));
+
+                for (cmd_idx, cmd_str) in commands.iter().enumerate() {
+                    if is_request_cancelled(request_id) {
+                        feedback.push("Traitement par lots interrompu par une nouvelle consigne.".to_string());
+                        break;
+                    }
+
+                    match execute_vectorized_command(cmd_str) {
+                        Ok(output) => {
+                            success_count += 1;
+                            let out_trimmed = output.trim();
+                            if out_trimmed.is_empty() {
+                                feedback.push(format!("[{}/{total}] Succès : '{}'", cmd_idx + 1, cmd_str));
+                            } else {
+                                feedback.push(format!("[{}/{total}] Succès : '{}'\n```\n{}\n```", cmd_idx + 1, cmd_str, out_trimmed));
+                            }
+                        }
+                        Err(err) => {
+                            feedback.push(format!("[{}/{total}] Échec : '{}' ({err})", cmd_idx + 1, cmd_str));
+                            if stop_on_err {
+                                feedback.push(format!("Interruption du lot suite à l'échec de l'étape {}/{}", cmd_idx + 1, total));
+                                break;
+                            }
+                        }
+                        Err(err) => {
+                            feedback.push(format!("[{}/{total}] Refusé pour raisons de sécurité : '{}' ({err})", cmd_idx + 1, cmd_str));
+                            if stop_on_err {
+                                feedback.push(format!("Interruption du lot suite au refus de sécurité de l'étape {}/{}", cmd_idx + 1, total));
+                                break;
+                            }
+                        }
+                    }
+
+                    if let Some(d) = delay {
+                        std::thread::sleep(d);
+                    }
+                }
+
+                feedback.push(format!("Fin du traitement par lots : {success_count}/{total} commande(s) validée(s)."));
+            }
+            AgentAction::BatchHttpRequest { requests, stop_on_error, delay_ms, show_floating_card: _, card_title } => {
+                if requests.is_empty() {
+                    feedback.push("Aucune requête dans le lot HTTP.".to_string());
+                    continue;
+                }
+                let stop_on_err = stop_on_error.unwrap_or(false);
+                let total = requests.len();
+                let mut success_count = 0;
+                let mut latencies: Vec<u128> = Vec::new();
+                let mut rows_for_table = Vec::new();
+
+                feedback.push(format!("Exécution du lot de requêtes ({total} requête(s))..."));
+
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build();
+
+                match rt {
+                    Ok(runtime) => {
+                        let client = reqwest::Client::builder()
+                            .timeout(Duration::from_secs(12))
+                            .build()
+                            .unwrap_or_default();
+
+                        for (req_idx, req_entry) in requests.iter().enumerate() {
+                            if is_request_cancelled(request_id) {
+                                feedback.push("Lot de requêtes interrompu.".to_string());
+                                break;
+                            }
+
+                            let method_str = req_entry.method.as_deref().unwrap_or("GET").to_uppercase();
+                            let mut url_str = req_entry.url.trim().to_string();
+                            if !url_str.starts_with("http://") && !url_str.starts_with("https://") {
+                                url_str = format!("https://{url_str}");
+                            }
+
+                            let start_t = Instant::now();
+                            let req_res = runtime.block_on(async {
+                                let method = match method_str.as_str() {
+                                    "POST" => reqwest::Method::POST,
+                                    "PUT" => reqwest::Method::PUT,
+                                    "DELETE" => reqwest::Method::DELETE,
+                                    "PATCH" => reqwest::Method::PATCH,
+                                    "HEAD" => reqwest::Method::HEAD,
+                                    _ => reqwest::Method::GET,
+                                };
+                                let mut rb = client.request(method, &url_str);
+                                if let Some(ref headers) = req_entry.headers {
+                                    for (k, v) in headers {
+                                        rb = rb.header(k, v);
+                                    }
+                                }
+                                if let Some(ref b) = req_entry.body {
+                                    rb = rb.body(b.clone());
+                                }
+                                rb.send().await
+                            });
+                            let elapsed_ms = start_t.elapsed().as_millis();
+                            latencies.push(elapsed_ms);
+
+                            match req_res {
+                                Ok(resp) => {
+                                    let status = resp.status();
+                                    let is_ok = status.is_success();
+                                    let status_display = format!("HTTP {}", status.as_u16());
+                                    rows_for_table.push(vec![
+                                        url_str.clone(),
+                                        method_str.clone(),
+                                        status_display.clone(),
+                                        format!("{elapsed_ms}"),
+                                    ]);
+                                    if is_ok {
+                                        success_count += 1;
+                                        feedback.push(format!("[{}/{total}] {} {} -> {} ({} ms)", req_idx + 1, method_str, url_str, status_display, elapsed_ms));
+                                    } else {
+                                        feedback.push(format!("[{}/{total}] {} {} -> {} ({} ms)", req_idx + 1, method_str, url_str, status_display, elapsed_ms));
+                                        if stop_on_err {
+                                            feedback.push("Interruption du lot suite à l'erreur HTTP.".to_string());
+                                            break;
+                                        }
+                                    }
+                                }
+                                Err(err) => {
+                                    let err_desc = format!("Erreur: {err}");
+                                    rows_for_table.push(vec![
+                                        url_str.clone(),
+                                        method_str.clone(),
+                                        err_desc.clone(),
+                                        format!("{elapsed_ms}"),
+                                    ]);
+                                    feedback.push(format!("[{}/{total}] {} {} -> {} ({} ms)", req_idx + 1, method_str, url_str, err_desc, elapsed_ms));
+                                    if stop_on_err {
+                                        feedback.push("Interruption du lot suite à l'erreur de connexion.".to_string());
+                                        break;
+                                    }
+                                }
+                            }
+
+                            if let Some(delay) = delay_ms {
+                                if req_idx + 1 < total && *delay > 0 {
+                                    std::thread::sleep(Duration::from_millis(*delay));
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        feedback.push(format!("Erreur d'initialisation runtime HTTP : {e}"));
+                    }
+                }
+
+                let avg_lat = if !latencies.is_empty() { latencies.iter().sum::<u128>() / latencies.len() as u128 } else { 0 };
+                let min_lat = latencies.iter().min().copied().unwrap_or(0);
+                let max_lat = latencies.iter().max().copied().unwrap_or(0);
+                let is_perf = total > 1 && requests.windows(2).all(|w| w[0].url == w[1].url);
+                feedback.push(format!("Synthèse : {success_count}/{total} réussie(s) | Latence : min {min_lat} ms, moy {avg_lat} ms, max {max_lat} ms."));
+
+                if let Ok(mut lock) = LAST_BATCH_HTTP_REPORT.lock() {
+                    *lock = Some(BatchHttpReport {
+                        total,
+                        success_count,
+                        min_latency_ms: min_lat,
+                        avg_latency_ms: avg_lat,
+                        max_latency_ms: max_lat,
+                        rows: rows_for_table,
+                        is_perf_test: is_perf,
+                        card_title: card_title.clone(),
+                    });
                 }
             }
             AgentAction::WriteText { text, target, window, press_enter } => {
@@ -3028,8 +3350,192 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
                     feedback.push(format!("Combinaison de touches '{}' envoyée.", command));
                     continue;
                 }
-                let ok = std::process::Command::new("sh").arg("-c").arg(command).spawn().is_ok();
-                feedback.push(format!("Commande shell '{}' ({})", command, if ok { "succès" } else { "échec" }));
+                match execute_vectorized_command(command) {
+                    Ok(output) => {
+                        let out_trimmed = output.trim();
+                        if out_trimmed.is_empty() {
+                            feedback.push(format!("Commande système '{}' exécutée avec succès.", command));
+                        } else {
+                            feedback.push(format!("Résultat de la commande '{}' :\n```\n{}\n```", command, out_trimmed));
+                        }
+                    }
+                    Err(err) => {
+                        feedback.push(format!("Commande refusée pour des raisons de sécurité : {err}"));
+                    }
+                }
+            }
+            AgentAction::RunBatchCommands { commands, stop_on_error, delay_ms } => {
+                if commands.is_empty() {
+                    feedback.push("Aucune commande dans le traitement par lots.".to_string());
+                    continue;
+                }
+                let stop_on_err = stop_on_error.unwrap_or(true);
+                let delay = delay_ms.map(Duration::from_millis);
+                let total = commands.len();
+                let mut success_count = 0;
+
+                feedback.push(format!("Démarrage du traitement par lots ({total} commande(s))..."));
+
+                for (cmd_idx, cmd_str) in commands.iter().enumerate() {
+                    if is_request_cancelled(request_id) {
+                        feedback.push("Traitement par lots interrompu par une nouvelle consigne.".to_string());
+                        break;
+                    }
+
+                    match execute_vectorized_command(cmd_str) {
+                        Ok(output) => {
+                            success_count += 1;
+                            let out_trimmed = output.trim();
+                            if out_trimmed.is_empty() {
+                                feedback.push(format!("[{}/{total}] Succès : '{}'", cmd_idx + 1, cmd_str));
+                            } else {
+                                feedback.push(format!("[{}/{total}] Succès : '{}'\n```\n{}\n```", cmd_idx + 1, cmd_str, out_trimmed));
+                            }
+                        }
+                        Err(err) => {
+                            feedback.push(format!("[{}/{total}] Refusé pour raisons de sécurité : '{}' ({err})", cmd_idx + 1, cmd_str));
+                            if stop_on_err {
+                                feedback.push(format!("Interruption du lot suite au refus de sécurité de l'étape {}/{}", cmd_idx + 1, total));
+                                break;
+                            }
+                        }
+                    }
+
+                    if let Some(d) = delay {
+                        std::thread::sleep(d);
+                    }
+                }
+
+                feedback.push(format!("Fin du traitement par lots : {success_count}/{total} commande(s) validée(s)."));
+            }
+            AgentAction::BatchHttpRequest { requests, stop_on_error, delay_ms, show_floating_card: _, card_title } => {
+                if requests.is_empty() {
+                    feedback.push("Aucune requête dans le lot HTTP.".to_string());
+                    continue;
+                }
+                let stop_on_err = stop_on_error.unwrap_or(false);
+                let total = requests.len();
+                let mut success_count = 0;
+                let mut latencies: Vec<u128> = Vec::new();
+                let mut rows_for_table = Vec::new();
+
+                feedback.push(format!("Exécution du lot de requêtes ({total} requête(s))..."));
+
+                let rt = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build();
+
+                match rt {
+                    Ok(runtime) => {
+                        let client = reqwest::Client::builder()
+                            .timeout(Duration::from_secs(12))
+                            .build()
+                            .unwrap_or_default();
+
+                        for (req_idx, req_entry) in requests.iter().enumerate() {
+                            if is_request_cancelled(request_id) {
+                                feedback.push("Lot de requêtes interrompu.".to_string());
+                                break;
+                            }
+
+                            let method_str = req_entry.method.as_deref().unwrap_or("GET").to_uppercase();
+                            let mut url_str = req_entry.url.trim().to_string();
+                            if !url_str.starts_with("http://") && !url_str.starts_with("https://") {
+                                url_str = format!("https://{url_str}");
+                            }
+
+                            let start_t = Instant::now();
+                            let req_res = runtime.block_on(async {
+                                let method = match method_str.as_str() {
+                                    "POST" => reqwest::Method::POST,
+                                    "PUT" => reqwest::Method::PUT,
+                                    "DELETE" => reqwest::Method::DELETE,
+                                    "PATCH" => reqwest::Method::PATCH,
+                                    "HEAD" => reqwest::Method::HEAD,
+                                    _ => reqwest::Method::GET,
+                                };
+                                let mut rb = client.request(method, &url_str);
+                                if let Some(ref headers) = req_entry.headers {
+                                    for (k, v) in headers {
+                                        rb = rb.header(k, v);
+                                    }
+                                }
+                                if let Some(ref b) = req_entry.body {
+                                    rb = rb.body(b.clone());
+                                }
+                                rb.send().await
+                            });
+                            let elapsed_ms = start_t.elapsed().as_millis();
+                            latencies.push(elapsed_ms);
+
+                            match req_res {
+                                Ok(resp) => {
+                                    let status = resp.status();
+                                    let is_ok = status.is_success();
+                                    let status_display = format!("HTTP {}", status.as_u16());
+                                    rows_for_table.push(vec![
+                                        url_str.clone(),
+                                        method_str.clone(),
+                                        status_display.clone(),
+                                        format!("{elapsed_ms}"),
+                                    ]);
+                                    if is_ok {
+                                        success_count += 1;
+                                        feedback.push(format!("[{}/{total}] {} {} -> {} ({} ms)", req_idx + 1, method_str, url_str, status_display, elapsed_ms));
+                                    } else {
+                                        feedback.push(format!("[{}/{total}] {} {} -> {} ({} ms)", req_idx + 1, method_str, url_str, status_display, elapsed_ms));
+                                        if stop_on_err {
+                                            feedback.push("Interruption du lot suite à l'erreur HTTP.".to_string());
+                                            break;
+                                        }
+                                    }
+                                }
+                                Err(err) => {
+                                    let err_desc = format!("Erreur: {err}");
+                                    rows_for_table.push(vec![
+                                        url_str.clone(),
+                                        method_str.clone(),
+                                        err_desc.clone(),
+                                        format!("{elapsed_ms}"),
+                                    ]);
+                                    feedback.push(format!("[{}/{total}] {} {} -> {} ({} ms)", req_idx + 1, method_str, url_str, err_desc, elapsed_ms));
+                                    if stop_on_err {
+                                        feedback.push("Interruption du lot suite à l'erreur de connexion.".to_string());
+                                        break;
+                                    }
+                                }
+                            }
+
+                            if let Some(delay) = delay_ms {
+                                if req_idx + 1 < total && *delay > 0 {
+                                    std::thread::sleep(Duration::from_millis(*delay));
+                                }
+                            }
+                        }
+                    }
+                    Err(e) => {
+                        feedback.push(format!("Erreur d'initialisation runtime HTTP : {e}"));
+                    }
+                }
+
+                let avg_lat = if !latencies.is_empty() { latencies.iter().sum::<u128>() / latencies.len() as u128 } else { 0 };
+                let min_lat = latencies.iter().min().copied().unwrap_or(0);
+                let max_lat = latencies.iter().max().copied().unwrap_or(0);
+                let is_perf = total > 1 && requests.windows(2).all(|w| w[0].url == w[1].url);
+                feedback.push(format!("Synthèse : {success_count}/{total} réussie(s) | Latence : min {min_lat} ms, moy {avg_lat} ms, max {max_lat} ms."));
+
+                if let Ok(mut lock) = LAST_BATCH_HTTP_REPORT.lock() {
+                    *lock = Some(BatchHttpReport {
+                        total,
+                        success_count,
+                        min_latency_ms: min_lat,
+                        avg_latency_ms: avg_lat,
+                        max_latency_ms: max_lat,
+                        rows: rows_for_table,
+                        is_perf_test: is_perf,
+                        card_title: card_title.clone(),
+                    });
+                }
             }
             AgentAction::AccessibilityShortcut { shortcut } => {
                 match shortcut.as_str() {

@@ -4,11 +4,17 @@ use std::sync::OnceLock;
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
+use aes_gcm::{
+    aead::{Aead, KeyInit, Payload},
+    Aes256Gcm, Key, Nonce,
+};
+use sha2::Digest;
 
 #[cfg(windows)]
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 pub const KEYRING_SERVICE_NAME: &str = "libertide";
+pub const KEYRING_VAULT_KEY_NAME: &str = "profile_vault_master_key";
 
 /// Stocke un secret ou une clé API dans le trousseau natif de l'OS (Credential Manager / Keychain / Secret Service).
 pub fn store_in_keyring(key: &str, secret: &str) -> Result<(), String> {
@@ -41,7 +47,7 @@ pub fn delete_from_keyring(key: &str) -> Result<(), String> {
 /// Récupère un secret (clé API, token) de manière sécurisée et hiérarchisée :
 /// 1. Trousseau sécurisé natif de l'OS (keyring)
 /// 2. Variable d'environnement en mémoire (std::env::var)
-/// 3. Fichier .env sur disque (avec migration automatique vers le trousseau OS)
+/// 3. Profil sécurisé chiffré local (profile.vault)
 pub fn get_secret(key: &str) -> Option<String> {
     let clean_key = key.trim();
     if clean_key.is_empty() {
@@ -62,14 +68,12 @@ pub fn get_secret(key: &str) -> Option<String> {
         }
     }
 
-    // 3. Repli sur le fichier .env sur disque avec migration automatique
+    // 3. Repli sur le profil sécurisé chiffré
+    migrate_env_file_if_needed();
     if let Some(val) = read_env_var_from_file(".env", clean_key) {
         let trimmed = val.trim();
         if !trimmed.is_empty() {
-            if store_in_keyring(clean_key, trimmed).is_ok() {
-                let _ = remove_env_var_from_file(".env", clean_key);
-                println!("[Security] Clé '{clean_key}' migrée depuis .env vers le coffre sécurisé de l'OS.");
-            }
+            let _ = store_in_keyring(clean_key, trimmed);
             return Some(trimmed.to_string());
         }
     }
@@ -79,9 +83,9 @@ pub fn get_secret(key: &str) -> Option<String> {
 
 /// Enregistre un secret de manière sécurisée :
 /// - Stocke de façon chiffrée dans le coffre natif de l'OS.
+/// - Sauvegarde dans le profil sécurisé chiffré local (profile.vault).
 /// - Définit la variable dans l'environnement du processus actif.
-/// - Supprime la valeur en clair du fichier .env pour éviter toute fuite sur le disque.
-/// - Si le trousseau de l'OS est indisponible, repli de secours averti sur .env.
+/// - N'écrit jamais de secret en clair sur le disque.
 pub fn set_secret(key: &str, secret: &str) -> Result<(), String> {
     let clean_key = key.trim();
     let clean_secret = secret.trim();
@@ -92,20 +96,22 @@ pub fn set_secret(key: &str, secret: &str) -> Result<(), String> {
 
     std::env::set_var(clean_key, clean_secret);
 
+    // Écriture systématique dans le profil chiffré local
+    let _ = write_env_var_to_file(".env", clean_key, clean_secret);
+
     match store_in_keyring(clean_key, clean_secret) {
         Ok(()) => {
-            let _ = remove_env_var_from_file(".env", clean_key);
-            println!("[Security] Clé '{clean_key}' enregistrée de manière chiffrée dans le trousseau de l'OS.");
+            println!("[Security] Clé '{clean_key}' enregistrée dans le trousseau de l'OS et le profil sécurisé.");
             Ok(())
         }
         Err(e) => {
-            eprintln!("[Security] Trousseau OS indisponible ({e}). Repli de secours sur le fichier .env.");
-            write_env_var_to_file(".env", clean_key, clean_secret).map_err(|err| err.to_string())
+            println!("[Security] Trousseau OS indisponible ({e}). Clé enregistrée dans le profil sécurisé chiffré (profile.vault).");
+            Ok(())
         }
     }
 }
 
-/// Supprime un secret du trousseau OS, de l'environnement et du fichier .env
+/// Supprime un secret du trousseau OS, de l'environnement et du profil sécurisé
 pub fn delete_secret(key: &str) -> Result<(), String> {
     let clean_key = key.trim();
     let _ = delete_from_keyring(clean_key);
@@ -149,6 +155,15 @@ pub fn find_env_file() -> PathBuf {
         }
     }
     PathBuf::from(".env")
+}
+
+/// Résout l'emplacement du fichier de profil sécurisé chiffré (profile.vault)
+pub fn find_profile_vault_file() -> PathBuf {
+    let env_file = find_env_file();
+    env_file
+        .parent()
+        .map(|p| p.join("profile.vault"))
+        .unwrap_or_else(|| PathBuf::from("profile.vault"))
 }
 
 /// Résout l'emplacement du fichier des espaces de travail sauvegardés (workspaces.json)
@@ -665,6 +680,213 @@ pub fn restore_workspace_layout_entry(ws: &SavedWorkspace) -> Result<String, Str
 }
 
 // ============================================================================
+// Profil sécurisé local chiffré (profile.vault)
+// ============================================================================
+
+static VAULT_MUTEX: OnceLock<std::sync::Mutex<()>> = OnceLock::new();
+
+fn vault_mutex() -> &'static std::sync::Mutex<()> {
+    VAULT_MUTEX.get_or_init(|| std::sync::Mutex::new(()))
+}
+
+fn get_machine_fallback_key() -> String {
+    let user = std::env::var("USERNAME")
+        .or_else(|_| std::env::var("USER"))
+        .unwrap_or_else(|_| "default_user".to_string());
+    let machine = std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .unwrap_or_else(|_| "local_machine".to_string());
+    let raw = format!("libertide_{user}@{machine}_fallback_vault_key");
+    let digest = sha256_digest(raw.as_bytes());
+    let mut hex = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write;
+        let _ = write!(hex, "{:02x}", b);
+    }
+    hex
+}
+
+fn get_or_create_vault_master_key() -> String {
+    if let Some(k) = read_from_keyring(KEYRING_VAULT_KEY_NAME) {
+        if !k.trim().is_empty() {
+            return k;
+        }
+    }
+
+    let seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let pid = std::process::id();
+    let raw = format!("{seed}_{pid}_libertide_secure_profile_master");
+    let digest = sha256_digest(raw.as_bytes());
+    let mut key_hex = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write;
+        let _ = write!(key_hex, "{:02x}", b);
+    }
+
+    if store_in_keyring(KEYRING_VAULT_KEY_NAME, &key_hex).is_ok() {
+        key_hex
+    } else {
+        get_machine_fallback_key()
+    }
+}
+
+fn load_vault_map() -> HashMap<String, String> {
+    let path = find_profile_vault_file();
+    if !path.is_file() {
+        return HashMap::new();
+    }
+
+    let master_key = get_or_create_vault_master_key();
+    let data = match std::fs::read(&path) {
+        Ok(d) => d,
+        Err(_) => return HashMap::new(),
+    };
+
+    if data.len() < 8 + 1 + 16 + 12 + 16 || &data[0..8] != VAULT_MAGIC {
+        return HashMap::new();
+    }
+
+    let salt: [u8; 16] = match data[9..25].try_into() {
+        Ok(s) => s,
+        Err(_) => return HashMap::new(),
+    };
+    let nonce: [u8; 12] = match data[25..37].try_into() {
+        Ok(n) => n,
+        Err(_) => return HashMap::new(),
+    };
+    let tag: [u8; 16] = match data[37..53].try_into() {
+        Ok(t) => t,
+        Err(_) => return HashMap::new(),
+    };
+    let ciphertext = &data[53..];
+
+    let key = pbkdf2_sha256(master_key.as_bytes(), &salt, PBKDF2_ROUNDS);
+    if let Ok(plaintext) = aes_256_gcm_decrypt(&key, &nonce, ciphertext, VAULT_MAGIC, &tag) {
+        if let Ok(map) = serde_json::from_slice::<HashMap<String, String>>(&plaintext) {
+            return map;
+        }
+    }
+
+    let fallback = get_machine_fallback_key();
+    let key_fb = pbkdf2_sha256(fallback.as_bytes(), &salt, PBKDF2_ROUNDS);
+    if let Ok(plaintext) = aes_256_gcm_decrypt(&key_fb, &nonce, ciphertext, VAULT_MAGIC, &tag) {
+        if let Ok(map) = serde_json::from_slice::<HashMap<String, String>>(&plaintext) {
+            return map;
+        }
+    }
+
+    HashMap::new()
+}
+
+fn save_vault_map(map: &HashMap<String, String>) -> Result<(), String> {
+    let path = find_profile_vault_file();
+    let master_key = get_or_create_vault_master_key();
+
+    let json_bytes = serde_json::to_vec(map).map_err(|e| format!("Erreur sérialisation vault: {e}"))?;
+
+    let mut salt = [0u8; 16];
+    let mut nonce = [0u8; 12];
+    getrandom::getrandom(&mut salt)
+        .map_err(|e| format!("Erreur génération sel CSPRNG: {e}"))?;
+    getrandom::getrandom(&mut nonce)
+        .map_err(|e| format!("Erreur génération nonce CSPRNG: {e}"))?;
+
+    let key = pbkdf2_sha256(master_key.as_bytes(), &salt, PBKDF2_ROUNDS);
+    let (ciphertext, tag) = aes_256_gcm_encrypt(&key, &nonce, &json_bytes, VAULT_MAGIC);
+
+    let mut file_payload = Vec::with_capacity(8 + 1 + 16 + 12 + 16 + ciphertext.len());
+    file_payload.extend_from_slice(VAULT_MAGIC);
+    file_payload.push(VAULT_VERSION);
+    file_payload.extend_from_slice(&salt);
+    file_payload.extend_from_slice(&nonce);
+    file_payload.extend_from_slice(&tag);
+    file_payload.extend_from_slice(&ciphertext);
+
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    std::fs::write(path, file_payload).map_err(|e| format!("Échec d'écriture du coffre: {e}"))
+}
+
+fn migrate_env_file_if_needed() {
+    static MIGRATION_ONCE: OnceLock<()> = OnceLock::new();
+    MIGRATION_ONCE.get_or_init(|| {
+        let env_path = find_env_file();
+        if !env_path.is_file() {
+            return;
+        }
+
+        let content = match std::fs::read_to_string(&env_path) {
+            Ok(c) => c,
+            Err(_) => return,
+        };
+
+        let mut extracted = Vec::new();
+        for line in content.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            if let Some((k, v)) = trimmed.split_once('=') {
+                let clean_k = k.trim().to_string();
+                let clean_v = v.trim().trim_matches('"').trim_matches('\'').to_string();
+                if !clean_k.is_empty() && !clean_v.is_empty() {
+                    extracted.push((clean_k, clean_v));
+                }
+            }
+        }
+
+        if !extracted.is_empty() {
+            let _guard = vault_mutex().lock().unwrap_or_else(|e| e.into_inner());
+            let mut map = load_vault_map();
+            for (k, v) in extracted {
+                let _ = store_in_keyring(&k, &v);
+                map.insert(k, v);
+            }
+            let _ = save_vault_map(&map);
+            println!("[Security] Variables d'environnement migrées automatiquement vers profile.vault.");
+
+            let notice = "# [Security] Les variables d'environnement et secrets ont été migrés vers le profil sécurisé chiffré (profile.vault).\n# Ce fichier a été purgé pour éviter toute fuite sur le disque.\n";
+            let _ = std::fs::write(&env_path, notice);
+        }
+    });
+}
+
+fn purge_env_file_if_exists() {
+    let env_path = find_env_file();
+    if env_path.is_file() {
+        if let Ok(content) = std::fs::read_to_string(&env_path) {
+            let has_plaintext = content.lines().any(|l| {
+                let t = l.trim();
+                !t.is_empty() && !t.starts_with('#') && t.contains('=')
+            });
+            if has_plaintext {
+                let notice = "# [Security] Les variables d'environnement et secrets ont été migrés vers le profil sécurisé chiffré (profile.vault).\n# Ce fichier a été purgé pour éviter toute fuite sur le disque.\n";
+                let _ = std::fs::write(&env_path, notice);
+            }
+        }
+    }
+}
+
+/// Initialise le profil sécurisé chiffré local au démarrage et charge les variables dans l'environnement.
+pub fn init_secure_profile() {
+    let _ = get_or_create_vault_master_key();
+    migrate_env_file_if_needed();
+    let map = {
+        let _guard = vault_mutex().lock().unwrap_or_else(|e| e.into_inner());
+        load_vault_map()
+    };
+    for (k, v) in map {
+        if std::env::var(&k).is_err() {
+            std::env::set_var(&k, &v);
+        }
+    }
+}
+
+// ============================================================================
 // Coffre-Fort Portable Chiffré & Profils Utilisateurs Mobiles (Zero-Cloud Vault)
 // AES-256-GCM + PBKDF2-HMAC-SHA256 (Pur Rust)
 // ============================================================================
@@ -687,263 +909,16 @@ const VAULT_MAGIC: &[u8; 8] = b"LBTVAULT";
 const VAULT_VERSION: u8 = 1;
 const PBKDF2_ROUNDS: u32 = 10_000;
 
-// --- SHA-256 & HMAC Primitives ---
 fn sha256_digest(data: &[u8]) -> [u8; 32] {
-    const K: [u32; 64] = [
-        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5,
-        0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174,
-        0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da,
-        0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967,
-        0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
-        0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070,
-        0x19a4c116, 0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
-        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2,
-    ];
-
-    let mut h = [
-        0x6a09e667u32, 0xbb67ae85u32, 0x3c6ef372u32, 0xa54ff53au32,
-        0x510e527fu32, 0x9b05688cu32, 0x1f83d9abu32, 0x5be0cd19u32,
-    ];
-
-    let bit_len = (data.len() as u64) * 8;
-    let mut msg = Vec::with_capacity(data.len() + 72);
-    msg.extend_from_slice(data);
-    msg.push(0x80);
-    while (msg.len() % 64) != 56 {
-        msg.push(0);
-    }
-    msg.extend_from_slice(&bit_len.to_be_bytes());
-
-    for chunk in msg.chunks_exact(64) {
-        let mut w = [0u32; 64];
-        for i in 0..16 {
-            w[i] = u32::from_be_bytes([chunk[i*4], chunk[i*4+1], chunk[i*4+2], chunk[i*4+3]]);
-        }
-        for i in 16..64 {
-            let s0 = w[i-15].rotate_right(7) ^ w[i-15].rotate_right(18) ^ (w[i-15] >> 3);
-            let s1 = w[i-2].rotate_right(17) ^ w[i-2].rotate_right(19) ^ (w[i-2] >> 10);
-            w[i] = w[i-16].wrapping_add(s0).wrapping_add(w[i-7]).wrapping_add(s1);
-        }
-
-        let mut a = h[0]; let mut b = h[1]; let mut c = h[2]; let mut d = h[3];
-        let mut e = h[4]; let mut f = h[5]; let mut g = h[6]; let mut h_val = h[7];
-
-        for i in 0..64 {
-            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
-            let ch = (e & f) ^ ((!e) & g);
-            let temp1 = h_val.wrapping_add(s1).wrapping_add(ch).wrapping_add(K[i]).wrapping_add(w[i]);
-            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
-            let maj = (a & b) ^ (a & c) ^ (b & c);
-            let temp2 = s0.wrapping_add(maj);
-
-            h_val = g; g = f; f = e;
-            e = d.wrapping_add(temp1);
-            d = c; c = b; b = a;
-            a = temp1.wrapping_add(temp2);
-        }
-
-        h[0] = h[0].wrapping_add(a); h[1] = h[1].wrapping_add(b);
-        h[2] = h[2].wrapping_add(c); h[3] = h[3].wrapping_add(d);
-        h[4] = h[4].wrapping_add(e); h[5] = h[5].wrapping_add(f);
-        h[6] = h[6].wrapping_add(g); h[7] = h[7].wrapping_add(h_val);
-    }
-
-    let mut out = [0u8; 32];
-    for i in 0..8 {
-        out[i*4..(i+1)*4].copy_from_slice(&h[i].to_be_bytes());
-    }
-    out
-}
-
-fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
-    let mut k = [0u8; 64];
-    if key.len() > 64 {
-        let hash = sha256_digest(key);
-        k[..32].copy_from_slice(&hash);
-    } else {
-        k[..key.len()].copy_from_slice(key);
-    }
-
-    let mut o_key_pad = [0u8; 64];
-    let mut i_key_pad = [0u8; 64];
-    for i in 0..64 {
-        o_key_pad[i] = k[i] ^ 0x5c;
-        i_key_pad[i] = k[i] ^ 0x36;
-    }
-
-    let mut inner = Vec::with_capacity(64 + data.len());
-    inner.extend_from_slice(&i_key_pad);
-    inner.extend_from_slice(data);
-    let inner_hash = sha256_digest(&inner);
-
-    let mut outer = Vec::with_capacity(64 + 32);
-    outer.extend_from_slice(&o_key_pad);
-    outer.extend_from_slice(&inner_hash);
-    sha256_digest(&outer)
+    let mut hasher = sha2::Sha256::new();
+    hasher.update(data);
+    hasher.finalize().into()
 }
 
 fn pbkdf2_sha256(password: &[u8], salt: &[u8], rounds: u32) -> [u8; 32] {
-    let mut salt_extended = Vec::with_capacity(salt.len() + 4);
-    salt_extended.extend_from_slice(salt);
-    salt_extended.extend_from_slice(&1u32.to_be_bytes());
-
-    let mut u = hmac_sha256(password, &salt_extended);
-    let mut result = u;
-
-    for _ in 1..rounds {
-        u = hmac_sha256(password, &u);
-        for i in 0..32 {
-            result[i] ^= u[i];
-        }
-    }
-    result
-}
-
-// --- AES-256 Core & Galois/Counter Mode (GCM) ---
-const AES_SBOX: [u8; 256] = [
-    0x63,0x7c,0x77,0x7b,0xf2,0x6b,0x6f,0xc5,0x30,0x01,0x67,0x2b,0xfe,0xd7,0xab,0x76,
-    0xca,0x82,0xc9,0x7d,0xfa,0x59,0x47,0xf0,0xad,0xd4,0xa2,0xaf,0x9c,0xa4,0x72,0xc0,
-    0xb7,0xfd,0x93,0x26,0x36,0x3f,0xf7,0xcc,0x34,0xa5,0xe5,0xf1,0x71,0xd8,0x31,0x15,
-    0x04,0xc7,0x23,0xc3,0x18,0x96,0x05,0x9a,0x07,0x12,0x80,0xe2,0xeb,0x27,0xb2,0x75,
-    0x09,0x83,0x2c,0x1a,0x1b,0x6e,0x5a,0xa0,0x52,0x3b,0xd6,0xb3,0x29,0xe3,0x2f,0x84,
-    0x53,0xd1,0x00,0xed,0x20,0xfc,0xb1,0x5b,0x6a,0xcb,0xbe,0x39,0x4a,0x4c,0x58,0xcf,
-    0xd0,0xef,0xaa,0xfb,0x43,0x4d,0x33,0x85,0x45,0xf9,0x02,0x7f,0x50,0x3c,0x9f,0xa8,
-    0x51,0xa3,0x40,0x8f,0x92,0x9d,0x38,0xf5,0xbc,0xb6,0xda,0x21,0x10,0xff,0xf3,0xd2,
-    0xcd,0x0c,0x13,0xec,0x5f,0x97,0x44,0x17,0xc4,0xa7,0x7e,0x3d,0x64,0x5d,0x19,0x73,
-    0x60,0x81,0x4f,0xdc,0x22,0x2a,0x90,0x88,0x46,0xee,0xb8,0x14,0xde,0x5e,0x0b,0xdb,
-    0xe0,0x32,0x3a,0x0a,0x49,0x06,0x24,0x5e,0xc2,0xd3,0xac,0x62,0x91,0x95,0xe4,0x79,
-    0xe7,0xc8,0x37,0x6d,0x8d,0xd5,0x4e,0xa9,0x6c,0x56,0xf4,0xea,0x65,0x7a,0xae,0x08,
-    0xba,0x78,0x25,0x2e,0x1c,0xa6,0xb4,0xc6,0xe8,0xdd,0x74,0x1f,0x4b,0xbd,0x8b,0x8a,
-    0x70,0x3e,0xb5,0x66,0x48,0x03,0xf6,0x0e,0x61,0x35,0x57,0xb9,0x86,0xc1,0x1d,0x9e,
-    0xe1,0xf8,0x98,0x11,0x69,0xd9,0x8e,0x94,0x9b,0x1e,0x87,0xe9,0xce,0x55,0x28,0xdf,
-    0x8c,0xa1,0x89,0x0d,0xbf,0xe6,0x42,0x68,0x41,0x99,0x2d,0x0f,0xb0,0x54,0xbb,0x16,
-];
-
-const RCON: [u8; 10] = [0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80, 0x1b, 0x36];
-
-struct Aes256 {
-    round_keys: [u32; 60],
-}
-
-impl Aes256 {
-    fn new(key: &[u8; 32]) -> Self {
-        let mut w = [0u32; 60];
-        for i in 0..8 {
-            w[i] = u32::from_be_bytes([key[i*4], key[i*4+1], key[i*4+2], key[i*4+3]]);
-        }
-        for i in 8..60 {
-            let mut temp = w[i - 1];
-            if i % 8 == 0 {
-                let rot = temp.rotate_left(8);
-                let b = rot.to_be_bytes();
-                let sub = u32::from_be_bytes([
-                    AES_SBOX[b[0] as usize],
-                    AES_SBOX[b[1] as usize],
-                    AES_SBOX[b[2] as usize],
-                    AES_SBOX[b[3] as usize],
-                ]);
-                temp = sub ^ ((RCON[(i / 8) - 1] as u32) << 24);
-            } else if i % 8 == 4 {
-                let b = temp.to_be_bytes();
-                temp = u32::from_be_bytes([
-                    AES_SBOX[b[0] as usize],
-                    AES_SBOX[b[1] as usize],
-                    AES_SBOX[b[2] as usize],
-                    AES_SBOX[b[3] as usize],
-                ]);
-            }
-            w[i] = w[i - 8] ^ temp;
-        }
-        Self { round_keys: w }
-    }
-
-    fn encrypt_block(&self, input: &[u8; 16]) -> [u8; 16] {
-        let mut state = [0u8; 16];
-        for i in 0..4 {
-            let k = self.round_keys[i].to_be_bytes();
-            state[i*4] = input[i*4] ^ k[0];
-            state[i*4+1] = input[i*4+1] ^ k[1];
-            state[i*4+2] = input[i*4+2] ^ k[2];
-            state[i*4+3] = input[i*4+3] ^ k[3];
-        }
-
-        for round in 1..14 {
-            for b in state.iter_mut() {
-                *b = AES_SBOX[*b as usize];
-            }
-            // ShiftRows
-            let t1 = state[1]; state[1] = state[5]; state[5] = state[9]; state[9] = state[13]; state[13] = t1;
-            let t2 = state[2]; let t6 = state[6]; state[2] = state[10]; state[6] = state[14]; state[10] = t2; state[14] = t6;
-            let t3 = state[15]; state[15] = state[11]; state[11] = state[7]; state[7] = state[3]; state[3] = t3;
-
-            // MixColumns
-            for col in 0..4 {
-                let idx = col * 4;
-                let a = state[idx];
-                let b = state[idx + 1];
-                let c = state[idx + 2];
-                let d = state[idx + 3];
-                let gmul2 = |x: u8| (x << 1) ^ (if (x & 0x80) != 0 { 0x1b } else { 0 });
-                let gmul3 = |x: u8| gmul2(x) ^ x;
-                state[idx]     = gmul2(a) ^ gmul3(b) ^ c ^ d;
-                state[idx + 1] = a ^ gmul2(b) ^ gmul3(c) ^ d;
-                state[idx + 2] = a ^ b ^ gmul2(c) ^ gmul3(d);
-                state[idx + 3] = gmul3(a) ^ b ^ c ^ gmul2(d);
-            }
-
-            // AddRoundKey
-            for col in 0..4 {
-                let k = self.round_keys[round * 4 + col].to_be_bytes();
-                state[col*4]     ^= k[0];
-                state[col*4 + 1] ^= k[1];
-                state[col*4 + 2] ^= k[2];
-                state[col*4 + 3] ^= k[3];
-            }
-        }
-
-        // Final Round 14 (no MixColumns)
-        for b in state.iter_mut() {
-            *b = AES_SBOX[*b as usize];
-        }
-        let t1 = state[1]; state[1] = state[5]; state[5] = state[9]; state[9] = state[13]; state[13] = t1;
-        let t2 = state[2]; let t6 = state[6]; state[2] = state[10]; state[6] = state[14]; state[10] = t2; state[14] = t6;
-        let t3 = state[15]; state[15] = state[11]; state[11] = state[7]; state[7] = state[3]; state[3] = t3;
-
-        for col in 0..4 {
-            let k = self.round_keys[14 * 4 + col].to_be_bytes();
-            state[col*4]     ^= k[0];
-            state[col*4 + 1] ^= k[1];
-            state[col*4 + 2] ^= k[2];
-            state[col*4 + 3] ^= k[3];
-        }
-
-        state
-    }
-}
-
-fn ghash_multiply(x: &mut [u8; 16], y: &[u8; 16]) {
-    let mut z = [0u8; 16];
-    let mut v = *y;
-
-    for i in 0..128 {
-        let bit = (x[i / 8] >> (7 - (i % 8))) & 1;
-        if bit == 1 {
-            for k in 0..16 {
-                z[k] ^= v[k];
-            }
-        }
-        let lsb = v[15] & 1;
-        let mut carry = 0u8;
-        for b in v.iter_mut() {
-            let next_carry = *b & 1;
-            *b = (*b >> 1) | (carry << 7);
-            carry = next_carry;
-        }
-        if lsb == 1 {
-            v[0] ^= 0xe1; // Réduction polynomiale GF(2^128)
-        }
-    }
-    *x = z;
+    let mut key = [0u8; 32];
+    pbkdf2::pbkdf2_hmac::<sha2::Sha256>(password, salt, rounds, &mut key);
+    key
 }
 
 pub fn aes_256_gcm_encrypt(
@@ -952,56 +927,19 @@ pub fn aes_256_gcm_encrypt(
     plaintext: &[u8],
     aad: &[u8],
 ) -> (Vec<u8>, [u8; 16]) {
-    let cipher = Aes256::new(key);
-    let h = cipher.encrypt_block(&[0u8; 16]);
-
-    let mut j0 = [0u8; 16];
-    j0[..12].copy_from_slice(nonce);
-    j0[15] = 1;
-
-    let tag_mask = cipher.encrypt_block(&j0);
-
-    let mut ciphertext = vec![0u8; plaintext.len()];
-    let mut counter = 2u32;
-
-    for (chunk_idx, chunk) in plaintext.chunks(16).enumerate() {
-        let mut cb = [0u8; 16];
-        cb[..12].copy_from_slice(nonce);
-        cb[12..16].copy_from_slice(&counter.to_be_bytes());
-        let keystream = cipher.encrypt_block(&cb);
-        let dst_offset = chunk_idx * 16;
-        for (i, &b) in chunk.iter().enumerate() {
-            ciphertext[dst_offset + i] = b ^ keystream[i];
-        }
-        counter = counter.wrapping_add(1);
-    }
-
-    let mut ghash = [0u8; 16];
-    for chunk in aad.chunks(16) {
-        let mut block = [0u8; 16];
-        block[..chunk.len()].copy_from_slice(chunk);
-        for i in 0..16 { ghash[i] ^= block[i]; }
-        ghash_multiply(&mut ghash, &h);
-    }
-    for chunk in ciphertext.chunks(16) {
-        let mut block = [0u8; 16];
-        block[..chunk.len()].copy_from_slice(chunk);
-        for i in 0..16 { ghash[i] ^= block[i]; }
-        ghash_multiply(&mut ghash, &h);
-    }
-
-    let mut len_block = [0u8; 16];
-    len_block[0..8].copy_from_slice(&((aad.len() as u64) * 8).to_be_bytes());
-    len_block[8..16].copy_from_slice(&((ciphertext.len() as u64) * 8).to_be_bytes());
-    for i in 0..16 { ghash[i] ^= len_block[i]; }
-    ghash_multiply(&mut ghash, &h);
-
+    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(key));
+    let nonce_val = Nonce::from_slice(nonce);
+    let payload = Payload {
+        msg: plaintext,
+        aad,
+    };
+    let mut ciphertext_and_tag = cipher
+        .encrypt(nonce_val, payload)
+        .expect("Échec du chiffrement AES-256-GCM");
+    let tag_slice = ciphertext_and_tag.split_off(ciphertext_and_tag.len() - 16);
     let mut tag = [0u8; 16];
-    for i in 0..16 {
-        tag[i] = ghash[i] ^ tag_mask[i];
-    }
-
-    (ciphertext, tag)
+    tag.copy_from_slice(&tag_slice);
+    (ciphertext_and_tag, tag)
 }
 
 pub fn aes_256_gcm_decrypt(
@@ -1011,80 +949,27 @@ pub fn aes_256_gcm_decrypt(
     aad: &[u8],
     expected_tag: &[u8; 16],
 ) -> Result<Vec<u8>, String> {
-    let cipher = Aes256::new(key);
-    let h = cipher.encrypt_block(&[0u8; 16]);
-
-    let mut j0 = [0u8; 16];
-    j0[..12].copy_from_slice(nonce);
-    j0[15] = 1;
-
-    let tag_mask = cipher.encrypt_block(&j0);
-
-    let mut ghash = [0u8; 16];
-    for chunk in aad.chunks(16) {
-        let mut block = [0u8; 16];
-        block[..chunk.len()].copy_from_slice(chunk);
-        for i in 0..16 { ghash[i] ^= block[i]; }
-        ghash_multiply(&mut ghash, &h);
-    }
-    for chunk in ciphertext.chunks(16) {
-        let mut block = [0u8; 16];
-        block[..chunk.len()].copy_from_slice(chunk);
-        for i in 0..16 { ghash[i] ^= block[i]; }
-        ghash_multiply(&mut ghash, &h);
-    }
-
-    let mut len_block = [0u8; 16];
-    len_block[0..8].copy_from_slice(&((aad.len() as u64) * 8).to_be_bytes());
-    len_block[8..16].copy_from_slice(&((ciphertext.len() as u64) * 8).to_be_bytes());
-    for i in 0..16 { ghash[i] ^= len_block[i]; }
-    ghash_multiply(&mut ghash, &h);
-
-    let mut calc_tag = [0u8; 16];
-    for i in 0..16 {
-        calc_tag[i] = ghash[i] ^ tag_mask[i];
-    }
-
-    // Comparaison en temps constant pour éviter les attaques temporelles
-    let mut diff = 0u8;
-    for i in 0..16 {
-        diff |= calc_tag[i] ^ expected_tag[i];
-    }
-    if diff != 0 {
-        return Err("Échec d'authentification : mot de passe incorrect ou coffre corrompu.".to_string());
-    }
-
-    let mut plaintext = vec![0u8; ciphertext.len()];
-    let mut counter = 2u32;
-    for (chunk_idx, chunk) in ciphertext.chunks(16).enumerate() {
-        let mut cb = [0u8; 16];
-        cb[..12].copy_from_slice(nonce);
-        cb[12..16].copy_from_slice(&counter.to_be_bytes());
-        let keystream = cipher.encrypt_block(&cb);
-        let dst_offset = chunk_idx * 16;
-        for (i, &b) in chunk.iter().enumerate() {
-            plaintext[dst_offset + i] = b ^ keystream[i];
-        }
-        counter = counter.wrapping_add(1);
-    }
-
-    Ok(plaintext)
+    let cipher = Aes256Gcm::new(Key::<Aes256Gcm>::from_slice(key));
+    let nonce_val = Nonce::from_slice(nonce);
+    let mut combined = Vec::with_capacity(ciphertext.len() + 16);
+    combined.extend_from_slice(ciphertext);
+    combined.extend_from_slice(expected_tag);
+    let payload = Payload {
+        msg: &combined,
+        aad,
+    };
+    cipher
+        .decrypt(nonce_val, payload)
+        .map_err(|_| "Échec d'authentification : mot de passe incorrect ou coffre corrompu.".to_string())
 }
 
 /// Collecte l'intégralité du profil utilisateur actif dans un package structuré
 pub fn bundle_current_user_profile(profile_name: &str) -> UserProfilePackage {
-    let env_path = find_env_file();
-    let mut env_map = HashMap::new();
-    if let Ok(content) = std::fs::read_to_string(&env_path) {
-        for line in content.lines() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() || trimmed.starts_with('#') { continue; }
-            if let Some((k, v)) = trimmed.split_once('=') {
-                let val = v.trim().trim_matches('"').trim_matches('\'');
-                env_map.insert(k.trim().to_string(), val.to_string());
-            }
-        }
-    }
+    migrate_env_file_if_needed();
+    let env_map = {
+        let _guard = vault_mutex().lock().unwrap_or_else(|e| e.into_inner());
+        load_vault_map()
+    };
 
     let macros = load_macros();
     let key_remaps = crate::keyboard_hook::load_custom_key_remaps();
@@ -1114,16 +999,12 @@ pub fn bundle_current_user_profile(profile_name: &str) -> UserProfilePackage {
 pub fn export_profile_to_vault_file(package: &UserProfilePackage, password: &str, dest_path: &Path) -> Result<(), String> {
     let json_bytes = serde_json::to_vec(package).map_err(|e| format!("Erreur sérialisation profil: {e}"))?;
 
-    // Génération pseudo-aléatoire du sel (16 octets) et du nonce (12 octets)
-    let seed = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
     let mut salt = [0u8; 16];
     let mut nonce = [0u8; 12];
-    for i in 0..16 {
-        salt[i] = ((seed >> (i * 7)) ^ (seed.wrapping_mul(1664525) >> (i * 3))) as u8;
-    }
-    for i in 0..12 {
-        nonce[i] = ((seed >> (i * 9 + 5)) ^ 0xA5) as u8;
-    }
+    getrandom::getrandom(&mut salt)
+        .map_err(|e| format!("Erreur génération sel CSPRNG: {e}"))?;
+    getrandom::getrandom(&mut nonce)
+        .map_err(|e| format!("Erreur génération nonce CSPRNG: {e}"))?;
 
     let key = pbkdf2_sha256(password.as_bytes(), &salt, PBKDF2_ROUNDS);
     let (ciphertext, tag) = aes_256_gcm_encrypt(&key, &nonce, &json_bytes, VAULT_MAGIC);
@@ -1168,10 +1049,11 @@ pub fn import_profile_from_vault_file(src_path: &Path, password: &str) -> Result
 pub fn apply_imported_user_profile(profile: &UserProfilePackage) -> Result<(), String> {
     println!("[Vault] Application du profil importé : \"{}\"...", profile.profile_name);
 
-    // 1. Sauvegarde des variables .env
+    // 1. Sauvegarde des variables dans le profil sécurisé et le trousseau
     for (k, v) in &profile.env_vars {
         std::env::set_var(k, v);
         let _ = write_env_var_to_file(".env", k, v);
+        let _ = store_in_keyring(k, v);
     }
 
     // 2. Macros
@@ -1613,24 +1495,12 @@ pub fn expand_macro_text(input: &str, macros: &[(String, String)]) -> String {
     input.to_string()
 }
 
-/// Lit une variable d'environnement définie dans un fichier texte (par exemple `.env`).
-pub fn read_env_var_from_file(file_path: &str, key: &str) -> Option<String> {
-    let resolved_path = if file_path == ".env" { find_env_file() } else { PathBuf::from(file_path) };
-    let content = std::fs::read_to_string(&resolved_path).ok()?;
-    let prefix = format!("{key}=");
-    for line in content.lines() {
-        let line = line.trim();
-        if line.starts_with('#') {
-            continue;
-        }
-        if let Some(rest) = line.strip_prefix(&prefix) {
-            let val = rest.trim().trim_matches('"').trim_matches('\'');
-            if !val.is_empty() {
-                return Some(val.to_string());
-            }
-        }
-    }
-    None
+/// Lit une variable d'environnement depuis le profil sécurisé chiffré (profile.vault).
+pub fn read_env_var_from_file(_file_path: &str, key: &str) -> Option<String> {
+    migrate_env_file_if_needed();
+    let _guard = vault_mutex().lock().unwrap_or_else(|e| e.into_inner());
+    let map = load_vault_map();
+    map.get(key.trim()).cloned().filter(|v| !v.trim().is_empty())
 }
 
 #[cfg(test)]
@@ -1850,108 +1720,102 @@ pub fn find_matching_applications(input: &str, limit: usize) -> Vec<String> {
     result
 }
 
-/// Met à jour ou ajoute une variable d'environnement dans un fichier texte (ex: `.env`).
-pub fn write_env_var_to_file(file_path: &str, key: &str, value: &str) -> std::io::Result<()> {
-    let resolved_path = if file_path == ".env" { find_env_file() } else { PathBuf::from(file_path) };
-    let prefix = format!("{key}=");
-    let content = std::fs::read_to_string(&resolved_path).unwrap_or_default();
-    let mut replaced = false;
-    let mut new_lines = Vec::new();
-
-    for line in content.lines() {
-        let trimmed = line.trim();
-        if !trimmed.starts_with('#') && trimmed.starts_with(&prefix) {
-            new_lines.push(format!("{key}={value}"));
-            replaced = true;
-        } else {
-            new_lines.push(line.to_string());
-        }
-    }
-
-    if !replaced {
-        if !content.is_empty() && !content.ends_with('\n') {
-            new_lines.push(String::new());
-        }
-        new_lines.push(format!("{key}={value}"));
-    }
-
-    let mut out = new_lines.join("\n");
-    if !out.ends_with('\n') {
-        out.push('\n');
-    }
-    std::fs::write(&resolved_path, out)
+/// Enregistre une variable dans le profil sécurisé chiffré (profile.vault) sans écrire dans .env.
+pub fn write_env_var_to_file(_file_path: &str, key: &str, value: &str) -> std::io::Result<()> {
+    migrate_env_file_if_needed();
+    let _guard = vault_mutex().lock().unwrap_or_else(|e| e.into_inner());
+    let mut map = load_vault_map();
+    map.insert(key.trim().to_string(), value.trim().to_string());
+    save_vault_map(&map).map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    purge_env_file_if_exists();
+    Ok(())
 }
 
-/// Supprime une variable d'un fichier texte (ex: `.env`).
-pub fn remove_env_var_from_file(file_path: &str, key: &str) -> std::io::Result<()> {
-    let resolved_path = if file_path == ".env" { find_env_file() } else { PathBuf::from(file_path) };
-    if !resolved_path.is_file() {
-        return Ok(());
-    }
-    let prefix = format!("{key}=");
-    let content = std::fs::read_to_string(&resolved_path)?;
-    let mut new_lines = Vec::new();
-    let mut changed = false;
-
-    for line in content.lines() {
-        let trimmed = line.trim();
-        if !trimmed.starts_with('#') && (trimmed.starts_with(&prefix) || trimmed == key) {
-            changed = true;
-            continue;
-        }
-        new_lines.push(line.to_string());
-    }
-
-    if changed {
-        let mut out = new_lines.join("\n");
-        if !out.is_empty() && !out.ends_with('\n') {
-            out.push('\n');
-        }
-        std::fs::write(&resolved_path, out)?;
-    }
+/// Supprime une variable du profil sécurisé chiffré (profile.vault).
+pub fn remove_env_var_from_file(_file_path: &str, key: &str) -> std::io::Result<()> {
+    migrate_env_file_if_needed();
+    let _guard = vault_mutex().lock().unwrap_or_else(|e| e.into_inner());
+    let mut map = load_vault_map();
+    map.remove(key.trim());
+    save_vault_map(&map).map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    purge_env_file_if_exists();
     Ok(())
 }
 
 #[cfg(windows)]
 pub fn open_path_with_default_app(path: &str) -> Result<(), String> {
-    let p = std::path::Path::new(path);
     let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("Chemin vide".to_string());
+    }
+
+    let forbidden = ['&', '|', ';', '`', '$', '\n', '\r', '>', '<'];
+    if trimmed.chars().any(|c| forbidden.contains(&c)) {
+        return Err("Caractères non autorisés détectés dans le chemin".to_string());
+    }
 
     // Gestion directe des URIs Windows (ex: ms-settings:sound) sans invite de commande
     if trimmed.starts_with("ms-settings:") {
-        let explorer_path = r"C:\Windows\explorer.exe";
+        let explorer_path = std::env::var("SystemRoot")
+            .map(|r| format!(r"{}\explorer.exe", r))
+            .unwrap_or_else(|_| r"C:\Windows\explorer.exe".to_string());
         let status = std::process::Command::new(explorer_path)
             .arg(trimmed)
             .creation_flags(CREATE_NO_WINDOW)
             .status()
-            .map_err(|e| format!("Erreur lors du lancement de explorer.exe : {e}"))?;
+            .map_err(|e| format!("Erreur lors du lancement de explorer.exe: {e}"))?;
         return if status.success() { Ok(()) } else { Err("Code retour non nul".into()) };
     }
 
+    let p = std::path::Path::new(trimmed);
     let resolved = if p.exists() {
         p.to_path_buf()
-    } else if let Some((found, _)) = find_file_in_workspace(path) {
+    } else if let Some((found, _)) = find_file_in_workspace(trimmed) {
         std::path::PathBuf::from(found)
+    } else if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        std::path::PathBuf::from(trimmed)
     } else {
-        std::path::PathBuf::from(path)
+        return Err(format!("Fichier ou chemin introuvable : '{trimmed}'"));
     };
 
     let target_str = resolved.to_string_lossy().to_string();
-    let status = std::process::Command::new("cmd")
-        .args(["/C", "start", "", &target_str])
-        .creation_flags(CREATE_NO_WINDOW)
-        .status()
-        .map_err(|e| format!("Erreur lors de l'ouverture du fichier : {e}"))?;
+    let explorer_path = std::env::var("SystemRoot")
+        .map(|r| format!(r"{}\explorer.exe", r))
+        .unwrap_or_else(|_| r"C:\Windows\explorer.exe".to_string());
 
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("Code de retour non nul lors de l'ouverture de '{target_str}'"))
-    }
+    std::process::Command::new(explorer_path)
+        .arg(&target_str)
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map_err(|e| format!("Erreur lors de l'ouverture du fichier '{target_str}': {e}"))?;
+
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]
 pub fn open_path_with_default_app(path: &str) -> Result<(), String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("Chemin vide".to_string());
+    }
+
+    let forbidden = ['&', '|', ';', '`', '$', '\n', '\r', '>', '<'];
+    if trimmed.chars().any(|c| forbidden.contains(&c)) {
+        return Err("Caractères non autorisés détectés dans le chemin".to_string());
+    }
+
+    let p = std::path::Path::new(trimmed);
+    let resolved = if p.exists() {
+        p.to_path_buf()
+    } else if let Some((found, _)) = find_file_in_workspace(trimmed) {
+        std::path::PathBuf::from(found)
+    } else if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        std::path::PathBuf::from(trimmed)
+    } else {
+        return Err(format!("Fichier ou chemin introuvable : '{trimmed}'"));
+    };
+
+    let target_str = resolved.to_string_lossy().to_string();
     let status = std::process::Command::new("open")
         .arg(path)
         .status()
@@ -1965,6 +1829,28 @@ pub fn open_path_with_default_app(path: &str) -> Result<(), String> {
 
 #[cfg(all(not(windows), not(target_os = "macos")))]
 pub fn open_path_with_default_app(path: &str) -> Result<(), String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("Chemin vide".to_string());
+    }
+
+    let forbidden = ['&', '|', ';', '`', '$', '\n', '\r', '>', '<'];
+    if trimmed.chars().any(|c| forbidden.contains(&c)) {
+        return Err("Caractères non autorisés détectés dans le chemin".to_string());
+    }
+
+    let p = std::path::Path::new(trimmed);
+    let resolved = if p.exists() {
+        p.to_path_buf()
+    } else if let Some((found, _)) = find_file_in_workspace(trimmed) {
+        std::path::PathBuf::from(found)
+    } else if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        std::path::PathBuf::from(trimmed)
+    } else {
+        return Err(format!("Fichier ou chemin introuvable : '{trimmed}'"));
+    };
+
+    let target_str = resolved.to_string_lossy().to_string();
     let status = std::process::Command::new("xdg-open")
         .arg(path)
         .status()

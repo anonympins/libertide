@@ -605,7 +605,7 @@ pub fn list_interactive_elements(hwnd: HWND) -> Vec<UiaElementInfo> {
                                 name = aria_label.clone();
                             } else {
                                 let mut win_r = RECT::default();
-                                if  { GetWindowRect(hwnd, &mut win_r).is_ok() } {
+                                if GetWindowRect(hwnd, &mut win_r).is_ok() {
                                     let dist_from_right = (win_r.right - rect.right).max(0);
                                     let dist_from_left = (rect.left - win_r.left).max(0);
                                     if rect.top <= win_r.top + 70 {

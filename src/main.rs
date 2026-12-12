@@ -76,6 +76,7 @@ pub struct OverlayApp {
     active_tab: ActiveTab,
     twitch_messages: Vec<TwitchMessage>,
     live_transcript: String,
+    current_tts_sentence: String,
     input_text: String,
     is_recording: bool,
     mic_manually_disabled: bool,
@@ -313,17 +314,6 @@ impl OverlayApp {
                     }),
                 ],
             )
-        } else if !hover_asked {
-            let question = t!("speech.ask_hover_nav").to_string();
-            let btn_hover = t!("speech.hover_mode_btn").to_string();
-            let btn_no = t!("speech.no_thanks_btn").to_string();
-            (
-                question,
-                vec![
-                    QuickSuggestionItem::Text(btn_hover),
-                    QuickSuggestionItem::Text(btn_no),
-                ],
-            )
         } else if has_no_key {
             (t!("speech.please_set_api_key").to_string(), Vec::new())
         } else {
@@ -516,6 +506,7 @@ impl OverlayApp {
             active_tab: ActiveTab::Assistance,
             twitch_messages: Vec::new(),
             live_transcript: String::new(),
+            current_tts_sentence: String::new(),
             input_text: String::new(),
             smoothed_audio_level: 0.0,
             is_recording: false,
@@ -661,6 +652,8 @@ impl OverlayApp {
             last_usb_scan_time: Instant::now() - Duration::from_secs(60),
         };
         app.sync_modal_inputs_for_provider(llm_config.provider);
+        set_has_visual_disability(app.has_visual_disability());
+        set_libertide_foreground(true);
         update_open_floating_cards(&app.floating_cards);
 
         if !app.current_twitch_channel.trim().is_empty() {
@@ -942,6 +935,7 @@ impl OverlayApp {
     }
 
     pub fn stop_speaking(&mut self) {
+        self.current_tts_sentence.clear();
         self.pending_twitch_speech.clear();
         self.is_streaming_narration = false;
         self.is_narration_placeholder = false;
@@ -958,6 +952,7 @@ impl OverlayApp {
     }
 
     fn trigger_emergency_stop(&mut self, _ctx: &egui::Context) {
+        self.current_tts_sentence.clear();
         self.continuous_mode = false;
         self.dictation_mode = false;
         self.is_streaming_narration = false;
@@ -1321,7 +1316,10 @@ impl eframe::App for OverlayApp {
         ctx.set_zoom_factor(self.zoom_factor);
 
         IS_CHAT_TAB_ACTIVE.store(self.active_tab == ActiveTab::Chat, Ordering::Relaxed);
-        crate::automation::set_tab_narration_enabled(self.is_narration_active() && !self.switch_access_mode);
+        let is_libertide_fg = self.is_libertide_foreground(&ctx);
+        crate::automation::set_libertide_foreground(is_libertide_fg);
+        crate::automation::set_has_visual_disability(self.has_visual_disability());
+        crate::automation::set_tab_narration_enabled(self.has_visual_disability() && !self.switch_access_mode);
         update_last_external_focus();
 
         let last_user_has_attached = self.chat_history.iter().rev()
@@ -1329,8 +1327,6 @@ impl eframe::App for OverlayApp {
             .map_or(false, |e| e.attached_file.is_some());
         let has_attached_ui = self.attached_file_path.is_some() || last_user_has_attached;
         crate::overlay::set_ui_has_attached_file(has_attached_ui);
-
-        let is_libertide_fg = self.is_libertide_foreground(&ctx);
 
         // Focus sur Libertide (barre des tâches, Alt+Tab, etc.) : on reste en mode survol et on bascule sur Libertide
         if self.switch_access_mode {
@@ -1824,6 +1820,7 @@ fn main() -> eframe::Result<()> {
     }
     logger::init_file_logger();
     fix_startup_working_directory();
+    crate::fs_util::init_secure_profile();
     load_keybindings();
     crate::autostart::register_vault_file_association();
 

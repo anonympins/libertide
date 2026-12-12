@@ -410,6 +410,7 @@ impl OverlayApp {
                                 self.start_recording(Some(ctx), false);
                             }
                         } else if new_status == AgentStatus::Idle && !self.is_recording {
+                            self.current_tts_sentence.clear();
                             self.is_recording = false;
                             if self.dictation_mode && self.switch_access_mode {
                                 if let Some(ref target) = self.dictation_origin_target {
@@ -441,6 +442,7 @@ impl OverlayApp {
                 AgentEvent::BargeInTriggered => {
                     println!("[Barge-In] Interruption vocale naturelle par l'utilisateur ! Arrêt immédiat de la parole.");
                     self.stop_speaking();
+                    self.current_tts_sentence.clear();
                     self.status = AgentStatus::Listening;
                     ctx.request_repaint();
                 }
@@ -676,7 +678,12 @@ impl OverlayApp {
                 AgentEvent::VoicePromptReady(prompt) => {
                     self.handle_voice_prompt_ready(ctx, prompt);
                 }
+                AgentEvent::TtsSentence(sentence) => {
+                    self.current_tts_sentence = sentence;
+                    ctx.request_repaint();
+                }
                 AgentEvent::TtsFinished => {
+                    self.current_tts_sentence.clear();
                     if self.active_tab == ActiveTab::Chat {
                         if let Some(recent_speech) = self.pending_twitch_speech.pop_front() {
                             self.status = AgentStatus::Speaking;
@@ -2951,6 +2958,28 @@ impl OverlayApp {
                                     )
                                         .truncate(),
                                 );
+                                ui.add_space(2.0);
+                            }
+
+                            if self.status == AgentStatus::Speaking && !self.current_tts_sentence.is_empty() {
+                                let tts_display = format!("🗣 {}", self.current_tts_sentence);
+                                let speech_resp = ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(&tts_display)
+                                            .size(11.5)
+                                            .italics()
+                                            .color(egui::Color32::from_rgb(180, 225, 255)),
+                                    )
+                                        .truncate()
+                                        .sense(egui::Sense::click()),
+                                );
+                                if speech_resp.hovered() {
+                                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                                }
+                                let tip = format!("{}\n\n{} [{}]", self.current_tts_sentence, t!("ui.avatar_mute_tooltip"), stop_speech_key);
+                                if speech_resp.on_hover_text(tip).clicked() {
+                                    self.stop_speaking();
+                                }
                                 ui.add_space(2.0);
                             }
 

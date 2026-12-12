@@ -77,7 +77,7 @@ mod sys {
         pub fn _close(fd: i32) -> i32;
         pub fn __acrt_iob_func(index: u32) -> *mut c_void;
         pub fn setvbuf(stream: *mut c_void, buffer: *mut u8, mode: i32, size: usize) -> i32;
-        pub fn fflush(stream: *mut c_void) -> i32;
+        pub fn setlocale(category: i32, locale: *const std::ffi::c_char) -> *mut std::ffi::c_char;
     }
 }
 
@@ -95,6 +95,106 @@ extern "C" {
     fn libc_read(fd: i32, buf: *mut u8, count: usize) -> isize;
     #[link_name = "write"]
     fn libc_write(fd: i32, buf: *const u8, count: usize) -> isize;
+}
+
+/// Transcode un octet isolé non-UTF8 (provenant de commandes OEM CP850 ou ANSI Windows-1252) vers son caractère Unicode
+fn decode_legacy_byte(b: u8) -> char {
+    match b {
+        // Table de correspondance CP850 (console DOS / commandes Windows françaises)
+        0x82 => 'é',
+        0x85 => 'à',
+        0x88 => 'ê',
+        0x8A => 'è',
+        0x87 => 'ç',
+        0x83 => 'â',
+        0x84 => 'ä',
+        0x89 => 'ë',
+        0x8B => 'ï',
+        0x8C => 'î',
+        0x93 => 'ô',
+        0x94 => 'ö',
+        0x96 => 'û',
+        0x97 => 'ù',
+        0x80 => 'Ç',
+        0x90 => 'É',
+        // Table ANSI Windows-1252
+        0xC0 => 'À',
+        0xC2 => 'Â',
+        0xC8 => 'È',
+        0xC9 => 'É',
+        0xCA => 'Ê',
+        0xE0 => 'à',
+        0xE2 => 'â',
+        0xE7 => 'ç',
+        0xE8 => 'è',
+        0xE9 => 'é',
+        0xEA => 'ê',
+        0xEE => 'î',
+        0xEF => 'ï',
+        0xF4 => 'ô',
+        0xF9 => 'ù',
+        0xFB => 'û',
+        _ => b as char,
+    }
+}
+
+/// Écrit les octets reçus dans le fichier journal en garantissant un flux UTF-8 valide
+fn write_sanitized_utf8<W: Write>(writer: &mut W, leftover: &mut Vec<u8>, incoming: &[u8]) {
+    leftover.extend_from_slice(incoming);
+    let mut data = &leftover[..];
+    let mut out_bytes = Vec::with_capacity(data.len() + 16);
+
+    while !data.is_empty() {
+        match std::str::from_utf8(data) {
+            Ok(valid) => {
+                out_bytes.extend_from_slice(valid.as_bytes());
+                data = &[];
+                break;
+            }
+            Err(err) => {
+                let valid_len = err.valid_up_to();
+                if valid_len > 0 {
+                    out_bytes.extend_from_slice(&data[..valid_len]);
+                    data = &data[valid_len..];
+                }
+                match err.error_len() {
+                    Some(len) => {
+                        // Octet non-UTF8 (OEM / ANSI) : transcodage explicite vers le bon caractère accentué
+                        for &b in &data[..len] {
+                            let mut ch_buf = [0u8; 4];
+                            let ch = decode_legacy_byte(b);
+                            let encoded = ch.encode_utf8(&mut ch_buf);
+                            out_bytes.extend_from_slice(encoded.as_bytes());
+                        }
+                        data = &data[len..];
+                    }
+                    None => {
+                        // Séquence multi-octets incomplète en fin de tampon : conservée pour le prochain bloc
+                        break;
+                    }
+                }
+            }
+        }
+    }
+
+    let _ = writer.write_all(&out_bytes);
+    let _ = writer.flush();
+    *leftover = data.to_vec();
+}
+
+fn flush_leftover_utf8<W: Write>(writer: &mut W, leftover: &[u8]) {
+    if leftover.is_empty() {
+        return;
+    }
+    let mut out_bytes = Vec::with_capacity(leftover.len() * 2);
+    for &b in leftover {
+        let mut ch_buf = [0u8; 4];
+        let ch = decode_legacy_byte(b);
+        let encoded = ch.encode_utf8(&mut ch_buf);
+        out_bytes.extend_from_slice(encoded.as_bytes());
+    }
+    let _ = writer.write_all(&out_bytes);
+    let _ = writer.flush();
 }
 
 fn setup_panic_hook() {
@@ -148,6 +248,10 @@ pub fn init_file_logger() {
 
     #[cfg(windows)]
     unsafe {
+        // Configure la locale C CRT en UTF-8 pour éviter les conversions ANSI/OEM
+        const LC_ALL: i32 = 0;
+        let _ = sys::setlocale(LC_ALL, b".UTF-8\0".as_ptr() as *const std::ffi::c_char);
+
         // Bascule la console Windows (entrée et sortie) en UTF-8 natif
         let _ = sys::SetConsoleOutputCP(sys::CP_UTF8);
         let _ = sys::SetConsoleCP(sys::CP_UTF8);
@@ -238,6 +342,7 @@ pub fn init_file_logger() {
                     let r_pipe = read_pipe_raw as *mut std::ffi::c_void;
                     let o_handle = fallback_out_raw as *mut std::ffi::c_void;
                     let mut buf = [0u8; 4096];
+                    let mut leftover = Vec::new();
 
                     loop {
                         let mut read_bytes: u32 = 0;
@@ -246,13 +351,15 @@ pub fn init_file_logger() {
                             break;
                         }
                         let chunk = &buf[..read_bytes as usize];
-                        let _ = file.write_all(chunk);
-                        let _ = file.flush();
+                        write_sanitized_utf8(&mut file, &mut leftover, chunk);
 
                         if !o_handle.is_null() && o_handle != sys::INVALID_HANDLE_VALUE {
                             let mut written: u32 = 0;
                             sys::WriteFile(o_handle, chunk.as_ptr(), chunk.len() as u32, &mut written, std::ptr::null_mut());
                         }
+                    }
+                    if !leftover.is_empty() {
+                        flush_leftover_utf8(&mut file, &leftover);
                     }
                     sys::CloseHandle(r_pipe);
                 })
@@ -275,19 +382,22 @@ pub fn init_file_logger() {
                 .name("file_logger".to_string())
                 .spawn(move || {
                     let mut buf = [0u8; 4096];
+                    let mut leftover = Vec::new();
                     loop {
                         let n = libc_read(read_fd, buf.as_mut_ptr(), buf.len());
                         if n <= 0 {
                             break;
                         }
                         let chunk = &buf[..n as usize];
-                        let _ = file.write_all(chunk);
-                        let _ = file.flush();
+                        write_sanitized_utf8(&mut file, &mut leftover, chunk);
 
                         let target_fd = if orig_out >= 0 { orig_out } else { orig_err };
                         if target_fd >= 0 {
                             let _ = libc_write(target_fd, chunk.as_ptr(), chunk.len());
                         }
+                    }
+                    if !leftover.is_empty() {
+                        flush_leftover_utf8(&mut file, &leftover);
                     }
                     libc_close(read_fd);
                 })
