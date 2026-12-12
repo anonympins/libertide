@@ -2387,6 +2387,7 @@ pub fn spawn_tts_worker(event_tx: StdSender<AgentEvent>, initial_voice: VoiceGen
                 TtsCommand::Stop => {
                     composite_backend.stop();
                     set_tts_audio_level(0.0);
+                    let _ = event_tx_ref.send(AgentEvent::TtsSentence(String::new()));
                     crate::ui::release_audio_duck_immediate();
                 }
                 TtsCommand::Speak(raw_text) => {
@@ -2394,6 +2395,7 @@ pub fn spawn_tts_worker(event_tx: StdSender<AgentEvent>, initial_voice: VoiceGen
                     set_tts_audio_level(0.0);
                     let clean_text = sanitize_for_tts(&raw_text);
                     if clean_text.trim().is_empty() {
+                        let _ = event_tx_ref.send(AgentEvent::TtsSentence(String::new()));
                         let _ = event_tx_ref.send(AgentEvent::StatusChanged(AgentStatus::Idle));
                         let _ = event_tx_ref.send(AgentEvent::TtsFinished);
                         crate::ui::release_audio_duck_immediate();
@@ -2406,6 +2408,7 @@ pub fn spawn_tts_worker(event_tx: StdSender<AgentEvent>, initial_voice: VoiceGen
                     last_spoken_time = Instant::now();
                     let mut sentence_queue: VecDeque<String> = split_into_sentences(&clean_text).into();
                     if sentence_queue.is_empty() {
+                        let _ = event_tx_ref.send(AgentEvent::TtsSentence(String::new()));
                         let _ = event_tx_ref.send(AgentEvent::StatusChanged(AgentStatus::Idle));
                         let _ = event_tx_ref.send(AgentEvent::TtsFinished);
                         crate::ui::release_audio_duck_immediate();
@@ -2417,6 +2420,7 @@ pub fn spawn_tts_worker(event_tx: StdSender<AgentEvent>, initial_voice: VoiceGen
                     let mut was_interrupted = false;
 
                     while let Some(sentence) = sentence_queue.pop_front() {
+                        let _ = event_tx_ref.send(AgentEvent::TtsSentence(sentence.clone()));
                         if composite_backend.speak_sentence(&sentence, rx_ref, &mut pending_cmd, &mut sentence_queue) {
                             was_interrupted = true;
                             break;
@@ -2455,12 +2459,14 @@ pub fn spawn_tts_worker(event_tx: StdSender<AgentEvent>, initial_voice: VoiceGen
                                     TtsCommand::Stop => {
                                         composite_backend.stop();
                                         set_tts_audio_level(0.0);
+                                        let _ = event_tx_ref.send(AgentEvent::TtsSentence(String::new()));
                                         was_interrupted = true;
                                         break;
                                     }
                                     TtsCommand::Speak(next_text) => {
                                         composite_backend.stop();
                                         set_tts_audio_level(0.0);
+                                        let _ = event_tx_ref.send(AgentEvent::TtsSentence(String::new()));
                                         pending_cmd = Some(TtsCommand::Speak(next_text));
                                         was_interrupted = true;
                                         break;
@@ -2481,10 +2487,12 @@ pub fn spawn_tts_worker(event_tx: StdSender<AgentEvent>, initial_voice: VoiceGen
 
                     if !was_interrupted {
                         set_tts_audio_level(0.0);
+                        let _ = event_tx_ref.send(AgentEvent::TtsSentence(String::new()));
                         let _ = event_tx_ref.send(AgentEvent::StatusChanged(AgentStatus::Idle));
                         let _ = event_tx_ref.send(AgentEvent::TtsFinished);
                         crate::ui::release_audio_duck_debounced(crate::ui::AUDIO_DUCK_DEBOUNCE);
                     } else {
+                        let _ = event_tx_ref.send(AgentEvent::TtsSentence(String::new()));
                         crate::ui::release_audio_duck_immediate();
                     }
                 }
@@ -2500,6 +2508,7 @@ pub fn spawn_tts_worker(event_tx: StdSender<AgentEvent>, initial_voice: VoiceGen
                     let mut was_interrupted = false;
 
                     while let Some(sentence) = sentence_queue.pop_front() {
+                        let _ = event_tx_ref.send(AgentEvent::TtsSentence(sentence.clone()));
                         if composite_backend.speak_sentence(&sentence, rx_ref, &mut pending_cmd, &mut sentence_queue) {
                             was_interrupted = true;
                             break;
@@ -2538,12 +2547,14 @@ pub fn spawn_tts_worker(event_tx: StdSender<AgentEvent>, initial_voice: VoiceGen
                                     TtsCommand::Stop => {
                                         composite_backend.stop();
                                         set_tts_audio_level(0.0);
+                                        let _ = event_tx_ref.send(AgentEvent::TtsSentence(String::new()));
                                         was_interrupted = true;
                                         break;
                                     }
                                     TtsCommand::Speak(next_text) => {
                                         composite_backend.stop();
                                         set_tts_audio_level(0.0);
+                                        let _ = event_tx_ref.send(AgentEvent::TtsSentence(String::new()));
                                         pending_cmd = Some(TtsCommand::Speak(next_text));
                                         was_interrupted = true;
                                         break;
@@ -2564,10 +2575,12 @@ pub fn spawn_tts_worker(event_tx: StdSender<AgentEvent>, initial_voice: VoiceGen
 
                     if !was_interrupted {
                         set_tts_audio_level(0.0);
+                        let _ = event_tx_ref.send(AgentEvent::TtsSentence(String::new()));
                         let _ = event_tx_ref.send(AgentEvent::StatusChanged(AgentStatus::Idle));
                         let _ = event_tx_ref.send(AgentEvent::TtsFinished);
                         crate::ui::release_audio_duck_debounced(crate::ui::AUDIO_DUCK_DEBOUNCE);
                     } else {
+                        let _ = event_tx_ref.send(AgentEvent::TtsSentence(String::new()));
                         crate::ui::release_audio_duck_immediate();
                     }
                 }
@@ -2578,6 +2591,7 @@ pub fn spawn_tts_worker(event_tx: StdSender<AgentEvent>, initial_voice: VoiceGen
         if let Err(panic_err) = worker_res {
             eprintln!("[TTS Worker] Récupération suite à une erreur critique : {:?}", panic_err);
             set_tts_audio_level(0.0);
+            let _ = event_tx.send(AgentEvent::TtsSentence(String::new()));
             crate::ui::release_audio_duck_immediate();
             let _ = event_tx.send(AgentEvent::StatusChanged(AgentStatus::Idle));
             let _ = event_tx.send(AgentEvent::TtsFinished);

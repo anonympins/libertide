@@ -614,6 +614,7 @@ pub enum AgentEvent {
     SilentNarration(String),
     TranscriptionPartial(String),
     VoicePromptReady(String),
+    TtsSentence(String),
     WhisperReady,
     TtsFinished,
     BargeInTriggered,

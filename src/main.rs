@@ -76,6 +76,7 @@ pub struct OverlayApp {
     active_tab: ActiveTab,
     twitch_messages: Vec<TwitchMessage>,
     live_transcript: String,
+    current_tts_sentence: String,
     input_text: String,
     is_recording: bool,
     mic_manually_disabled: bool,
@@ -516,6 +517,7 @@ impl OverlayApp {
             active_tab: ActiveTab::Assistance,
             twitch_messages: Vec::new(),
             live_transcript: String::new(),
+            current_tts_sentence: String::new(),
             input_text: String::new(),
             smoothed_audio_level: 0.0,
             is_recording: false,
@@ -942,6 +944,7 @@ impl OverlayApp {
     }
 
     pub fn stop_speaking(&mut self) {
+        self.current_tts_sentence.clear();
         self.pending_twitch_speech.clear();
         self.is_streaming_narration = false;
         self.is_narration_placeholder = false;
@@ -958,6 +961,7 @@ impl OverlayApp {
     }
 
     fn trigger_emergency_stop(&mut self, _ctx: &egui::Context) {
+        self.current_tts_sentence.clear();
         self.continuous_mode = false;
         self.dictation_mode = false;
         self.is_streaming_narration = false;
