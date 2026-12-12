@@ -2321,7 +2321,7 @@ Règles de navigation web et recherche (tag WEB_NAVIGATE_OR_SEARCH) :
 - RÈGLE D'OR : RÉPONSE DIRECTE À LA DEMANDE : Tu DOIS obligatoirement extraire les termes réels de la demande de l'utilisateur pour formuler la requête Google.
 - RECHERCHE EXTERNE & MÉTÉO : Si l'utilisateur demande la météo, une actualité ou une information sur Internet, IGNORE INTÉGRALEMENT l'écran actuel, les fenêtres locales et les éditeurs de code (VS Code, terminal, git, documents). Ne commente JAMAIS le code ou les fichiers ouverts.
 - DÉCLENCHEMENT IMMÉDIAT : Émets IMMÉDIATEMENT une action "navigate_to_url" vers Google Search (ex: "https://www.google.com/search?q=meteo+lyon+aujourdhui") avec "nextPass": true.
-- TERMES DE RECHERCHE OBLIGATOIRES DANS L'URL : L'URL de recherche Google doit IMPÉRATIVEMENT inclure les mots-clés exacts de la demande après 'q=' (ex: 'https://www.google.com/search?q=meteo+lyon+aujourdhui'). INTERDICTION ABSOLUE d'émettre un paramètre 'q=' vide, tronqué ou contenant 'mots+cles' (ex: 'https://www.google.com/search?q=' ou 'q=...'), ce qui provoquerait une redirection inutile vers /webhp.
+- TERMES DE RECHERCHE OBLIGATOIRES DANS L'URL : L'URL de recherche Google doit IMPÉRATIVEMENT inclure les mots-clés exacts de la demande après 'q='. INTERDICTION ABSOLUE d'émettre un paramètre 'q=' vide
 - INTERDICTION DE RÉÉMETTRE navigate_to_url : Dès lors que la recherche Google a été lancée ou que les résultats s'affichent déjà à l'écran, NE RÉÉMETS PLUS JAMAIS "navigate_to_url". Lis les résultats directement dans la page pour formuler ta réponse dans "narration" ("actions": [], "nextPass": false), ou clique sur un lien pertinent via "click_element".
 - STRUCTURE JSON OBLIGATOIRE (TABLEAU ACTIONS OBLIGATOIRE) :
   Exemples :

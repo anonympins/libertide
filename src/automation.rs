@@ -1856,6 +1856,37 @@ static LAST_FOCUS_UPDATE: Mutex<Option<Instant>> = Mutex::new(None);
 pub static IS_IMMERSION_ACTIVE: AtomicBool = AtomicBool::new(false);
 pub static IS_DICTATION_ACTIVE: AtomicBool = AtomicBool::new(false);
 pub static IS_CHAT_TAB_ACTIVE: AtomicBool = AtomicBool::new(false);
+pub static HAS_VISUAL_DISABILITY: AtomicBool = AtomicBool::new(false);
+pub static IS_LIBERTIDE_FOREGROUND: AtomicBool = AtomicBool::new(true);
+
+pub fn set_has_visual_disability(has: bool) {
+    HAS_VISUAL_DISABILITY.store(has, Ordering::Relaxed);
+}
+
+pub fn has_visual_disability() -> bool {
+    HAS_VISUAL_DISABILITY.load(Ordering::Relaxed)
+}
+
+pub fn set_libertide_foreground(fg: bool) {
+    IS_LIBERTIDE_FOREGROUND.store(fg, Ordering::Relaxed);
+}
+
+pub fn is_libertide_active_window() -> bool {
+    if IS_LIBERTIDE_FOREGROUND.load(Ordering::Relaxed) {
+        return true;
+    }
+    #[cfg(windows)]
+    {
+        let fg = unsafe { GetForegroundWindow() };
+        if !fg.0.is_null() {
+            let mut fg_pid = 0u32;
+            unsafe { GetWindowThreadProcessId(fg, Some(&mut fg_pid)) };
+            return fg_pid == std::process::id() && fg_pid != 0;
+        }
+    }
+    false
+}
+
 pub static EXTERNAL_TAB_NARRATION_ENABLED: AtomicBool = AtomicBool::new(false);
 
 pub fn set_tab_narration_enabled(enabled: bool) {
@@ -1908,6 +1939,9 @@ pub fn set_tts_sender(sender: Sender<crate::tts::TtsCommand>) {
 }
 
 pub fn enqueue_tts_speech(text: impl Into<String>) {
+    if !has_visual_disability() {
+        return;
+    }
     if let Ok(lock) = GLOBAL_TTS_SENDER.lock() {
         if let Some(ref sender) = *lock {
             let _ = sender.send(crate::tts::TtsCommand::Stop);
@@ -1971,7 +2005,7 @@ pub fn update_last_external_focus() {
             }
         }
 
-        if is_tab_narration_enabled() {
+        if is_tab_narration_enabled() && has_visual_disability() {
             if let Some((narration_text, rect)) = crate::ui::get_focused_element_narration() {
                 static LAST_EXTERNAL_NARRATED: Mutex<Option<(String, [i32; 4])>> = Mutex::new(None);
                 let mut changed = false;
@@ -2057,7 +2091,7 @@ pub fn update_last_external_focus() {
                 *lock = Some(act);
             }
         }
-        if is_tab_narration_enabled() {
+        if is_tab_narration_enabled() && has_visual_disability() {
             if let Some((narration_text, rect)) = crate::ui::get_focused_element_narration() {
                 static LAST_EXTERNAL_NARRATED_MAC: Mutex<Option<(String, [i32; 4])>> = Mutex::new(None);
                 let mut changed = false;

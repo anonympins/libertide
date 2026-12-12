@@ -8,6 +8,16 @@ use crate::fs_util::read_env_var_from_file;
 use crate::set_tts_audio_level;
 pub(crate) use crate::types::{AgentEvent, AgentStatus, TtsCommand, VoiceGender};
 
+/// Vérifie si la narration vocale est autorisée dans le contexte actuel.
+/// Par défaut, la narration ne doit pas se faire en dehors de la fenêtre Libertide.
+/// Il faut avoir activé la déficience visuelle pour autoriser la narration hors de la fenêtre.
+pub fn is_narration_allowed() -> bool {
+    if crate::automation::is_libertide_active_window() {
+        return true;
+    }
+    crate::automation::has_visual_disability()
+}
+
 /// Nettoie le texte Markdown/HTML et convertit les symboles en texte parlé naturel
 pub fn sanitize_for_tts(text: &str) -> String {
     // Normalisation préalable des caractères typographiques français et Unicode
@@ -2393,6 +2403,13 @@ pub fn spawn_tts_worker(event_tx: StdSender<AgentEvent>, initial_voice: VoiceGen
                 TtsCommand::Speak(raw_text) => {
                     composite_backend.stop();
                     set_tts_audio_level(0.0);
+                    if !is_narration_allowed() {
+                        let _ = event_tx_ref.send(AgentEvent::TtsSentence(String::new()));
+                        let _ = event_tx_ref.send(AgentEvent::StatusChanged(AgentStatus::Idle));
+                        let _ = event_tx_ref.send(AgentEvent::TtsFinished);
+                        crate::ui::release_audio_duck_immediate();
+                        continue;
+                    }
                     let clean_text = sanitize_for_tts(&raw_text);
                     if clean_text.trim().is_empty() {
                         let _ = event_tx_ref.send(AgentEvent::TtsSentence(String::new()));
@@ -2497,6 +2514,9 @@ pub fn spawn_tts_worker(event_tx: StdSender<AgentEvent>, initial_voice: VoiceGen
                     }
                 }
                 TtsCommand::Enqueue(raw_text) => {
+                    if !is_narration_allowed() {
+                        continue;
+                    }
                     let clean_text = sanitize_for_tts(&raw_text);
                     let mut sentence_queue: VecDeque<String> = split_into_sentences(&clean_text).into();
                     if sentence_queue.is_empty() {

@@ -3351,8 +3351,13 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
                     continue;
                 }
                 match execute_vectorized_command(command) {
-                    Ok(ok) => {
-                        feedback.push(format!("Commande '{}' ({})", command, if ok { "succès" } else { "échec" }));
+                    Ok(output) => {
+                        let out_trimmed = output.trim();
+                        if out_trimmed.is_empty() {
+                            feedback.push(format!("Commande système '{}' exécutée avec succès.", command));
+                        } else {
+                            feedback.push(format!("Résultat de la commande '{}' :\n```\n{}\n```", command, out_trimmed));
+                        }
                     }
                     Err(err) => {
                         feedback.push(format!("Commande refusée pour des raisons de sécurité : {err}"));
@@ -3378,15 +3383,13 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
                     }
 
                     match execute_vectorized_command(cmd_str) {
-                        Ok(true) => {
+                        Ok(output) => {
                             success_count += 1;
-                            feedback.push(format!("[{}/{total}] Succès : '{}'", cmd_idx + 1, cmd_str));
-                        }
-                        Ok(false) => {
-                            feedback.push(format!("[{}/{total}] Échec d'exécution : '{}'", cmd_idx + 1, cmd_str));
-                            if stop_on_err {
-                                feedback.push(format!("Interruption du lot suite à l'échec de l'étape {}/{}", cmd_idx + 1, total));
-                                break;
+                            let out_trimmed = output.trim();
+                            if out_trimmed.is_empty() {
+                                feedback.push(format!("[{}/{total}] Succès : '{}'", cmd_idx + 1, cmd_str));
+                            } else {
+                                feedback.push(format!("[{}/{total}] Succès : '{}'\n```\n{}\n```", cmd_idx + 1, cmd_str, out_trimmed));
                             }
                         }
                         Err(err) => {

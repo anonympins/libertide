@@ -324,6 +324,7 @@ impl OverlayApp {
         set_bounce_keys_enabled(false);
         set_tremor_filter_enabled(false);
         set_spasm_shock_guard(false);
+        crate::automation::set_has_visual_disability(false);
         crate::virtual_keyboard::set_aac_scanning_enabled(false);
         let _ = write_env_var_to_file(".env", "TREMOR_FILTER_ENABLED", "false");
         std::env::set_var("TREMOR_FILTER_ENABLED", "false");
@@ -372,6 +373,7 @@ impl OverlayApp {
         let has_cognitive = self.active_disability_presets.contains(&DisabilityPreset::Cognitive);
         let has_mute = self.active_disability_presets.contains(&DisabilityPreset::Mute);
         let has_deaf = self.active_disability_presets.contains(&DisabilityPreset::Deaf);
+        crate::automation::set_has_visual_disability(has_visual);
 
         // 1. Thème d'affichage cumulatif
         if has_visual {
