@@ -482,7 +482,7 @@ pub async fn call_llm_prompt(
     let is_local_target = llm_config.provider.is_local_or_custom_endpoint(&llm_config.endpoint);
     if llm_config.api_key.is_empty() && !is_local_target {
         let _ = event_tx.send(AgentEvent::ReplaceNarration {
-            text: format!("Veuillez renseigner {} dans le fichier .env.", llm_config.provider.env_key_name()),
+            text: format!("Veuillez renseigner {} dans les réglages du profil sécurisé.", llm_config.provider.env_key_name()),
             quick_suggestions: Vec::new(),
         });
         let _ = event_tx.send(AgentEvent::RequestApiKey);

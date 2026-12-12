@@ -1824,6 +1824,7 @@ fn main() -> eframe::Result<()> {
     }
     logger::init_file_logger();
     fix_startup_working_directory();
+    crate::fs_util::init_secure_profile();
     load_keybindings();
     crate::autostart::register_vault_file_association();
 

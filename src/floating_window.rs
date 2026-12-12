@@ -165,6 +165,49 @@ pub fn stop_live_subtitles() {
     }
 }
 
+/// Cache du changelog téléchargé
+pub static CHANGELOG_CACHE: Mutex<Option<String>> = Mutex::new(None);
+static IS_FETCHING_CHANGELOG: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Télécharge le CHANGELOG.md en ligne en tâche de fond et met à jour le cache
+pub fn fetch_changelog_async(ctx: egui::Context) {
+    if IS_FETCHING_CHANGELOG.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    std::thread::spawn(move || {
+        let url = "https://raw.githubusercontent.com/anonympins/libertide/main/CHANGELOG.md";
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build();
+        let content = match rt {
+            Ok(runtime) => runtime.block_on(async {
+                let client = reqwest::Client::builder()
+                    .timeout(std::time::Duration::from_secs(10))
+                    .build()
+                    .map_err(|e| e.to_string())?;
+                let resp = client.get(url).send().await.map_err(|e| e.to_string())?;
+                if resp.status().is_success() {
+                    resp.text().await.map_err(|e| e.to_string())
+                } else {
+                    Err(format!("HTTP {}", resp.status()))
+                }
+            }),
+            Err(e) => Err(e.to_string()),
+        };
+
+        let final_text = match content {
+            Ok(text) if !text.trim().is_empty() => text,
+            _ => std::fs::read_to_string("CHANGELOG.md").unwrap_or_else(|_| "# Changelog\n\nImpossible de charger le changelog en ligne. Vérifiez votre connexion Internet.".to_string()),
+        };
+
+        if let Ok(mut lock) = CHANGELOG_CACHE.lock() {
+            *lock = Some(final_text);
+        }
+        IS_FETCHING_CHANGELOG.store(false, Ordering::SeqCst);
+        ctx.request_repaint();
+    });
+}
+
 /// Registre global en temps réel des fenêtres volantes ouvertes
 pub static OPEN_FLOATING_CARDS: Mutex<Vec<OpenCardSummary>> = Mutex::new(Vec::new());
 
@@ -982,6 +1025,16 @@ impl FloatingCard {
                                     });
                                 }
                                 FloatingContentType::Markdown { text } => {
+                                    if self.id == "card_changelog" {
+                                        if let Ok(guard) = CHANGELOG_CACHE.lock() {
+                                            if let Some(ref downloaded) = *guard {
+                                                if text != downloaded {
+                                                    *text = downloaded.clone();
+                                                }
+                                            }
+                                        }
+                                    }
+
                                     // Permet le clic droit pour copier l'ensemble du Markdown
                                     let full_rect = ui.available_rect_before_wrap();
                                     let bg_resp = ui.interact(full_rect, ui.scope_id().with("md_bg_context"), egui::Sense::click());

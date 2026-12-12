@@ -1045,38 +1045,6 @@ pub async fn query_vlm_multimodal(
     Err("Aucune méthode d'analyse VLM n'a pu aboutir (modèle local indisponible, ports locaux inactifs et provider distant inaccessible).".to_string())
 }
 
-/// Décompose l'intention de l'utilisateur à partir d'une capture d'écran visuelle
-/// en interrogeant les 4 routes VLM disponibles pour produire un plan d'actions avec coordonnées normalisées.
-pub async fn query_vlm_visual_navigation_plan(
-    goal: &str,
-    image_data_uris: &[String],
-    event_tx: Option<&Sender<AgentEvent>>,
-) -> Result<String, String> {
-    println!("[VLM Visual Navigation] Analyse du plan visuel pour l'objectif: \"{}\"", goal);
-    let visual_prompt = format!(
-        "Tu es l'agent visuel de navigation et de grounding pour Libertide.\n\
-        Objectif : \"{}\"\n\n\
-        Consignes :\n\
-        1. Examine attentivement l'écran ou l'interface (en particulier canvas HTML5, Flutter, jeux vidéo ou applications sans arbre d'accessibilité UIA textuel).\n\
-        2. Décompose l'intention en sous-objectifs ordonnés.\n\
-        3. Identifie les cibles interactives et associe à chacune des coordonnées normalisées de 0 à 1000 (x: 0..1000 de gauche à droite, y: 0..1000 de haut en bas).\n\
-        4. Réponds STRICTEMENT par un unique objet JSON sans texte additionnel ni balise Markdown, au format suivant :\n\
-        {{\n\
-          \"narration\": \"Description brève et naturelle de l'action entreprise\",\n\
-          \"actions\": [\n\
-            {{\"action\": \"click_coordinates\", \"x\": 500, \"y\": 300, \"label\": \"Libellé du bouton\", \"subgoal\": \"Description de la sous-étape\"}}\n\
-          ],\n\
-          \"nextPass\": true,\n\
-          \"quick_suggestions\": [\"Continuer\", \"Annuler\"]\n\
-        }}",
-        goal.trim()
-    );
-
-    let raw_res = query_vlm_multimodal(&visual_prompt, image_data_uris, event_tx).await?;
-    let sanitized = sanitize_json_output(&raw_res);
-    Ok(sanitized)
-}
-
 /// Nettoie la description visuelle retournée par le LLM pour éliminer les formules robotiques
 pub fn clean_vlm_description(raw: &str) -> String {
     let mut cleaned = raw.trim();

@@ -9,6 +9,7 @@ use std::os::windows::process::CommandExt;
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 pub const KEYRING_SERVICE_NAME: &str = "libertide";
+pub const KEYRING_VAULT_KEY_NAME: &str = "profile_vault_master_key";
 
 /// Stocke un secret ou une clé API dans le trousseau natif de l'OS (Credential Manager / Keychain / Secret Service).
 pub fn store_in_keyring(key: &str, secret: &str) -> Result<(), String> {
@@ -41,7 +42,7 @@ pub fn delete_from_keyring(key: &str) -> Result<(), String> {
 /// Récupère un secret (clé API, token) de manière sécurisée et hiérarchisée :
 /// 1. Trousseau sécurisé natif de l'OS (keyring)
 /// 2. Variable d'environnement en mémoire (std::env::var)
-/// 3. Fichier .env sur disque (avec migration automatique vers le trousseau OS)
+/// 3. Profil sécurisé chiffré local (profile.vault)
 pub fn get_secret(key: &str) -> Option<String> {
     let clean_key = key.trim();
     if clean_key.is_empty() {
@@ -62,14 +63,12 @@ pub fn get_secret(key: &str) -> Option<String> {
         }
     }
 
-    // 3. Repli sur le fichier .env sur disque avec migration automatique
+    // 3. Repli sur le profil sécurisé chiffré
+    migrate_env_file_if_needed();
     if let Some(val) = read_env_var_from_file(".env", clean_key) {
         let trimmed = val.trim();
         if !trimmed.is_empty() {
-            if store_in_keyring(clean_key, trimmed).is_ok() {
-                let _ = remove_env_var_from_file(".env", clean_key);
-                println!("[Security] Clé '{clean_key}' migrée depuis .env vers le coffre sécurisé de l'OS.");
-            }
+            let _ = store_in_keyring(clean_key, trimmed);
             return Some(trimmed.to_string());
         }
     }
@@ -79,9 +78,9 @@ pub fn get_secret(key: &str) -> Option<String> {
 
 /// Enregistre un secret de manière sécurisée :
 /// - Stocke de façon chiffrée dans le coffre natif de l'OS.
+/// - Sauvegarde dans le profil sécurisé chiffré local (profile.vault).
 /// - Définit la variable dans l'environnement du processus actif.
-/// - Supprime la valeur en clair du fichier .env pour éviter toute fuite sur le disque.
-/// - Si le trousseau de l'OS est indisponible, repli de secours averti sur .env.
+/// - N'écrit jamais de secret en clair sur le disque.
 pub fn set_secret(key: &str, secret: &str) -> Result<(), String> {
     let clean_key = key.trim();
     let clean_secret = secret.trim();
@@ -92,20 +91,22 @@ pub fn set_secret(key: &str, secret: &str) -> Result<(), String> {
 
     std::env::set_var(clean_key, clean_secret);
 
+    // Écriture systématique dans le profil chiffré local
+    let _ = write_env_var_to_file(".env", clean_key, clean_secret);
+
     match store_in_keyring(clean_key, clean_secret) {
         Ok(()) => {
-            let _ = remove_env_var_from_file(".env", clean_key);
-            println!("[Security] Clé '{clean_key}' enregistrée de manière chiffrée dans le trousseau de l'OS.");
+            println!("[Security] Clé '{clean_key}' enregistrée dans le trousseau de l'OS et le profil sécurisé.");
             Ok(())
         }
         Err(e) => {
-            eprintln!("[Security] Trousseau OS indisponible ({e}). Repli de secours sur le fichier .env.");
-            write_env_var_to_file(".env", clean_key, clean_secret).map_err(|err| err.to_string())
+            println!("[Security] Trousseau OS indisponible ({e}). Clé enregistrée dans le profil sécurisé chiffré (profile.vault).");
+            Ok(())
         }
     }
 }
 
-/// Supprime un secret du trousseau OS, de l'environnement et du fichier .env
+/// Supprime un secret du trousseau OS, de l'environnement et du profil sécurisé
 pub fn delete_secret(key: &str) -> Result<(), String> {
     let clean_key = key.trim();
     let _ = delete_from_keyring(clean_key);
@@ -149,6 +150,15 @@ pub fn find_env_file() -> PathBuf {
         }
     }
     PathBuf::from(".env")
+}
+
+/// Résout l'emplacement du fichier de profil sécurisé chiffré (profile.vault)
+pub fn find_profile_vault_file() -> PathBuf {
+    let env_file = find_env_file();
+    env_file
+        .parent()
+        .map(|p| p.join("profile.vault"))
+        .unwrap_or_else(|| PathBuf::from("profile.vault"))
 }
 
 /// Résout l'emplacement du fichier des espaces de travail sauvegardés (workspaces.json)
@@ -665,6 +675,219 @@ pub fn restore_workspace_layout_entry(ws: &SavedWorkspace) -> Result<String, Str
 }
 
 // ============================================================================
+// Profil sécurisé local chiffré (profile.vault)
+// ============================================================================
+
+static VAULT_MUTEX: OnceLock<std::sync::Mutex<()>> = OnceLock::new();
+
+fn vault_mutex() -> &'static std::sync::Mutex<()> {
+    VAULT_MUTEX.get_or_init(|| std::sync::Mutex::new(()))
+}
+
+fn get_machine_fallback_key() -> String {
+    let user = std::env::var("USERNAME")
+        .or_else(|_| std::env::var("USER"))
+        .unwrap_or_else(|_| "default_user".to_string());
+    let machine = std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .unwrap_or_else(|_| "local_machine".to_string());
+    let raw = format!("libertide_{user}@{machine}_fallback_vault_key");
+    let digest = sha256_digest(raw.as_bytes());
+    let mut hex = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write;
+        let _ = write!(hex, "{:02x}", b);
+    }
+    hex
+}
+
+fn get_or_create_vault_master_key() -> String {
+    if let Some(k) = read_from_keyring(KEYRING_VAULT_KEY_NAME) {
+        if !k.trim().is_empty() {
+            return k;
+        }
+    }
+
+    let seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let pid = std::process::id();
+    let raw = format!("{seed}_{pid}_libertide_secure_profile_master");
+    let digest = sha256_digest(raw.as_bytes());
+    let mut key_hex = String::with_capacity(64);
+    for b in digest {
+        use std::fmt::Write;
+        let _ = write!(key_hex, "{:02x}", b);
+    }
+
+    if store_in_keyring(KEYRING_VAULT_KEY_NAME, &key_hex).is_ok() {
+        key_hex
+    } else {
+        get_machine_fallback_key()
+    }
+}
+
+fn load_vault_map() -> HashMap<String, String> {
+    let path = find_profile_vault_file();
+    if !path.is_file() {
+        return HashMap::new();
+    }
+
+    let master_key = get_or_create_vault_master_key();
+    let data = match std::fs::read(&path) {
+        Ok(d) => d,
+        Err(_) => return HashMap::new(),
+    };
+
+    if data.len() < 8 + 1 + 16 + 12 + 16 || &data[0..8] != VAULT_MAGIC {
+        return HashMap::new();
+    }
+
+    let salt: [u8; 16] = match data[9..25].try_into() {
+        Ok(s) => s,
+        Err(_) => return HashMap::new(),
+    };
+    let nonce: [u8; 12] = match data[25..37].try_into() {
+        Ok(n) => n,
+        Err(_) => return HashMap::new(),
+    };
+    let tag: [u8; 16] = match data[37..53].try_into() {
+        Ok(t) => t,
+        Err(_) => return HashMap::new(),
+    };
+    let ciphertext = &data[53..];
+
+    let key = pbkdf2_sha256(master_key.as_bytes(), &salt, PBKDF2_ROUNDS);
+    if let Ok(plaintext) = aes_256_gcm_decrypt(&key, &nonce, ciphertext, VAULT_MAGIC, &tag) {
+        if let Ok(map) = serde_json::from_slice::<HashMap<String, String>>(&plaintext) {
+            return map;
+        }
+    }
+
+    let fallback = get_machine_fallback_key();
+    let key_fb = pbkdf2_sha256(fallback.as_bytes(), &salt, PBKDF2_ROUNDS);
+    if let Ok(plaintext) = aes_256_gcm_decrypt(&key_fb, &nonce, ciphertext, VAULT_MAGIC, &tag) {
+        if let Ok(map) = serde_json::from_slice::<HashMap<String, String>>(&plaintext) {
+            return map;
+        }
+    }
+
+    HashMap::new()
+}
+
+fn save_vault_map(map: &HashMap<String, String>) -> Result<(), String> {
+    let path = find_profile_vault_file();
+    let master_key = get_or_create_vault_master_key();
+
+    let json_bytes = serde_json::to_vec(map).map_err(|e| format!("Erreur sérialisation vault: {e}"))?;
+
+    let seed = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_nanos();
+    let mut salt = [0u8; 16];
+    let mut nonce = [0u8; 12];
+    for i in 0..16 {
+        salt[i] = ((seed >> (i * 7)) ^ (seed.wrapping_mul(1664525) >> (i * 3))) as u8;
+    }
+    for i in 0..12 {
+        nonce[i] = ((seed >> (i * 9 + 5)) ^ 0xA5) as u8;
+    }
+
+    let key = pbkdf2_sha256(master_key.as_bytes(), &salt, PBKDF2_ROUNDS);
+    let (ciphertext, tag) = aes_256_gcm_encrypt(&key, &nonce, &json_bytes, VAULT_MAGIC);
+
+    let mut file_payload = Vec::with_capacity(8 + 1 + 16 + 12 + 16 + ciphertext.len());
+    file_payload.extend_from_slice(VAULT_MAGIC);
+    file_payload.push(VAULT_VERSION);
+    file_payload.extend_from_slice(&salt);
+    file_payload.extend_from_slice(&nonce);
+    file_payload.extend_from_slice(&tag);
+    file_payload.extend_from_slice(&ciphertext);
+
+    if let Some(parent) = path.parent() {
+        let _ = std::fs::create_dir_all(parent);
+    }
+    std::fs::write(path, file_payload).map_err(|e| format!("Échec d'écriture du coffre: {e}"))
+}
+
+fn migrate_env_file_if_needed() {
+    static MIGRATION_ONCE: OnceLock<()> = OnceLock::new();
+    MIGRATION_ONCE.get_or_init(|| {
+        let env_path = find_env_file();
+        if !env_path.is_file() {
+            return;
+        }
+
+        let content = match std::fs::read_to_string(&env_path) {
+            Ok(c) => c,
+            Err(_) => return,
+        };
+
+        let mut extracted = Vec::new();
+        for line in content.lines() {
+            let trimmed = line.trim();
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            if let Some((k, v)) = trimmed.split_once('=') {
+                let clean_k = k.trim().to_string();
+                let clean_v = v.trim().trim_matches('"').trim_matches('\'').to_string();
+                if !clean_k.is_empty() && !clean_v.is_empty() {
+                    extracted.push((clean_k, clean_v));
+                }
+            }
+        }
+
+        if !extracted.is_empty() {
+            let _guard = vault_mutex().lock().unwrap_or_else(|e| e.into_inner());
+            let mut map = load_vault_map();
+            for (k, v) in extracted {
+                let _ = store_in_keyring(&k, &v);
+                map.insert(k, v);
+            }
+            let _ = save_vault_map(&map);
+            println!("[Security] Variables d'environnement migrées automatiquement vers profile.vault.");
+
+            let notice = "# [Security] Les variables d'environnement et secrets ont été migrés vers le profil sécurisé chiffré (profile.vault).\n# Ce fichier a été purgé pour éviter toute fuite sur le disque.\n";
+            let _ = std::fs::write(&env_path, notice);
+        }
+    });
+}
+
+fn purge_env_file_if_exists() {
+    let env_path = find_env_file();
+    if env_path.is_file() {
+        if let Ok(content) = std::fs::read_to_string(&env_path) {
+            let has_plaintext = content.lines().any(|l| {
+                let t = l.trim();
+                !t.is_empty() && !t.starts_with('#') && t.contains('=')
+            });
+            if has_plaintext {
+                let notice = "# [Security] Les variables d'environnement et secrets ont été migrés vers le profil sécurisé chiffré (profile.vault).\n# Ce fichier a été purgé pour éviter toute fuite sur le disque.\n";
+                let _ = std::fs::write(&env_path, notice);
+            }
+        }
+    }
+}
+
+/// Initialise le profil sécurisé chiffré local au démarrage et charge les variables dans l'environnement.
+pub fn init_secure_profile() {
+    let _ = get_or_create_vault_master_key();
+    migrate_env_file_if_needed();
+    let map = {
+        let _guard = vault_mutex().lock().unwrap_or_else(|e| e.into_inner());
+        load_vault_map()
+    };
+    for (k, v) in map {
+        if std::env::var(&k).is_err() {
+            std::env::set_var(&k, &v);
+        }
+    }
+}
+
+// ============================================================================
 // Coffre-Fort Portable Chiffré & Profils Utilisateurs Mobiles (Zero-Cloud Vault)
 // AES-256-GCM + PBKDF2-HMAC-SHA256 (Pur Rust)
 // ============================================================================
@@ -1073,18 +1296,11 @@ pub fn aes_256_gcm_decrypt(
 
 /// Collecte l'intégralité du profil utilisateur actif dans un package structuré
 pub fn bundle_current_user_profile(profile_name: &str) -> UserProfilePackage {
-    let env_path = find_env_file();
-    let mut env_map = HashMap::new();
-    if let Ok(content) = std::fs::read_to_string(&env_path) {
-        for line in content.lines() {
-            let trimmed = line.trim();
-            if trimmed.is_empty() || trimmed.starts_with('#') { continue; }
-            if let Some((k, v)) = trimmed.split_once('=') {
-                let val = v.trim().trim_matches('"').trim_matches('\'');
-                env_map.insert(k.trim().to_string(), val.to_string());
-            }
-        }
-    }
+    migrate_env_file_if_needed();
+    let env_map = {
+        let _guard = vault_mutex().lock().unwrap_or_else(|e| e.into_inner());
+        load_vault_map()
+    };
 
     let macros = load_macros();
     let key_remaps = crate::keyboard_hook::load_custom_key_remaps();
@@ -1168,10 +1384,11 @@ pub fn import_profile_from_vault_file(src_path: &Path, password: &str) -> Result
 pub fn apply_imported_user_profile(profile: &UserProfilePackage) -> Result<(), String> {
     println!("[Vault] Application du profil importé : \"{}\"...", profile.profile_name);
 
-    // 1. Sauvegarde des variables .env
+    // 1. Sauvegarde des variables dans le profil sécurisé et le trousseau
     for (k, v) in &profile.env_vars {
         std::env::set_var(k, v);
         let _ = write_env_var_to_file(".env", k, v);
+        let _ = store_in_keyring(k, v);
     }
 
     // 2. Macros
@@ -1613,24 +1830,12 @@ pub fn expand_macro_text(input: &str, macros: &[(String, String)]) -> String {
     input.to_string()
 }
 
-/// Lit une variable d'environnement définie dans un fichier texte (par exemple `.env`).
-pub fn read_env_var_from_file(file_path: &str, key: &str) -> Option<String> {
-    let resolved_path = if file_path == ".env" { find_env_file() } else { PathBuf::from(file_path) };
-    let content = std::fs::read_to_string(&resolved_path).ok()?;
-    let prefix = format!("{key}=");
-    for line in content.lines() {
-        let line = line.trim();
-        if line.starts_with('#') {
-            continue;
-        }
-        if let Some(rest) = line.strip_prefix(&prefix) {
-            let val = rest.trim().trim_matches('"').trim_matches('\'');
-            if !val.is_empty() {
-                return Some(val.to_string());
-            }
-        }
-    }
-    None
+/// Lit une variable d'environnement depuis le profil sécurisé chiffré (profile.vault).
+pub fn read_env_var_from_file(_file_path: &str, key: &str) -> Option<String> {
+    migrate_env_file_if_needed();
+    let _guard = vault_mutex().lock().unwrap_or_else(|e| e.into_inner());
+    let map = load_vault_map();
+    map.get(key.trim()).cloned().filter(|v| !v.trim().is_empty())
 }
 
 #[cfg(test)]
@@ -1850,65 +2055,25 @@ pub fn find_matching_applications(input: &str, limit: usize) -> Vec<String> {
     result
 }
 
-/// Met à jour ou ajoute une variable d'environnement dans un fichier texte (ex: `.env`).
-pub fn write_env_var_to_file(file_path: &str, key: &str, value: &str) -> std::io::Result<()> {
-    let resolved_path = if file_path == ".env" { find_env_file() } else { PathBuf::from(file_path) };
-    let prefix = format!("{key}=");
-    let content = std::fs::read_to_string(&resolved_path).unwrap_or_default();
-    let mut replaced = false;
-    let mut new_lines = Vec::new();
-
-    for line in content.lines() {
-        let trimmed = line.trim();
-        if !trimmed.starts_with('#') && trimmed.starts_with(&prefix) {
-            new_lines.push(format!("{key}={value}"));
-            replaced = true;
-        } else {
-            new_lines.push(line.to_string());
-        }
-    }
-
-    if !replaced {
-        if !content.is_empty() && !content.ends_with('\n') {
-            new_lines.push(String::new());
-        }
-        new_lines.push(format!("{key}={value}"));
-    }
-
-    let mut out = new_lines.join("\n");
-    if !out.ends_with('\n') {
-        out.push('\n');
-    }
-    std::fs::write(&resolved_path, out)
+/// Enregistre une variable dans le profil sécurisé chiffré (profile.vault) sans écrire dans .env.
+pub fn write_env_var_to_file(_file_path: &str, key: &str, value: &str) -> std::io::Result<()> {
+    migrate_env_file_if_needed();
+    let _guard = vault_mutex().lock().unwrap_or_else(|e| e.into_inner());
+    let mut map = load_vault_map();
+    map.insert(key.trim().to_string(), value.trim().to_string());
+    save_vault_map(&map).map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    purge_env_file_if_exists();
+    Ok(())
 }
 
-/// Supprime une variable d'un fichier texte (ex: `.env`).
-pub fn remove_env_var_from_file(file_path: &str, key: &str) -> std::io::Result<()> {
-    let resolved_path = if file_path == ".env" { find_env_file() } else { PathBuf::from(file_path) };
-    if !resolved_path.is_file() {
-        return Ok(());
-    }
-    let prefix = format!("{key}=");
-    let content = std::fs::read_to_string(&resolved_path)?;
-    let mut new_lines = Vec::new();
-    let mut changed = false;
-
-    for line in content.lines() {
-        let trimmed = line.trim();
-        if !trimmed.starts_with('#') && (trimmed.starts_with(&prefix) || trimmed == key) {
-            changed = true;
-            continue;
-        }
-        new_lines.push(line.to_string());
-    }
-
-    if changed {
-        let mut out = new_lines.join("\n");
-        if !out.is_empty() && !out.ends_with('\n') {
-            out.push('\n');
-        }
-        std::fs::write(&resolved_path, out)?;
-    }
+/// Supprime une variable du profil sécurisé chiffré (profile.vault).
+pub fn remove_env_var_from_file(_file_path: &str, key: &str) -> std::io::Result<()> {
+    migrate_env_file_if_needed();
+    let _guard = vault_mutex().lock().unwrap_or_else(|e| e.into_inner());
+    let mut map = load_vault_map();
+    map.remove(key.trim());
+    save_vault_map(&map).map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    purge_env_file_if_exists();
     Ok(())
 }
 

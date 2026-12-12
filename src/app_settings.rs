@@ -4872,12 +4872,48 @@ impl OverlayApp {
                                         });
                                         ui.add_space(4.0);
                                         ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
                                             let repo_btn = ui.button(t!("credits.btn_github"));
                                             let repo_id = ui.make_persistent_id("dwell_open_github_repo");
                                             if make_widget_accessible_and_activated(ui, &repo_btn, theme.accent)
                                                 || apply_dwell_to_response(ui, &mut self.dwell_state, repo_id, &repo_btn)
                                             {
                                                 crate::automation::open_browser_smart("https://github.com/anonympins/libertide");
+                                            }
+
+                                            let changelog_btn = ui.button(t!("credits.btn_changelog"));
+                                            let changelog_id = ui.make_persistent_id("dwell_open_github_changelog");
+                                            if make_widget_accessible_and_activated(ui, &changelog_btn, theme.accent)
+                                                || apply_dwell_to_response(ui, &mut self.dwell_state, changelog_id, &changelog_btn)
+                                            {
+                                                let cached_content = crate::floating_window::CHANGELOG_CACHE.lock().ok().and_then(|g| g.clone());
+                                                let initial_text = cached_content.unwrap_or_else(|| t!("credits.changelog_loading").to_string());
+
+                                                if let Some(card) = self.floating_cards.iter_mut().find(|c| c.id == "card_changelog") {
+                                                    card.open = true;
+                                                    if let crate::floating_window::FloatingContentType::Markdown { ref mut text } = card.content {
+                                                        if text.is_empty() || *text == t!("credits.changelog_loading") {
+                                                            *text = initial_text;
+                                                        }
+                                                    }
+                                                } else {
+                                                    self.floating_cards.push(crate::floating_window::FloatingCard::new(
+                                                        "card_changelog",
+                                                        t!("credits.changelog_title"),
+                                                        crate::floating_window::FloatingContentType::Markdown { text: initial_text },
+                                                    ));
+                                                }
+                                                crate::floating_window::update_open_floating_cards(&self.floating_cards);
+                                                crate::floating_window::fetch_changelog_async(ctx.clone());
+                                                play_earcon(Earcon::Success);
+                                            }
+
+                                            let issues_btn = ui.button(t!("credits.btn_issues"));
+                                            let issues_id = ui.make_persistent_id("dwell_open_github_issues");
+                                            if make_widget_accessible_and_activated(ui, &issues_btn, theme.accent)
+                                                || apply_dwell_to_response(ui, &mut self.dwell_state, issues_id, &issues_btn)
+                                            {
+                                                crate::automation::open_browser_smart("https://github.com/anonympins/libertide/issues");
                                             }
                                         });
                                     });
@@ -4908,7 +4944,7 @@ impl OverlayApp {
                                 ui.add_space(6.0);
 
                                 ui.label(
-                                    egui::RichText::new(t!("credits.log_title"))
+                                    egui::RichText::new(t!("credits.bug_report_title"))
                                         .size(11.5)
                                         .color(Color32::WHITE)
                                         .strong(),
@@ -4926,7 +4962,18 @@ impl OverlayApp {
                                         ui.label(egui::RichText::new(t!("credits.log_location", path = log_path.display())).size(10.0).color(theme.text_secondary));
                                         ui.add_space(4.0);
 
-                                        let open_log_btn = ui.button(egui::RichText::new(t!("credits.btn_open_log")).strong().color(theme.accent));
+                                        ui.horizontal(|ui| {
+                                            ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
+
+                                            let report_bug_btn = ui.button(egui::RichText::new(t!("credits.btn_report_bug")).strong().color(theme.accent));
+                                            let report_bug_id = ui.make_persistent_id("dwell_report_bug_btn");
+                                            if make_widget_accessible_and_activated(ui, &report_bug_btn, theme.accent)
+                                                || apply_dwell_to_response(ui, &mut self.dwell_state, report_bug_id, &report_bug_btn)
+                                            {
+                                                crate::automation::open_browser_smart("https://github.com/anonympins/libertide/issues/new");
+                                            }
+
+                                            let open_log_btn = ui.button(t!("credits.btn_open_log"));
                                         let open_log_id = ui.make_persistent_id("dwell_open_log_file_btn");
                                         if make_widget_accessible_and_activated(ui, &open_log_btn, theme.accent)
                                             || apply_dwell_to_response(ui, &mut self.dwell_state, open_log_id, &open_log_btn)
@@ -4943,6 +4990,7 @@ impl OverlayApp {
                                             let _ = crate::fs_util::open_path_with_default_app(&target_path.to_string_lossy());
                                             play_earcon(Earcon::Success);
                                         }
+                                        });
                                     });
 
                                 ui.add_space(8.0);
