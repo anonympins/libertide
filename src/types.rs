@@ -695,6 +695,17 @@ pub struct ScheduledTaskItem {
     pub prompt: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BatchHttpRequestEntry {
+    pub url: String,
+    #[serde(default)]
+    pub method: Option<String>,
+    #[serde(default)]
+    pub body: Option<String>,
+    #[serde(default)]
+    pub headers: Option<std::collections::HashMap<String, String>>,
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(tag = "action", rename_all = "snake_case")]
 pub enum AgentAction {
@@ -999,6 +1010,24 @@ pub enum AgentAction {
         #[serde(default)]
         id: Option<String>,
     },
+    RunBatchCommands {
+        commands: Vec<String>,
+        #[serde(default)]
+        stop_on_error: Option<bool>,
+        #[serde(default)]
+        delay_ms: Option<u64>,
+    },
+    BatchHttpRequest {
+        requests: Vec<BatchHttpRequestEntry>,
+        #[serde(default)]
+        stop_on_error: Option<bool>,
+        #[serde(default, alias = "delay", alias = "interval", alias = "interval_ms")]
+        delay_ms: Option<u64>,
+        #[serde(default, alias = "show_card", alias = "floating_card", alias = "floating_window")]
+        show_floating_card: Option<bool>,
+        #[serde(default, alias = "title")]
+        card_title: Option<String>,
+    },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -1139,6 +1168,12 @@ impl QuickSuggestionItem {
                 AgentAction::RestoreWorkspaceLayout { name, .. } => {
                     let n = name.as_deref().unwrap_or("précédent");
                     Some(format!("Restaurer l'espace ({n})"))
+                }
+                AgentAction::RunBatchCommands { commands, .. } => {
+                    Some(format!("Exécuter {} commande(s)", commands.len()))
+                }
+                AgentAction::BatchHttpRequest { requests, .. } => {
+                    Some(format!("Lancer {} requête(s)", requests.len()))
                 }
                 _ => None,
             },

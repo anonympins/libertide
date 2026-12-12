@@ -1744,44 +1744,78 @@ pub fn remove_env_var_from_file(_file_path: &str, key: &str) -> std::io::Result<
 
 #[cfg(windows)]
 pub fn open_path_with_default_app(path: &str) -> Result<(), String> {
-    let p = std::path::Path::new(path);
     let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("Chemin vide".to_string());
+    }
+
+    let forbidden = ['&', '|', ';', '`', '$', '\n', '\r', '>', '<'];
+    if trimmed.chars().any(|c| forbidden.contains(&c)) {
+        return Err("Caractères non autorisés détectés dans le chemin".to_string());
+    }
 
     // Gestion directe des URIs Windows (ex: ms-settings:sound) sans invite de commande
     if trimmed.starts_with("ms-settings:") {
-        let explorer_path = r"C:\Windows\explorer.exe";
+        let explorer_path = std::env::var("SystemRoot")
+            .map(|r| format!(r"{}\explorer.exe", r))
+            .unwrap_or_else(|_| r"C:\Windows\explorer.exe".to_string());
         let status = std::process::Command::new(explorer_path)
             .arg(trimmed)
             .creation_flags(CREATE_NO_WINDOW)
             .status()
-            .map_err(|e| format!("Erreur lors du lancement de explorer.exe : {e}"))?;
+            .map_err(|e| format!("Erreur lors du lancement de explorer.exe: {e}"))?;
         return if status.success() { Ok(()) } else { Err("Code retour non nul".into()) };
     }
 
+    let p = std::path::Path::new(trimmed);
     let resolved = if p.exists() {
         p.to_path_buf()
-    } else if let Some((found, _)) = find_file_in_workspace(path) {
+    } else if let Some((found, _)) = find_file_in_workspace(trimmed) {
         std::path::PathBuf::from(found)
+    } else if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        std::path::PathBuf::from(trimmed)
     } else {
-        std::path::PathBuf::from(path)
+        return Err(format!("Fichier ou chemin introuvable : '{trimmed}'"));
     };
 
     let target_str = resolved.to_string_lossy().to_string();
-    let status = std::process::Command::new("cmd")
-        .args(["/C", "start", "", &target_str])
-        .creation_flags(CREATE_NO_WINDOW)
-        .status()
-        .map_err(|e| format!("Erreur lors de l'ouverture du fichier : {e}"))?;
+    let explorer_path = std::env::var("SystemRoot")
+        .map(|r| format!(r"{}\explorer.exe", r))
+        .unwrap_or_else(|_| r"C:\Windows\explorer.exe".to_string());
 
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!("Code de retour non nul lors de l'ouverture de '{target_str}'"))
-    }
+    std::process::Command::new(explorer_path)
+        .arg(&target_str)
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+        .map_err(|e| format!("Erreur lors de l'ouverture du fichier '{target_str}': {e}"))?;
+
+    Ok(())
 }
 
 #[cfg(target_os = "macos")]
 pub fn open_path_with_default_app(path: &str) -> Result<(), String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("Chemin vide".to_string());
+    }
+
+    let forbidden = ['&', '|', ';', '`', '$', '\n', '\r', '>', '<'];
+    if trimmed.chars().any(|c| forbidden.contains(&c)) {
+        return Err("Caractères non autorisés détectés dans le chemin".to_string());
+    }
+
+    let p = std::path::Path::new(trimmed);
+    let resolved = if p.exists() {
+        p.to_path_buf()
+    } else if let Some((found, _)) = find_file_in_workspace(trimmed) {
+        std::path::PathBuf::from(found)
+    } else if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        std::path::PathBuf::from(trimmed)
+    } else {
+        return Err(format!("Fichier ou chemin introuvable : '{trimmed}'"));
+    };
+
+    let target_str = resolved.to_string_lossy().to_string();
     let status = std::process::Command::new("open")
         .arg(path)
         .status()
@@ -1795,6 +1829,28 @@ pub fn open_path_with_default_app(path: &str) -> Result<(), String> {
 
 #[cfg(all(not(windows), not(target_os = "macos")))]
 pub fn open_path_with_default_app(path: &str) -> Result<(), String> {
+    let trimmed = path.trim();
+    if trimmed.is_empty() {
+        return Err("Chemin vide".to_string());
+    }
+
+    let forbidden = ['&', '|', ';', '`', '$', '\n', '\r', '>', '<'];
+    if trimmed.chars().any(|c| forbidden.contains(&c)) {
+        return Err("Caractères non autorisés détectés dans le chemin".to_string());
+    }
+
+    let p = std::path::Path::new(trimmed);
+    let resolved = if p.exists() {
+        p.to_path_buf()
+    } else if let Some((found, _)) = find_file_in_workspace(trimmed) {
+        std::path::PathBuf::from(found)
+    } else if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+        std::path::PathBuf::from(trimmed)
+    } else {
+        return Err(format!("Fichier ou chemin introuvable : '{trimmed}'"));
+    };
+
+    let target_str = resolved.to_string_lossy().to_string();
     let status = std::process::Command::new("xdg-open")
         .arg(path)
         .status()
