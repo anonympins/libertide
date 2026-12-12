@@ -3,6 +3,43 @@
 All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
+## [0.9.9] - 2026-12-12
+
+### 🔒 Fully secured profile encryption and secret vault (`fs_util.rs`, `app_settings.rs`)
+- **Pure-Rust AES-256-GCM profile vault (`profile.vault`)**:
+  - Enforced zero-plain-text storage by fully eliminating plain-text credentials from `.env` and disk files.
+  - Upgraded cryptographic routines using `aes-gcm` and PBKDF2-HMAC-SHA256 with 10,000 key derivation rounds and authenticated encryption (AAD tag verification).
+  - Seamless transparent credential migration into the secure vault with automatic `.env` sanitization and OS keyring synchronization.
+
+### 🛡️ Secured system commands and richer analytical reporting (`commands.rs`, `local_llm.rs`)
+- **Hardened vectorized command execution (`execute_vectorized_command`)**:
+  - Enforced strict command tokenizer blocking shell chaining operators (`&`, `&&`, `|`, `||`, `;`), command substitutions, redirection characters (`<`, `>`), and unauthorized subshell escapes across Windows, macOS, and Linux.
+  - Integrated direct error reporting and granular exit code inspections.
+- **Richer analytical context and non-redundant passes**:
+  - Enhanced deep screen and document analysis prompts requiring substantive, multi-sentence factual reports rather than truncated or telegraphic narration.
+  - Strict single-pass terminal rules for complete document summaries and window descriptions, forbidding empty narration passes and premature loop terminations.
+  - Direct re-injection of batch HTTP response payloads, latencies, and process outputs into subsequent reasoning steps.
+
+### 🎨 Expanded visual themes and high-contrast palettes (`theme.rs`, `app_settings.rs`)
+- **New accessible color themes**:
+  - Added `ArcadeRetro` (vibrant neon and fuchsia arcade aesthetic), `GivrePolaire` (glacier arctic blue with soothing contrast), `SolaireCrepuscule` (warm sunset orange and coral), and `PhosphoreTerminal` (high-visibility cathode-ray phosphor green).
+  - Full localization support for theme display names and accessibility descriptions across all 9 supported languages.
+
+### 🗣️ Contextual voice labeling and speech prosody (`tts.rs`, `app_settings.rs`, `local_llm.rs`)
+- **Accessibility focus narration (`narrate_focused_widget`)**:
+  - Real-time auditory announcements upon widget focus events, enunciating control roles, interactive states (checked, unchecked, sliders), and button hints for screenless navigation.
+  - Refined prosodic punctuation pauses for smoother local model streaming narration without clipped syllables or trailing character dropping.
+
+### 📋 Embedded in-app changelog and issues viewer (`app_settings.rs`, `floating_window.rs`, `updater.rs`)
+- **Interactive changelog and bug reporting modal**:
+- Integrated asynchronous GitHub changelog retrieval displaying real-time release history directly within floating Markdown cards.
+- Added direct GitHub repository and issue tracker navigation buttons in the Credits and Settings views.
+
+### ⚡ Automated batch processing and load testing (`commands.rs`, `local_llm.rs`, `types.rs`)
+- **Standardized CLI tooling and batch HTTP execution (`AgentAction::BatchHttpRequest`, `AgentAction::RunBatchCommands`)**:
+  - Fixed Windows ping syntax enforcement (`-n` instead of `-c`) inside the LLM prompt rules to prevent administrative routing compartment errors.
+  - Native latency and throughput benchmark summaries rendered in dedicated floating HUD tables with percentiles (min, avg, max).
+
 ## [0.9.8] - 2026-12-11
 
 ### 🗃️ Workspace layouts and unconstrained context windows (`fs_util.rs`, `commands.rs`, `local_llm.rs`, `app_settings.rs`, `types.rs`)
