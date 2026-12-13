@@ -702,7 +702,7 @@
         </p>
 
         <div class="cta-group">
-            <a id="main-download-btn" href="https://github.com/anonympins/libertide/releases/download/libertide-0.9.6/libertide-windows-x64.zip" class="btn btn-primary">
+            <a id="main-download-btn" href="#" role="button" onclick="downloadRelease('auto', event)" class="btn btn-primary">
                 ⬇ Télécharger pour Windows (x64)
             </a>
             <a href="https://github.com/anonympins/libertide" class="btn btn-secondary" data-i18n="githubBtn">
@@ -712,9 +712,9 @@
 
         <div class="download-platforms" id="download-platforms">
             <span class="download-platforms-label" id="other-platforms-label">Autres versions :</span>
-            <a id="dl-link-win" href="https://github.com/anonympins/libertide/releases/download/libertide-0.9.6/libertide-windows-x64.zip" class="platform-link">🪟 Windows (.zip)</a>
-            <a id="dl-link-mac" href="https://github.com/anonympins/libertide/releases/download/libertide-0.9.6/libertide-macos-arm64.tar.gz" class="platform-link">🍎 macOS (.tar.gz)</a>
-            <a id="dl-link-linux" href="https://github.com/anonympins/libertide/releases/download/libertide-0.9.6/libertide-linux-x64.tar.gz" class="platform-link">🐧 Linux (.tar.gz)</a>
+            <a id="dl-link-win" href="#" role="button" onclick="downloadRelease('windows', event)" class="platform-link">🪟 Windows (.zip)</a>
+            <a id="dl-link-mac" href="#" role="button" onclick="downloadRelease('macos', event)" class="platform-link">🍎 macOS (.tar.gz)</a>
+            <a id="dl-link-linux" href="#" role="button" onclick="downloadRelease('linux', event)" class="platform-link">🐧 Linux (.tar.gz)</a>
             <span class="platform-version-tag" id="platform-version-display">v0.9.6</span>
         </div>
 
@@ -2281,8 +2281,7 @@
                 targetOs = ['windows', 'linux', 'macos'].find(k => Boolean(availableDownloads[k])) || null;
             }
 
-            if (targetOs && availableDownloads[targetOs]) {
-                mainBtn.href = availableDownloads[targetOs];
+            if (targetOs && (availableDownloads[targetOs] || !assetsChecked)) {
                 const osName = labels[targetOs] || labels.windows;
                 mainBtn.textContent = `${labels.prefix} ${osName}`;
                 mainBtn.style.display = 'inline-flex';
@@ -2294,19 +2293,16 @@
         const winLink = document.getElementById('dl-link-win');
         if (winLink) {
             winLink.style.display = (!assetsChecked || availableDownloads.windows) ? 'inline-flex' : 'none';
-            if (availableDownloads.windows) winLink.href = availableDownloads.windows;
         }
 
         const macLink = document.getElementById('dl-link-mac');
         if (macLink) {
             macLink.style.display = (!assetsChecked || availableDownloads.macos) ? 'inline-flex' : 'none';
-            if (availableDownloads.macos) macLink.href = availableDownloads.macos;
         }
 
         const linuxLink = document.getElementById('dl-link-linux');
         if (linuxLink) {
             linuxLink.style.display = (!assetsChecked || availableDownloads.linux) ? 'inline-flex' : 'none';
-            if (availableDownloads.linux) linuxLink.href = availableDownloads.linux;
         }
 
         const otherLabel = document.getElementById('other-platforms-label');
@@ -2351,6 +2347,21 @@
             }
         } catch (e) {
             /* Fallback transparent */
+        }
+    }
+
+    function downloadRelease(platform, event) {
+        if (event) event.preventDefault();
+        let targetPlatform = platform;
+        if (targetPlatform === 'auto') {
+            targetPlatform = detectOS();
+            if (assetsChecked && !availableDownloads[targetPlatform]) {
+                targetPlatform = ['windows', 'linux', 'macos'].find(k => Boolean(availableDownloads[k])) || 'windows';
+            }
+        }
+        const url = (availableDownloads && availableDownloads[targetPlatform]) || getDownloadUrls(currentVersion)[targetPlatform];
+        if (url) {
+            window.location.href = url;
         }
     }
 
