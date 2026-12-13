@@ -2803,20 +2803,6 @@ impl OverlayApp {
                     if self.handle_accessible_widget(ui, &min_btn, &t!("ui.btn_minimize"), Some(&t!("roles.button")), theme.accent) {
                         ui.ctx().send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                     }
-
-                    let update_tooltip = "Vérifier les mises à jour GitHub";
-                    let update_btn = ui.add(
-                        egui::Button::new(
-                            egui::RichText::new("🔄")
-                                .size(10.5)
-                                .color(egui::Color32::from_rgb(200, 215, 230)),
-                        )
-                            .min_size(egui::vec2(20.0, 18.0))
-                            .corner_radius(egui::CornerRadius::same(4)),
-                    ).on_hover_text(update_tooltip);
-                    if update_btn.clicked() {
-                        self.trigger_app_update();
-                    }
                 });
             });
         });
