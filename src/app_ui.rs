@@ -818,17 +818,9 @@ impl OverlayApp {
                     ctx.request_repaint_of(vp_id);
                 }
                 AgentEvent::CloseFloatingCard(id) => {
-                    let vp_id = egui::ViewportId::from_hash_of(&id);
-                    ctx.send_viewport_cmd_to(vp_id, egui::ViewportCommand::Close);
                     if let Some(card) = self.floating_cards.iter_mut().find(|c| c.id == id) {
-                        card.open = false;
-                        if matches!(card.content, FloatingContentType::Subtitles { .. }) {
-                            floating_window::stop_live_subtitles();
-                            crate::audio::stop_live_subtitles();
-                        }
+                        card.request_close();
                     }
-                    self.floating_cards.retain(|c| c.id != id);
-                    update_open_floating_cards(&self.floating_cards);
                     ctx.request_repaint();
                 }
                 AgentEvent::ClickNumberedTarget(idx) => {
@@ -885,8 +877,11 @@ impl OverlayApp {
                 AgentEvent::LiveSubtitlesClosed => {
                     floating_window::stop_live_subtitles();
                     crate::audio::stop_live_subtitles();
-                    self.floating_cards.retain(|c| !matches!(c.content, FloatingContentType::Subtitles { .. }));
-                    update_open_floating_cards(&self.floating_cards);
+                    for card in self.floating_cards.iter_mut() {
+                        if matches!(card.content, FloatingContentType::Subtitles { .. }) {
+                            card.request_close();
+                        }
+                    }
                     ctx.request_repaint();
                 }
                 AgentEvent::NavigationZonesReady { window_id, window_title: _, summary, zones } => {
@@ -3545,13 +3540,7 @@ impl OverlayApp {
                                     });
                                     if kbd_resp.clicked() || kbd_dwell || is_kbd_key {
                                         if is_kbd_open {
-                                            let vp_id = egui::ViewportId::from_hash_of("virtual_keyboard");
-                                            ctx.send_viewport_cmd_to(vp_id, egui::ViewportCommand::Close);
-                                            if let Some(card) = self.floating_cards.iter_mut().find(|c| c.id == "virtual_keyboard") {
-                                                card.open = false;
-                                            }
-                                            self.floating_cards.retain(|c| c.id != "virtual_keyboard");
-                                            crate::floating_window::update_open_floating_cards(&self.floating_cards);
+                                            self.request_close_floating_card("virtual_keyboard");
                                             play_earcon(Earcon::MicClose);
                                         } else {
                                             self.open_keyboard_card();
@@ -3603,13 +3592,7 @@ impl OverlayApp {
                                     });
                                     if aac_resp.clicked() || aac_dwell || is_aac_key {
                                         if is_aac_open {
-                                            let vp_id = egui::ViewportId::from_hash_of("caa_board");
-                                            ctx.send_viewport_cmd_to(vp_id, egui::ViewportCommand::Close);
-                                            if let Some(card) = self.floating_cards.iter_mut().find(|c| c.id == "caa_board") {
-                                                card.open = false;
-                                            }
-                                            self.floating_cards.retain(|c| c.id != "caa_board");
-                                            crate::floating_window::update_open_floating_cards(&self.floating_cards);
+                                            self.request_close_floating_card("caa_board");
                                             play_earcon(Earcon::MicClose);
                                         } else {
                                             self.open_aac_card();
@@ -3651,13 +3634,7 @@ impl OverlayApp {
                                     });
                                     if rhythm_resp.clicked() || rhythm_dwell || is_rhythm_key {
                                         if is_open {
-                                            let vp_id = egui::ViewportId::from_hash_of("instrument_toy");
-                                            ctx.send_viewport_cmd_to(vp_id, egui::ViewportCommand::Close);
-                                            if let Some(card) = self.floating_cards.iter_mut().find(|c| c.id == "instrument_toy") {
-                                                card.open = false;
-                                            }
-                                            self.floating_cards.retain(|c| c.id != "instrument_toy");
-                                            crate::floating_window::update_open_floating_cards(&self.floating_cards);
+                                            self.request_close_floating_card("instrument_toy");
                                             play_earcon(Earcon::MicClose);
                                         } else {
                                             self.open_instrument_card();

@@ -402,6 +402,10 @@ pub struct FloatingCard {
     pub title: String,
     pub content: FloatingContentType,
     pub open: bool,
+    #[serde(skip)]
+    pub closing: bool,
+    #[serde(skip)]
+    pub close_anim: f32,
 }
 
 impl FloatingCard {
@@ -411,6 +415,16 @@ impl FloatingCard {
             title: title.into(),
             content,
             open: true,
+            closing: false,
+            close_anim: 0.0,
+        }
+    }
+
+    /// Déclenche l'animation de fermeture fluide de la fenêtre volante
+    pub fn request_close(&mut self) {
+        if !self.closing {
+            self.closing = true;
+            self.close_anim = 0.0;
         }
     }
 
@@ -780,12 +794,29 @@ impl FloatingCard {
             vp_ctx.request_repaint();
             vp_ctx.set_zoom_factor(ctx.zoom_factor());
             let is_subtitles = matches!(self.content, FloatingContentType::Subtitles { .. });
-            if vp_ctx.input(|i| i.viewport().close_requested()) {
-                self.open = false;
-                vp_ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                if is_subtitles {
-                    stop_live_subtitles();
-                    crate::audio::stop_live_subtitles();
+
+            let dt = vp_ctx.input(|i| i.stable_dt).min(0.05);
+            if self.closing {
+                self.close_anim = (self.close_anim + dt / 0.18).min(1.0);
+                vp_ctx.request_repaint();
+                if self.close_anim >= 1.0 {
+                    self.open = false;
+                    vp_ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                    if is_subtitles {
+                        stop_live_subtitles();
+                        crate::audio::stop_live_subtitles();
+                    }
+                    return;
+                }
+            }
+
+            let has_focus = vp_ctx.input(|i| i.viewport().focused.unwrap_or(false));
+            let esc_pressed = vp_ctx.input_mut(|i| i.consume_key(egui::Modifiers::NONE, egui::Key::Escape));
+            let close_requested = vp_ctx.input(|i| i.viewport().close_requested());
+            if (has_focus && esc_pressed) || close_requested {
+                if !self.closing {
+                    self.closing = true;
+                    self.close_anim = 0.0;
                 }
             }
 
@@ -793,801 +824,824 @@ impl FloatingCard {
 
             let is_keyboard = matches!(self.content, FloatingContentType::VirtualKeyboard | FloatingContentType::AacBoard);
             let is_subtitles = matches!(self.content, FloatingContentType::Subtitles { .. });
-            let bg_fill = if is_subtitles {
+            let alpha = (1.0 - self.close_anim).clamp(0.0, 1.0);
+            let slide_up = self.close_anim * 55.0;
+
+            let base_bg = if is_subtitles {
                 egui::Color32::from_rgb(8, 8, 12)
             } else {
                 theme.modal_bg
             };
+            let bg_fill = egui::Color32::from_rgba_unmultiplied(
+                base_bg.r(),
+                base_bg.g(),
+                base_bg.b(),
+                ((base_bg.a() as f32) * alpha).round() as u8,
+            );
+            let border_col = egui::Color32::from_rgba_unmultiplied(
+                theme.border.r(),
+                theme.border.g(),
+                theme.border.b(),
+                ((theme.border.a() as f32) * alpha).round() as u8,
+            );
+
             let frame_margin = if is_keyboard { egui::Margin::symmetric(10, 6) } else { egui::Margin::symmetric(12, 10) };
             let panel_frame = egui::Frame::new()
                 .fill(bg_fill)
-                .stroke(egui::Stroke::new(1.2, theme.border))
+                .stroke(egui::Stroke::new(1.2, border_col))
                 .corner_radius(egui::CornerRadius::same(12))
                 .inner_margin(frame_margin);
 
             egui::CentralPanel::default()
-                .frame(panel_frame)
+                .frame(egui::Frame::NONE)
                 .show(vp_ctx, |ui| {
-                    // Barre d'en-tête volante : déplaçable par clic-glissé avec bouton fermer
-                    let header_resp = ui.horizontal(|ui| {
-                        let title_resp = ui.add(
-                            egui::Label::new(
-                                egui::RichText::new(&viewport_title)
-                                    .strong()
-                                    .size(13.0)
-                                    .color(theme.accent),
-                            )
-                            .sense(egui::Sense::drag()),
-                        );
+                    ui.multiply_opacity(alpha);
+                    let screen_rect = ui.max_rect();
+                    let anim_rect = egui::Rect::from_min_max(
+                        egui::pos2(screen_rect.min.x, screen_rect.min.y - slide_up),
+                        egui::pos2(screen_rect.max.x, screen_rect.max.y - slide_up),
+                    );
 
-                        if title_resp.dragged() {
-                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
-                        }
-
-                        // Bouton d'accessibilité pour la lecture vocale complète
-                        ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                            ui.add_space(8.0);
-                            let read_label = t!("ui.card_read_button").to_string();
-                            let read_tooltip = t!("ui.card_read_tooltip").to_string();
-                            let read_btn = ui.add(
-                                egui::Button::new(
-                                    egui::RichText::new(read_label)
-                                        .size(10.5)
-                                        .color(theme.text_user)
-                                        .strong(),
-                                )
-                                .fill(theme.tab_inactive_bg)
-                                .stroke(egui::Stroke::new(1.0, theme.border_subtle))
-                                .small()
-                                .corner_radius(egui::CornerRadius::same(4)),
-                            ).on_hover_text(read_tooltip);
-                            let read_btn_id = ui.make_persistent_id(format!("dwell_read_card_{}", self.id));
-                            if apply_dwell_to_response(ui, dwell_state, read_btn_id, &read_btn) {
-                                dwell_state.lock_id(read_btn_id, std::time::Duration::from_secs(6));
-                                requested_output = Some(FloatingCardOutput::Speak(self.build_narrator_speech()));
-                            }
-                        
-                        // Raccourcis et boutons de copie pour le contenu Markdown
-                        if let FloatingContentType::Markdown { ref text } = self.content {
-                            let copy_all = ui.input(|i| {
-                                (i.modifiers.ctrl || i.modifiers.command) && i.key_pressed(egui::Key::C)
-                            });
-                            let select_all = ui.input(|i| {
-                                (i.modifiers.ctrl || i.modifiers.command) && i.key_pressed(egui::Key::A)
-                            });
-
-                            if select_all || copy_all {
-                                set_clipboard_text(text);
-                                ui.ctx().copy_text(text.clone());
-                                play_earcon(Earcon::Success);
-                            }
-
-                                let copy_label = t!("ui.card_copy_all_btn").to_string();
-                                let copy_btn = ui.add(
-                                    egui::Button::new(
-                                        egui::RichText::new(copy_label)
-                                            .size(10.5)
-                                            .color(theme.accent_text),
+                    ui.scope_builder(egui::UiBuilder::new().max_rect(anim_rect), |ui| {
+                        panel_frame.show(ui, |ui| {
+                            // Barre d'en-tête volante : déplaçable par clic-glissé avec bouton fermer
+                            let header_resp = ui.horizontal(|ui| {
+                                let title_resp = ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(&viewport_title)
+                                            .strong()
+                                            .size(13.0)
+                                            .color(theme.accent),
                                     )
-                                    .fill(theme.tab_inactive_bg)
-                                    .stroke(egui::Stroke::new(1.0, theme.border_subtle))
-                                    .small()
-                                    .corner_radius(egui::CornerRadius::same(4)),
+                                        .sense(egui::Sense::drag()),
                                 );
-                                let copy_btn_id = ui.make_persistent_id(format!("dwell_copy_all_{}", self.id));
-                                if apply_dwell_to_response(ui, dwell_state, copy_btn_id, &copy_btn) {
-                                    set_clipboard_text(text);
-                                    ui.ctx().copy_text(text.clone());
-                                    play_earcon(Earcon::Success);
+
+                                if title_resp.dragged() {
+                                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
                                 }
-                            }
-                        });
 
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            let close_btn = ui.button(
-                                egui::RichText::new("✕")
-                                    .size(12.5)
-                                    .color(egui::Color32::from_rgb(255, 130, 130)),
-                            ).on_hover_text(t!("ui.btn_close"));
-                            let close_id = ui.make_persistent_id(format!("dwell_close_card_{}", self.id));
-                            if apply_dwell_to_response(ui, dwell_state, close_id, &close_btn) {
-                                self.open = false;
-                                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-                                if is_subtitles {
-                                    stop_live_subtitles();
-                                    crate::audio::stop_live_subtitles();
-                                }
-                            }
-
-                            let max_icon = if is_maximized { "⧉" } else { "□" };
-                            let max_btn = ui.button(
-                                egui::RichText::new(max_icon)
-                                    .size(11.0)
-                                    .color(theme.text_secondary),
-                            ).on_hover_text(if is_maximized { t!("ui.btn_restore") } else { t!("ui.btn_maximize") });
-                            let max_id = ui.make_persistent_id(format!("dwell_max_card_{}", self.id));
-                            if apply_dwell_to_response(ui, dwell_state, max_id, &max_btn) {
-                                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(!is_maximized));
-                            }
-                        });
-                    });
-
-                    if header_resp.response.dragged() {
-                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
-                    }
-
-                    ui.add_space(4.0);
-                    ui.separator();
-                    ui.add_space(4.0);
-
-                    let card_id = self.id.clone();
-                    let card_title = self.title.clone();
-                    let mut close_window = false;
-
-                    let shrink_y = matches!(self.content, FloatingContentType::VirtualKeyboard | FloatingContentType::AacBoard);
-                    egui::ScrollArea::vertical()
-                        .id_salt(format!("card_scroll_vert_{card_id}"))
-                        .auto_shrink([false, shrink_y])
-                        .show(ui, |ui| {
-                            handle_drag_to_scroll(ui, false, true);
-                            match &mut self.content {
-                                FloatingContentType::Table { headers, rows } => {
-                                    if headers.is_empty() && rows.is_empty() {
-                                        ui.label(egui::RichText::new("Tableau vide").italics().color(theme.text_secondary));
-                                        return;
+                                // Bouton d'accessibilité pour la lecture vocale complète
+                                ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                    ui.add_space(8.0);
+                                    let read_label = t!("ui.card_read_button").to_string();
+                                    let read_tooltip = t!("ui.card_read_tooltip").to_string();
+                                    let read_btn = ui.add(
+                                        egui::Button::new(
+                                            egui::RichText::new(read_label)
+                                                .size(10.5)
+                                                .color(theme.text_user)
+                                                .strong(),
+                                        )
+                                            .fill(theme.tab_inactive_bg)
+                                            .stroke(egui::Stroke::new(1.0, theme.border_subtle))
+                                            .small()
+                                            .corner_radius(egui::CornerRadius::same(4)),
+                                    ).on_hover_text(read_tooltip);
+                                    let read_btn_id = ui.make_persistent_id(format!("dwell_read_card_{}", self.id));
+                                    if apply_dwell_to_response(ui, dwell_state, read_btn_id, &read_btn) {
+                                        dwell_state.lock_id(read_btn_id, std::time::Duration::from_secs(6));
+                                        requested_output = Some(FloatingCardOutput::Speak(self.build_narrator_speech()));
                                     }
 
-                                    let mut full_table_md = String::new();
-                                    if !headers.is_empty() {
-                                        full_table_md.push_str(&format!("| {} |\n", headers.join(" | ")));
-                                        let sep: Vec<String> = headers.iter().map(|h| "-".repeat(h.len().max(3))).collect();
-                                        full_table_md.push_str(&format!("| {} |\n", sep.join(" | ")));
-                                    }
-                                    for r in rows.iter() {
-                                        full_table_md.push_str(&format!("| {} |\n", r.join(" | ")));
-                                    }
-
-                                    ui.horizontal(|ui| {
-                                        ui.label(egui::RichText::new("📊 Données").size(11.0).color(theme.accent).strong());
-                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                            let copy_tbl = ui.add(
-                                                egui::Button::new(
-                                                    egui::RichText::new("📋 Copier le tableau")
-                                                        .size(10.5)
-                                                        .color(theme.accent_text),
-                                                )
-                                                .small()
-                                                .corner_radius(egui::CornerRadius::same(4)),
-                                            );
-                                            let copy_tbl_id = ui.make_persistent_id(format!("dwell_copy_table_{}", self.id));
-                                            if apply_dwell_to_response(ui, dwell_state, copy_tbl_id, &copy_tbl) {
-                                                set_clipboard_text(&full_table_md);
-                                                ui.ctx().copy_text(full_table_md.clone());
-                                                play_earcon(Earcon::Success);
-                                            }
+                                    // Raccourcis et boutons de copie pour le contenu Markdown
+                                    if let FloatingContentType::Markdown { ref text } = self.content {
+                                        let copy_all = ui.input(|i| {
+                                            (i.modifiers.ctrl || i.modifiers.command) && i.key_pressed(egui::Key::C)
                                         });
-                                    });
-                                    ui.add_space(2.0);
-
-                                    let num_cols = headers.len().max(rows.iter().map(|r| r.len()).max().unwrap_or(1));
-                                    let col_lens = calculate_col_lengths(headers, rows, num_cols);
-                                    let avail_w = ui.available_width();
-                                    let col_widths = calculate_proportional_col_widths(&col_lens, avail_w, 14.0);
-
-                                    egui::ScrollArea::horizontal()
-                                        .id_salt(format!("card_tbl_scroll_horiz_{card_id}"))
-                                        .auto_shrink([false, false])
-                                        .show(ui, |ui| {
-                                            handle_drag_to_scroll(ui, true, false);
-                                            egui::Grid::new(format!("grid_{card_id}"))
-                                                .striped(true)
-                                                .spacing([14.0, 6.0])
-                                                .min_col_width(0.0)
-                                                .show(ui, |ui| {
-                                                    for (c_idx, h) in headers.iter().enumerate() {
-                                                        let w = col_widths.get(c_idx).copied().unwrap_or(85.0);
-                                                        render_table_cell(ui, h, theme.accent, headers, &full_table_md, true, w, dwell_state, &format!("th_{card_id}_{c_idx}"), theme);
-                                                    }
-                                                    ui.end_row();
-
-                                                    for (r_idx, row) in rows.iter().enumerate() {
-                                                        for (c_idx, cell) in row.iter().enumerate() {
-                                                            let text_color = if c_idx == 0 {
-                                                                theme.text_primary
-                                                            } else {
-                                                                theme.text_secondary
-                                                            };
-                                                            let w = col_widths.get(c_idx).copied().unwrap_or(85.0);
-                                                            if let Some(act) = render_table_cell(ui, cell, text_color, row, &full_table_md, false, w, dwell_state, &format!("td_{card_id}_{r_idx}_{c_idx}"), theme) {
-                                                                requested_output = Some(FloatingCardOutput::Prompt(act));
-                                                            }
-                                                        }
-                                                        ui.end_row();
-                                                    }
-                                                });
+                                        let select_all = ui.input(|i| {
+                                            (i.modifiers.ctrl || i.modifiers.command) && i.key_pressed(egui::Key::A)
                                         });
-                                }
-                                FloatingContentType::Stats { items } => {
-                                    ui.vertical(|ui| {
-                                        for (k, v) in items.iter() {
-                                            ui.horizontal(|ui| {
-                                                ui.label(egui::RichText::new(format!("{k} :")).color(theme.text_secondary));
-                                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                    ui.label(
-                                                        egui::RichText::new(v)
-                                                            .strong()
-                                                            .color(theme.text_user),
-                                                    );
-                                                });
-                                            });
-                                            ui.separator();
-                                        }
-                                    });
-                                }
-                                FloatingContentType::Markdown { text } => {
-                                    if self.id == "card_changelog" {
-                                        if let Ok(guard) = CHANGELOG_CACHE.lock() {
-                                            if let Some(ref downloaded) = *guard {
-                                                if text != downloaded {
-                                                    *text = downloaded.clone();
-                                                }
-                                            }
-                                        }
-                                    }
 
-                                    // Permet le clic droit pour copier l'ensemble du Markdown
-                                    let full_rect = ui.available_rect_before_wrap();
-                                    let bg_resp = ui.interact(full_rect, ui.scope_id().with("md_bg_context"), egui::Sense::click());
-                                    bg_resp.context_menu(|ui| {
-                                        if ui.button("📋 Tout copier (Ctrl+C / Ctrl+A)").clicked() {
+                                        if select_all || copy_all {
                                             set_clipboard_text(text);
                                             ui.ctx().copy_text(text.clone());
                                             play_earcon(Earcon::Success);
-                                            ui.close();
-                                        }
-                                    });
-
-                                    let select_or_copy = ui.input(|i| {
-                                        (i.modifiers.ctrl || i.modifiers.command) && (i.key_pressed(egui::Key::C) || i.key_pressed(egui::Key::A))
-                                    });
-                                    if select_or_copy && (bg_resp.hovered() || ui.rect_contains_pointer(full_rect)) {
-                                        set_clipboard_text(text);
-                                        ui.ctx().copy_text(text.clone());
-                                        play_earcon(Earcon::Success);
-                                    }
-
-                                    if let Some(prompt) = render_markdown(ui, text, &card_id, dwell_state, theme) {
-                                        requested_output = Some(FloatingCardOutput::Prompt(prompt));
-                                    }
-                                }
-                                FloatingContentType::Form { fields, submit_label, prompt_prefix } => {
-                                    let mut form_submitted = false;
-
-                                    ui.vertical(|ui| {
-                                        for (f_idx, field) in fields.iter_mut().enumerate() {
-                                            ui.push_id((f_idx, &field.id), |ui| {
-                                                ui.add_space(3.0);
-                                                match &mut field.field_type {
-                                                    FormFieldType::Checkbox { checked } => {
-                                                        let resp = ui.checkbox(
-                                                            checked,
-                                                            egui::RichText::new(&field.label)
-                                                                .size(12.5)
-                                                                .color(theme.text_primary),
-                                                        );
-                                                        resp.on_hover_text(format!("Activer/Désactiver : {}", field.label));
-                                                    }
-                                                    FormFieldType::Text { placeholder, value } => {
-                                                        ui.label(
-                                                            egui::RichText::new(&field.label)
-                                                                .size(11.5)
-                                                                .color(theme.accent)
-                                                                .strong(),
-                                                        );
-                                                        ui.add_space(1.0);
-                                                        let field_input_id = ui.make_persistent_id(format!("input_{card_id}_{f_idx}_{}", field.id));
-                                                        crate::overlay::render_accessible_input(
-                                                            ui,
-                                                            field_input_id,
-                                                            value,
-                                                            placeholder.as_str(),
-                                                            false,
-                                                            Some(ui.available_width()),
-                                                            None,
-                                                            false,
-                                                            theme,
-                                                        );
-                                                    }
-                                                    FormFieldType::NumberSlider { min, max, step, value, unit } => {
-                                                        ui.horizontal(|ui| {
-                                                            ui.label(
-                                                                egui::RichText::new(&field.label)
-                                                                    .size(11.5)
-                                                                    .color(theme.accent)
-                                                                    .strong(),
-                                                            );
-                                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                                let display_val = if unit.is_empty() {
-                                                                    format!("{:.0}", *value)
-                                                                } else {
-                                                                    format!("{:.0} {}", *value, unit)
-                                                                };
-                                                                ui.label(
-                                                                    egui::RichText::new(display_val)
-                                                                        .size(12.0)
-                                                                        .color(theme.text_user)
-                                                                        .strong(),
-                                                                );
-                                                            });
-                                                        });
-                                                        ui.add_space(1.0);
-                                                        let mut slider = egui::Slider::new(value, *min..=*max)
-                                                            .show_value(false);
-                                                        if let Some(s) = step {
-                                                            slider = slider.step_by(*s);
-                                                        }
-                                                        ui.add_sized([ui.available_width(), 20.0], slider);
-                                                    }
-                                                    FormFieldType::Select { options, selected } => {
-                                                        ui.label(
-                                                            egui::RichText::new(&field.label)
-                                                                .size(11.5)
-                                                                .color(theme.accent)
-                                                                .strong(),
-                                                        );
-                                                        ui.add_space(1.0);
-                                                        let combo_id = format!("combo_{card_id}_{f_idx}_{}", field.id);
-                                                        egui::ComboBox::from_id_salt(combo_id)
-                                                            .selected_text(selected.as_str())
-                                                            .width(ui.available_width().max(120.0))
-                                                            .show_ui(ui, |ui| {
-                                                                for (opt_idx, opt) in options.iter().enumerate() {
-                                                                    ui.push_id(opt_idx, |ui| {
-                                                                        ui.selectable_value(selected, opt.clone(), opt.as_str());
-                                                                    });
-                                                                }
-                                                            });
-                                                    }
-                                                    FormFieldType::Radio { options, selected } => {
-                                                        ui.label(
-                                                            egui::RichText::new(&field.label)
-                                                                .size(11.5)
-                                                                .color(theme.accent)
-                                                                .strong(),
-                                                        );
-                                                        ui.add_space(2.0);
-                                                        ui.horizontal_wrapped(|ui| {
-                                                            ui.spacing_mut().item_spacing = egui::vec2(8.0, 4.0);
-                                                            for (opt_idx, opt) in options.iter().enumerate() {
-                                                                ui.push_id(opt_idx, |ui| {
-                                                                    ui.radio_value(selected, opt.clone(), opt.as_str());
-                                                                });
-                                                            }
-                                                        });
-                                                    }
-                                                }
-                                                ui.add_space(4.0);
-                                            });
                                         }
 
-                                        ui.add_space(6.0);
-                                        ui.separator();
-                                        ui.add_space(6.0);
-
-                                        ui.horizontal(|ui| {
-                                            let submit_btn = egui::Button::new(
-                                                egui::RichText::new(submit_label.as_str())
-                                                    .strong()
-                                                    .size(12.5)
-                                                    .color(theme.control_bg),
+                                        let copy_label = t!("ui.card_copy_all_btn").to_string();
+                                        let copy_btn = ui.add(
+                                            egui::Button::new(
+                                                egui::RichText::new(copy_label)
+                                                    .size(10.5)
+                                                    .color(theme.accent_text),
                                             )
-                                            .fill(theme.accent)
-                                            .corner_radius(egui::CornerRadius::same(6))
-                                            .min_size(egui::vec2(130.0, 26.0));
-
-                                            let submit_resp = ui.add(submit_btn).on_hover_text("Valider les critères et lancer la requête");
-                                            let submit_id = ui.make_persistent_id(format!("dwell_form_submit_{}", self.id));
-                                            if apply_dwell_to_response(ui, dwell_state, submit_id, &submit_resp) {
-                                                form_submitted = true;
-                                            }
-
-                                            let cancel_resp = ui.button(t!("ui.btn_cancel"));
-                                            let cancel_id = ui.make_persistent_id(format!("dwell_form_cancel_{}", self.id));
-                                            if apply_dwell_to_response(ui, dwell_state, cancel_id, &cancel_resp) {
-                                                close_window = true;
-                                            }
-                                        });
-                                    });
-
-                                    if form_submitted {
-                                        let mut prompt_lines = Vec::new();
-                                        if let Some(prefix) = prompt_prefix {
-                                            if !prefix.trim().is_empty() {
-                                                prompt_lines.push(prefix.trim().to_string());
-                                            }
-                                        } else {
-                                            prompt_lines.push(format!("Consigne de recherche ({card_title}) :"));
+                                                .fill(theme.tab_inactive_bg)
+                                                .stroke(egui::Stroke::new(1.0, theme.border_subtle))
+                                                .small()
+                                                .corner_radius(egui::CornerRadius::same(4)),
+                                        );
+                                        let copy_btn_id = ui.make_persistent_id(format!("dwell_copy_all_{}", self.id));
+                                        if apply_dwell_to_response(ui, dwell_state, copy_btn_id, &copy_btn) {
+                                            set_clipboard_text(text);
+                                            ui.ctx().copy_text(text.clone());
+                                            play_earcon(Earcon::Success);
                                         }
-
-                                        for field in fields.iter() {
-                                            match &field.field_type {
-                                                FormFieldType::Text { value, .. } => {
-                                                    if !value.trim().is_empty() {
-                                                        prompt_lines.push(format!("- {} : {}", field.label, value.trim()));
-                                                    }
-                                                }
-                                                FormFieldType::NumberSlider { value, unit, .. } => {
-                                                    if unit.is_empty() {
-                                                        prompt_lines.push(format!("- {} : {:.0}", field.label, value));
-                                                    } else {
-                                                        prompt_lines.push(format!("- {} : {:.0} {}", field.label, value, unit));
-                                                    }
-                                                }
-                                                FormFieldType::Select { selected, .. } => {
-                                                    if !selected.trim().is_empty() {
-                                                        prompt_lines.push(format!("- {} : {}", field.label, selected.trim()));
-                                                    }
-                                                }
-                                                FormFieldType::Checkbox { checked } => {
-                                                    prompt_lines.push(format!("- {} : {}", field.label, if *checked { "Oui" } else { "Non" }));
-                                                }
-                                                FormFieldType::Radio { selected, .. } => {
-                                                    if !selected.trim().is_empty() {
-                                                        prompt_lines.push(format!("- {} : {}", field.label, selected.trim()));
-                                                    }
-                                                }
-                                            }
-                                        }
-                                        close_window = true;
-                                        requested_output = Some(FloatingCardOutput::Prompt(prompt_lines.join("\n")));
                                     }
-                                }
-                                FloatingContentType::Subtitles { text: card_text, target_window, history } => {
-                                    let live_state = get_live_subtitles_state();
-                                    let spectrum = live_state.as_ref().map(|s| s.spectrum).unwrap_or([0.0; 16]);
-                                    let active_text = live_state.as_ref().map(|s| s.current_text.clone()).unwrap_or_else(|| card_text.clone());
-                                    let all_history = live_state.as_ref().map(|s| s.history.clone()).unwrap_or_else(|| history.clone());
+                                });
 
-                                    ui.vertical(|ui| {
-                                        // 1. Barre d'état live avec indicateur clignotant
-                                        ui.horizontal(|ui| {
-                                            let pulse = (ui.input(|i| i.time) * 4.5).sin().abs() as f32;
-                                            let dot_color = egui::Color32::from_rgb(255, (40.0 + 40.0 * pulse) as u8, 40);
-                                            let live_badge_str = t!("commands.subtitles_live_badge").to_string();
-                                            ui.label(egui::RichText::new("●").size(14.0).color(dot_color));
-                                            ui.label(egui::RichText::new(live_badge_str).size(11.0).color(dot_color).strong());
-                                            ui.label(
-                                                egui::RichText::new("⚡ <150 ms")
-                                                    .size(10.0)
-                                                    .color(egui::Color32::from_rgb(0, 229, 255))
-                                                    .strong(),
-                                            );
+                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                    let close_btn = ui.button(
+                                        egui::RichText::new("✕")
+                                            .size(12.5)
+                                            .color(egui::Color32::from_rgb(255, 130, 130)),
+                                    ).on_hover_text(t!("ui.btn_close"));
+                                    let close_id = ui.make_persistent_id(format!("dwell_close_card_{}", self.id));
+                                    if apply_dwell_to_response(ui, dwell_state, close_id, &close_btn) {
+                                        self.closing = true;
+                                        self.close_anim = 0.0;
+                                    }
 
-                                            let is_trans = crate::audio::is_live_subtitles_translate();
+                                    let max_icon = if is_maximized { "⧉" } else { "□" };
+                                    let max_btn = ui.button(
+                                        egui::RichText::new(max_icon)
+                                            .size(11.0)
+                                            .color(theme.text_secondary),
+                                    ).on_hover_text(if is_maximized { t!("ui.btn_restore") } else { t!("ui.btn_maximize") });
+                                    let max_id = ui.make_persistent_id(format!("dwell_max_card_{}", self.id));
+                                    if apply_dwell_to_response(ui, dwell_state, max_id, &max_btn) {
+                                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Maximized(!is_maximized));
+                                    }
+                                });
+                            });
 
-                                            ui.add_space(6.0);
+                            if header_resp.response.dragged() {
+                                ui.ctx().send_viewport_cmd(egui::ViewportCommand::StartDrag);
+                            }
 
-                                            let trans_toggle_str = t!("commands.subtitles_translation_toggle").to_string();
-                                            let trans_btn = ui.selectable_label(
-                                                is_trans,
-                                                egui::RichText::new(trans_toggle_str).size(10.5),
-                                            ).on_hover_text("Traduire instantanément la parole étrangère");
-                                            if trans_btn.clicked() {
-                                                crate::audio::set_live_subtitles_translate(!is_trans);
+                            ui.add_space(4.0);
+                            ui.separator();
+                            ui.add_space(4.0);
+
+                            let card_id = self.id.clone();
+                            let card_title = self.title.clone();
+                            let mut close_window = false;
+
+                            let shrink_y = matches!(self.content, FloatingContentType::VirtualKeyboard | FloatingContentType::AacBoard);
+                            egui::ScrollArea::vertical()
+                                .id_salt(format!("card_scroll_vert_{card_id}"))
+                                .auto_shrink([false, shrink_y])
+                                .show(ui, |ui| {
+                                    handle_drag_to_scroll(ui, false, true);
+                                    match &mut self.content {
+                                        FloatingContentType::Table { headers, rows } => {
+                                            if headers.is_empty() && rows.is_empty() {
+                                                ui.label(egui::RichText::new("Tableau vide").italics().color(theme.text_secondary));
+                                                return;
                                             }
 
-                                            // Sélecteur de source de sous-titres (Tous / Fenêtres applicatives / Micro)
-                                            let all_sources_label = t!("commands.subtitles_source_all").to_string();
-                                            let mic_label = t!("commands.subtitles_source_mic").to_string();
-                                            let source_prefix = t!("commands.subtitles_source_label").to_string();
-                                            let is_all = crate::audio::is_all_sources_target(target_window.as_deref());
-                                            let is_mic = target_window.as_deref().map_or(false, |s| {
-                                                let low = s.to_lowercase();
-                                                low.contains("micro") || low == "mic"
-                                            });
+                                            let mut full_table_md = String::new();
+                                            if !headers.is_empty() {
+                                                full_table_md.push_str(&format!("| {} |\n", headers.join(" | ")));
+                                                let sep: Vec<String> = headers.iter().map(|h| "-".repeat(h.len().max(3))).collect();
+                                                full_table_md.push_str(&format!("| {} |\n", sep.join(" | ")));
+                                            }
+                                            for r in rows.iter() {
+                                                full_table_md.push_str(&format!("| {} |\n", r.join(" | ")));
+                                            }
 
-                                            let current_display = if is_all {
-                                                all_sources_label.clone()
-                                            } else if is_mic {
-                                                mic_label.clone()
-                                            } else {
-                                                target_window.as_deref().unwrap_or(&all_sources_label).to_string()
-                                            };
-
-                                            ui.add_space(4.0);
-                                            ui.label(egui::RichText::new(&source_prefix).size(10.5).color(theme.text_secondary));
-
-                                            let user_wins = crate::window_util::list_user_windows();
-                                            let mut open_windows: Vec<String> = user_wins
-                                                .into_iter()
-                                                .map(|(_, title)| title.trim().to_string())
-                                                .filter(|t| !t.is_empty() && !t.to_lowercase().contains("libertide") && t != "Program Manager")
-                                                .collect();
-                                            open_windows.dedup();
-
-                                            let mut selected_source = current_display.clone();
-                                            let mut source_changed = false;
-
-                                            let display_truncated = if current_display.chars().count() > 22 {
-                                                let mut s: String = current_display.chars().take(20).collect();
-                                                s.push('…');
-                                                s
-                                            } else {
-                                                current_display.clone()
-                                            };
-
-                                            let combo_id = format!("subtitles_source_combo_{}", self.id);
-                                            egui::ComboBox::from_id_salt(combo_id)
-                                                .selected_text(egui::RichText::new(display_truncated).size(10.5).color(theme.accent).strong())
-                                                .width(140.0)
-                                                .show_ui(ui, |ui| {
-                                                    if ui.selectable_value(&mut selected_source, all_sources_label.clone(), format!("🌐 {all_sources_label}")).clicked() {
-                                                        source_changed = true;
-                                                    }
-                                                    ui.separator();
-                                                    for win in &open_windows {
-                                                        let item_label = if win.chars().count() > 34 {
-                                                            let mut s: String = win.chars().take(31).collect();
-                                                            s.push('…');
-                                                            s
-                                                        } else {
-                                                            win.clone()
-                                                        };
-                                                        if ui.selectable_value(&mut selected_source, win.clone(), format!("🪟 {item_label}")).clicked() {
-                                                            source_changed = true;
-                                                        }
-                                                    }
-                                                    ui.separator();
-                                                    if ui.selectable_value(&mut selected_source, mic_label.clone(), format!("🎙️ {mic_label}")).clicked() {
-                                                        source_changed = true;
+                                            ui.horizontal(|ui| {
+                                                ui.label(egui::RichText::new("📊 Données").size(11.0).color(theme.accent).strong());
+                                                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                    let copy_tbl = ui.add(
+                                                        egui::Button::new(
+                                                            egui::RichText::new("📋 Copier le tableau")
+                                                                .size(10.5)
+                                                                .color(theme.accent_text),
+                                                        )
+                                                            .small()
+                                                            .corner_radius(egui::CornerRadius::same(4)),
+                                                    );
+                                                    let copy_tbl_id = ui.make_persistent_id(format!("dwell_copy_table_{}", self.id));
+                                                    if apply_dwell_to_response(ui, dwell_state, copy_tbl_id, &copy_tbl) {
+                                                        set_clipboard_text(&full_table_md);
+                                                        ui.ctx().copy_text(full_table_md.clone());
+                                                        play_earcon(Earcon::Success);
                                                     }
                                                 });
+                                            });
+                                            ui.add_space(2.0);
 
-                                            if source_changed {
-                                                if selected_source == all_sources_label {
-                                                    *target_window = None;
-                                                    crate::audio::set_live_subtitles_target(None);
-                                                    self.title = t!("commands.subtitles_title").to_string();
-                                                } else if selected_source == mic_label {
-                                                    *target_window = Some("Microphone".to_string());
-                                                    crate::audio::set_live_subtitles_target(Some("Microphone".to_string()));
-                                                    self.title = format!("{} ({})", t!("commands.subtitles_title"), mic_label);
-                                                } else {
-                                                    *target_window = Some(selected_source.clone());
-                                                    crate::audio::set_live_subtitles_target(Some(selected_source.clone()));
-                                                    self.title = selected_source.clone();
+                                            let num_cols = headers.len().max(rows.iter().map(|r| r.len()).max().unwrap_or(1));
+                                            let col_lens = calculate_col_lengths(headers, rows, num_cols);
+                                            let avail_w = ui.available_width();
+                                            let col_widths = calculate_proportional_col_widths(&col_lens, avail_w, 14.0);
+
+                                            egui::ScrollArea::horizontal()
+                                                .id_salt(format!("card_tbl_scroll_horiz_{card_id}"))
+                                                .auto_shrink([false, false])
+                                                .show(ui, |ui| {
+                                                    handle_drag_to_scroll(ui, true, false);
+                                                    egui::Grid::new(format!("grid_{card_id}"))
+                                                        .striped(true)
+                                                        .spacing([14.0, 6.0])
+                                                        .min_col_width(0.0)
+                                                        .show(ui, |ui| {
+                                                            for (c_idx, h) in headers.iter().enumerate() {
+                                                                let w = col_widths.get(c_idx).copied().unwrap_or(85.0);
+                                                                render_table_cell(ui, h, theme.accent, headers, &full_table_md, true, w, dwell_state, &format!("th_{card_id}_{c_idx}"), theme);
+                                                            }
+                                                            ui.end_row();
+
+                                                            for (r_idx, row) in rows.iter().enumerate() {
+                                                                for (c_idx, cell) in row.iter().enumerate() {
+                                                                    let text_color = if c_idx == 0 {
+                                                                        theme.text_primary
+                                                                    } else {
+                                                                        theme.text_secondary
+                                                                    };
+                                                                    let w = col_widths.get(c_idx).copied().unwrap_or(85.0);
+                                                                    if let Some(act) = render_table_cell(ui, cell, text_color, row, &full_table_md, false, w, dwell_state, &format!("td_{card_id}_{r_idx}_{c_idx}"), theme) {
+                                                                        requested_output = Some(FloatingCardOutput::Prompt(act));
+                                                                    }
+                                                                }
+                                                                ui.end_row();
+                                                            }
+                                                        });
+                                                });
+                                        }
+                                        FloatingContentType::Stats { items } => {
+                                            ui.vertical(|ui| {
+                                                for (k, v) in items.iter() {
+                                                    ui.horizontal(|ui| {
+                                                        ui.label(egui::RichText::new(format!("{k} :")).color(theme.text_secondary));
+                                                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                            ui.label(
+                                                                egui::RichText::new(v)
+                                                                    .strong()
+                                                                    .color(theme.text_user),
+                                                            );
+                                                        });
+                                                    });
+                                                    ui.separator();
                                                 }
+                                            });
+                                        }
+                                        FloatingContentType::Markdown { text } => {
+                                            if self.id == "card_changelog" {
+                                                if let Ok(guard) = CHANGELOG_CACHE.lock() {
+                                                    if let Some(ref downloaded) = *guard {
+                                                        if text != downloaded {
+                                                            *text = downloaded.clone();
+                                                        }
+                                                    }
+                                                }
+                                            }
+
+                                            // Permet le clic droit pour copier l'ensemble du Markdown
+                                            let full_rect = ui.available_rect_before_wrap();
+                                            let bg_resp = ui.interact(full_rect, ui.scope_id().with("md_bg_context"), egui::Sense::click());
+                                            bg_resp.context_menu(|ui| {
+                                                if ui.button("📋 Tout copier (Ctrl+C / Ctrl+A)").clicked() {
+                                                    set_clipboard_text(text);
+                                                    ui.ctx().copy_text(text.clone());
+                                                    play_earcon(Earcon::Success);
+                                                    ui.close();
+                                                }
+                                            });
+
+                                            let select_or_copy = ui.input(|i| {
+                                                (i.modifiers.ctrl || i.modifiers.command) && (i.key_pressed(egui::Key::C) || i.key_pressed(egui::Key::A))
+                                            });
+                                            if select_or_copy && (bg_resp.hovered() || ui.rect_contains_pointer(full_rect)) {
+                                                set_clipboard_text(text);
+                                                ui.ctx().copy_text(text.clone());
                                                 play_earcon(Earcon::Success);
                                             }
 
-                                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                                                let stop_btn = ui.add(
-                                                    egui::Button::new(
-                                                        egui::RichText::new("⏹ Arrêter")
-                                                            .size(10.5)
-                                                            .color(egui::Color32::from_rgb(255, 120, 120)),
-                                                    )
-                                                    .small()
-                                                    .corner_radius(egui::CornerRadius::same(4)),
-                                                );
-                                                if stop_btn.clicked() {
-                                                    stop_live_subtitles();
-                                                    crate::audio::stop_live_subtitles();
-                                                    close_window = true;
-                                                }
-
-                                                let copy_txt_btn = ui.add(
-                                                    egui::Button::new(
-                                                        egui::RichText::new("📋 Copier")
-                                                            .size(10.5)
-                                                            .color(theme.accent_text),
-                                                    )
-                                                    .small()
-                                                    .corner_radius(egui::CornerRadius::same(4)),
-                                                );
-                                                if copy_txt_btn.clicked() {
-                                                    let mut full_sub = all_history.join("\n");
-                                                    if !active_text.is_empty() {
-                                                        full_sub.push('\n');
-                                                        full_sub.push_str(&active_text);
-                                                    }
-                                                    set_clipboard_text(&full_sub);
-                                                    play_earcon(Earcon::Success);
-                                                }
-                                            });
-                                        });
-
-                                        ui.add_space(6.0);
-
-                                        // 2. Égaliseur de flux spectral (16 barres néon animées)
-                                        let (spec_rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 38.0), egui::Sense::hover());
-                                        let painter = ui.painter();
-                                        let num_bars = 16;
-                                        let spacing = 3.0;
-                                        let bar_w = ((spec_rect.width() - (num_bars as f32 - 1.0) * spacing) / num_bars as f32).max(2.0);
-
-                                        // Ligne de sol
-                                        painter.hline(spec_rect.x_range(), spec_rect.bottom(), egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(255, 255, 255, 30)));
-
-                                        for b in 0..num_bars {
-                                            let mag = spectrum[b].clamp(0.0, 1.0);
-                                            let bar_h = (spec_rect.height() * mag).max(2.5);
-                                            let bx = spec_rect.min.x + b as f32 * (bar_w + spacing);
-                                            let by = spec_rect.bottom() - bar_h;
-                                            let bar_r = egui::Rect::from_min_max(egui::pos2(bx, by), egui::pos2(bx + bar_w, spec_rect.bottom()));
-
-                                            // Emplacement fantôme en arrière-plan (silhouette des barres)
-                                            let ghost_r = egui::Rect::from_min_max(egui::pos2(bx, spec_rect.top()), egui::pos2(bx + bar_w, spec_rect.bottom()));
-                                            painter.rect_filled(ghost_r, egui::CornerRadius::same(2), egui::Color32::from_rgba_unmultiplied(255, 255, 255, 8));
-
-                                            // 1. Dégradé horizontal continu selon la fréquence (Basses -> Aigus)
-                                            let freq_t = (b as f32 / (num_bars as f32 - 1.0).max(1.0)).clamp(0.0, 1.0);
-                                            let base_color = if freq_t < 0.35 {
-                                                let f = freq_t / 0.35;
-                                                interpolate_color(egui::Color32::from_rgb(0, 210, 255), egui::Color32::from_rgb(0, 235, 135), f)
-                                            } else if freq_t < 0.70 {
-                                                let f = (freq_t - 0.35) / 0.35;
-                                                interpolate_color(egui::Color32::from_rgb(0, 235, 135), egui::Color32::from_rgb(255, 215, 30), f)
-                                            } else {
-                                                let f = (freq_t - 0.70) / 0.30;
-                                                interpolate_color(egui::Color32::from_rgb(255, 215, 30), egui::Color32::from_rgb(255, 60, 130), f)
-                                            };
-
-                                            // 2. Dégradé vertical d'intensité (du bas de l'écran vers le pic sonore)
-                                            if bar_h <= 4.0 {
-                                                let low_color = egui::Color32::from_rgba_unmultiplied(
-                                                    (base_color.r() as f32 * 0.7) as u8,
-                                                    (base_color.g() as f32 * 0.7) as u8,
-                                                    (base_color.b() as f32 * 0.7) as u8,
-                                                    180,
-                                                );
-                                                painter.rect_filled(bar_r, egui::CornerRadius::same(2), low_color);
-                                            } else {
-                                                let num_slices = ((bar_h / 3.0).ceil() as usize).clamp(2, 10);
-                                                let slice_h = bar_h / num_slices as f32;
-                                                for s in 0..num_slices {
-                                                    let sy0 = (spec_rect.bottom() - (s + 1) as f32 * slice_h).max(by);
-                                                    let sy1 = spec_rect.bottom() - (s as f32 * slice_h);
-                                                    let slice_r = egui::Rect::from_min_max(egui::pos2(bx, sy0), egui::pos2(bx + bar_w, sy1));
-
-                                                    let height_t = (s as f32 / (num_slices - 1) as f32).clamp(0.0, 1.0);
-                                                    let lum = 0.55 + 0.55 * height_t;
-                                                    let r = ((base_color.r() as f32 * lum).min(255.0) + 20.0 * height_t).min(255.0) as u8;
-                                                    let g = ((base_color.g() as f32 * lum).min(255.0) + 20.0 * height_t).min(255.0) as u8;
-                                                    let b_col = ((base_color.b() as f32 * lum).min(255.0) + 20.0 * height_t).min(255.0) as u8;
-                                                    let alpha = (175.0 + 80.0 * height_t).min(255.0) as u8;
-                                                    let slice_color = egui::Color32::from_rgba_unmultiplied(r, g, b_col, alpha);
-
-                                                    let corner_radius = if s == num_slices - 1 {
-                                                        egui::CornerRadius { nw: 2, ne: 2, sw: 0, se: 0 }
-                                                    } else if s == 0 {
-                                                        egui::CornerRadius { nw: 0, ne: 0, sw: 1, se: 1 }
-                                                    } else {
-                                                        egui::CornerRadius::same(0)
-                                                    };
-                                                    painter.rect_filled(slice_r, corner_radius, slice_color);
-                                                }
-                                            }
-
-                                            // 3. Indicateur de crête lumineux au sommet
-                                            if bar_h > 5.0 {
-                                                let cap_r = egui::Rect::from_min_max(
-                                                    egui::pos2(bx, (by - 1.5).max(spec_rect.top())),
-                                                    egui::pos2(bx + bar_w, by + 0.5),
-                                                );
-                                                let cap_color = egui::Color32::from_rgba_unmultiplied(
-                                                    base_color.r().saturating_add(45),
-                                                    base_color.g().saturating_add(45),
-                                                    base_color.b().saturating_add(45),
-                                                    240,
-                                                );
-                                                painter.rect_filled(cap_r, egui::CornerRadius::same(1), cap_color);
+                                            if let Some(prompt) = render_markdown(ui, text, &card_id, dwell_state, theme) {
+                                                requested_output = Some(FloatingCardOutput::Prompt(prompt));
                                             }
                                         }
+                                        FloatingContentType::Form { fields, submit_label, prompt_prefix } => {
+                                            let mut form_submitted = false;
 
-                                        ui.add_space(8.0);
-                                        ui.separator();
-                                        ui.add_space(6.0);
+                                            ui.vertical(|ui| {
+                                                for (f_idx, field) in fields.iter_mut().enumerate() {
+                                                    ui.push_id((f_idx, &field.id), |ui| {
+                                                        ui.add_space(3.0);
+                                                        match &mut field.field_type {
+                                                            FormFieldType::Checkbox { checked } => {
+                                                                let resp = ui.checkbox(
+                                                                    checked,
+                                                                    egui::RichText::new(&field.label)
+                                                                        .size(12.5)
+                                                                        .color(theme.text_primary),
+                                                                );
+                                                                resp.on_hover_text(format!("Activer/Désactiver : {}", field.label));
+                                                            }
+                                                            FormFieldType::Text { placeholder, value } => {
+                                                                ui.label(
+                                                                    egui::RichText::new(&field.label)
+                                                                        .size(11.5)
+                                                                        .color(theme.accent)
+                                                                        .strong(),
+                                                                );
+                                                                ui.add_space(1.0);
+                                                                let field_input_id = ui.make_persistent_id(format!("input_{card_id}_{f_idx}_{}", field.id));
+                                                                crate::overlay::render_accessible_input(
+                                                                    ui,
+                                                                    field_input_id,
+                                                                    value,
+                                                                    placeholder.as_str(),
+                                                                    false,
+                                                                    Some(ui.available_width()),
+                                                                    None,
+                                                                    false,
+                                                                    theme,
+                                                                );
+                                                            }
+                                                            FormFieldType::NumberSlider { min, max, step, value, unit } => {
+                                                                ui.horizontal(|ui| {
+                                                                    ui.label(
+                                                                        egui::RichText::new(&field.label)
+                                                                            .size(11.5)
+                                                                            .color(theme.accent)
+                                                                            .strong(),
+                                                                    );
+                                                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                                        let display_val = if unit.is_empty() {
+                                                                            format!("{:.0}", *value)
+                                                                        } else {
+                                                                            format!("{:.0} {}", *value, unit)
+                                                                        };
+                                                                        ui.label(
+                                                                            egui::RichText::new(display_val)
+                                                                                .size(12.0)
+                                                                                .color(theme.text_user)
+                                                                                .strong(),
+                                                                        );
+                                                                    });
+                                                                });
+                                                                ui.add_space(1.0);
+                                                                let mut slider = egui::Slider::new(value, *min..=*max)
+                                                                    .show_value(false);
+                                                                if let Some(s) = step {
+                                                                    slider = slider.step_by(*s);
+                                                                }
+                                                                ui.add_sized([ui.available_width(), 20.0], slider);
+                                                            }
+                                                            FormFieldType::Select { options, selected } => {
+                                                                ui.label(
+                                                                    egui::RichText::new(&field.label)
+                                                                        .size(11.5)
+                                                                        .color(theme.accent)
+                                                                        .strong(),
+                                                                );
+                                                                ui.add_space(1.0);
+                                                                let combo_id = format!("combo_{card_id}_{f_idx}_{}", field.id);
+                                                                egui::ComboBox::from_id_salt(combo_id)
+                                                                    .selected_text(selected.as_str())
+                                                                    .width(ui.available_width().max(120.0))
+                                                                    .show_ui(ui, |ui| {
+                                                                        for (opt_idx, opt) in options.iter().enumerate() {
+                                                                            ui.push_id(opt_idx, |ui| {
+                                                                                ui.selectable_value(selected, opt.clone(), opt.as_str());
+                                                                            });
+                                                                        }
+                                                                    });
+                                                            }
+                                                            FormFieldType::Radio { options, selected } => {
+                                                                ui.label(
+                                                                    egui::RichText::new(&field.label)
+                                                                        .size(11.5)
+                                                                        .color(theme.accent)
+                                                                        .strong(),
+                                                                );
+                                                                ui.add_space(2.0);
+                                                                ui.horizontal_wrapped(|ui| {
+                                                                    ui.spacing_mut().item_spacing = egui::vec2(8.0, 4.0);
+                                                                    for (opt_idx, opt) in options.iter().enumerate() {
+                                                                        ui.push_id(opt_idx, |ui| {
+                                                                            ui.radio_value(selected, opt.clone(), opt.as_str());
+                                                                        });
+                                                                    }
+                                                                });
+                                                            }
+                                                        }
+                                                        ui.add_space(4.0);
+                                                    });
+                                                }
 
-                                        // 3. Zone de texte des sous-titres (Fond noir, typographie grand format)
-                                        egui::Frame::new()
-                                            .fill(egui::Color32::from_rgb(4, 4, 6))
-                                            .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(255, 255, 255, 20)))
-                                            .corner_radius(egui::CornerRadius::same(8))
-                                            .inner_margin(egui::Margin::symmetric(12, 10))
-                                            .show(ui, |ui| {
-                                                egui::ScrollArea::vertical()
-                                                    .id_salt("subtitles_text_scroll")
-                                                    .stick_to_bottom(true)
-                                                    .auto_shrink([false, false])
-                                                    .show(ui, |ui| {
-                                                        // Lignes passées
-                                                        for past in all_history.iter().rev().take(6).rev() {
-                                                            render_subtitle_line(ui, past, 13.5, false);
-                                                            ui.add_space(2.0);
+                                                ui.add_space(6.0);
+                                                ui.separator();
+                                                ui.add_space(6.0);
+
+                                                ui.horizontal(|ui| {
+                                                    let submit_btn = egui::Button::new(
+                                                        egui::RichText::new(submit_label.as_str())
+                                                            .strong()
+                                                            .size(12.5)
+                                                            .color(theme.control_bg),
+                                                    )
+                                                        .fill(theme.accent)
+                                                        .corner_radius(egui::CornerRadius::same(6))
+                                                        .min_size(egui::vec2(130.0, 26.0));
+
+                                                    let submit_resp = ui.add(submit_btn).on_hover_text("Valider les critères et lancer la requête");
+                                                    let submit_id = ui.make_persistent_id(format!("dwell_form_submit_{}", self.id));
+                                                    if apply_dwell_to_response(ui, dwell_state, submit_id, &submit_resp) {
+                                                        form_submitted = true;
+                                                    }
+
+                                                    let cancel_resp = ui.button(t!("ui.btn_cancel"));
+                                                    let cancel_id = ui.make_persistent_id(format!("dwell_form_cancel_{}", self.id));
+                                                    if apply_dwell_to_response(ui, dwell_state, cancel_id, &cancel_resp) {
+                                                        close_window = true;
+                                                    }
+                                                });
+                                            });
+
+                                            if form_submitted {
+                                                let mut prompt_lines = Vec::new();
+                                                if let Some(prefix) = prompt_prefix {
+                                                    if !prefix.trim().is_empty() {
+                                                        prompt_lines.push(prefix.trim().to_string());
+                                                    }
+                                                } else {
+                                                    prompt_lines.push(format!("Consigne de recherche ({card_title}) :"));
+                                                }
+
+                                                for field in fields.iter() {
+                                                    match &field.field_type {
+                                                        FormFieldType::Text { value, .. } => {
+                                                            if !value.trim().is_empty() {
+                                                                prompt_lines.push(format!("- {} : {}", field.label, value.trim()));
+                                                            }
+                                                        }
+                                                        FormFieldType::NumberSlider { value, unit, .. } => {
+                                                            if unit.is_empty() {
+                                                                prompt_lines.push(format!("- {} : {:.0}", field.label, value));
+                                                            } else {
+                                                                prompt_lines.push(format!("- {} : {:.0} {}", field.label, value, unit));
+                                                            }
+                                                        }
+                                                        FormFieldType::Select { selected, .. } => {
+                                                            if !selected.trim().is_empty() {
+                                                                prompt_lines.push(format!("- {} : {}", field.label, selected.trim()));
+                                                            }
+                                                        }
+                                                        FormFieldType::Checkbox { checked } => {
+                                                            prompt_lines.push(format!("- {} : {}", field.label, if *checked { "Oui" } else { "Non" }));
+                                                        }
+                                                        FormFieldType::Radio { selected, .. } => {
+                                                            if !selected.trim().is_empty() {
+                                                                prompt_lines.push(format!("- {} : {}", field.label, selected.trim()));
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                                close_window = true;
+                                                requested_output = Some(FloatingCardOutput::Prompt(prompt_lines.join("\n")));
+                                            }
+                                        }
+                                        FloatingContentType::Subtitles { text: card_text, target_window, history } => {
+                                            let live_state = get_live_subtitles_state();
+                                            let spectrum = live_state.as_ref().map(|s| s.spectrum).unwrap_or([0.0; 16]);
+                                            let active_text = live_state.as_ref().map(|s| s.current_text.clone()).unwrap_or_else(|| card_text.clone());
+                                            let all_history = live_state.as_ref().map(|s| s.history.clone()).unwrap_or_else(|| history.clone());
+
+                                            ui.vertical(|ui| {
+                                                // 1. Barre d'état live avec indicateur clignotant
+                                                ui.horizontal(|ui| {
+                                                    let pulse = (ui.input(|i| i.time) * 4.5).sin().abs() as f32;
+                                                    let dot_color = egui::Color32::from_rgb(255, (40.0 + 40.0 * pulse) as u8, 40);
+                                                    let live_badge_str = t!("commands.subtitles_live_badge").to_string();
+                                                    ui.label(egui::RichText::new("●").size(14.0).color(dot_color));
+                                                    ui.label(egui::RichText::new(live_badge_str).size(11.0).color(dot_color).strong());
+                                                    ui.label(
+                                                        egui::RichText::new("⚡ <150 ms")
+                                                            .size(10.0)
+                                                            .color(egui::Color32::from_rgb(0, 229, 255))
+                                                            .strong(),
+                                                    );
+
+                                                    let is_trans = crate::audio::is_live_subtitles_translate();
+
+                                                    ui.add_space(6.0);
+
+                                                    let trans_toggle_str = t!("commands.subtitles_translation_toggle").to_string();
+                                                    let trans_btn = ui.selectable_label(
+                                                        is_trans,
+                                                        egui::RichText::new(trans_toggle_str).size(10.5),
+                                                    ).on_hover_text("Traduire instantanément la parole étrangère");
+                                                    if trans_btn.clicked() {
+                                                        crate::audio::set_live_subtitles_translate(!is_trans);
+                                                    }
+
+                                                    // Sélecteur de source de sous-titres (Tous / Fenêtres applicatives / Micro)
+                                                    let all_sources_label = t!("commands.subtitles_source_all").to_string();
+                                                    let mic_label = t!("commands.subtitles_source_mic").to_string();
+                                                    let source_prefix = t!("commands.subtitles_source_label").to_string();
+                                                    let is_all = crate::audio::is_all_sources_target(target_window.as_deref());
+                                                    let is_mic = target_window.as_deref().map_or(false, |s| {
+                                                        let low = s.to_lowercase();
+                                                        low.contains("micro") || low == "mic"
+                                                    });
+
+                                                    let current_display = if is_all {
+                                                        all_sources_label.clone()
+                                                    } else if is_mic {
+                                                        mic_label.clone()
+                                                    } else {
+                                                        target_window.as_deref().unwrap_or(&all_sources_label).to_string()
+                                                    };
+
+                                                    ui.add_space(4.0);
+                                                    ui.label(egui::RichText::new(&source_prefix).size(10.5).color(theme.text_secondary));
+
+                                                    let user_wins = crate::window_util::list_user_windows();
+                                                    let mut open_windows: Vec<String> = user_wins
+                                                        .into_iter()
+                                                        .map(|(_, title)| title.trim().to_string())
+                                                        .filter(|t| !t.is_empty() && !t.to_lowercase().contains("libertide") && t != "Program Manager")
+                                                        .collect();
+                                                    open_windows.dedup();
+
+                                                    let mut selected_source = current_display.clone();
+                                                    let mut source_changed = false;
+
+                                                    let display_truncated = if current_display.chars().count() > 22 {
+                                                        let mut s: String = current_display.chars().take(20).collect();
+                                                        s.push('…');
+                                                        s
+                                                    } else {
+                                                        current_display.clone()
+                                                    };
+
+                                                    let combo_id = format!("subtitles_source_combo_{}", self.id);
+                                                    egui::ComboBox::from_id_salt(combo_id)
+                                                        .selected_text(egui::RichText::new(display_truncated).size(10.5).color(theme.accent).strong())
+                                                        .width(140.0)
+                                                        .show_ui(ui, |ui| {
+                                                            if ui.selectable_value(&mut selected_source, all_sources_label.clone(), format!("🌐 {all_sources_label}")).clicked() {
+                                                                source_changed = true;
+                                                            }
+                                                            ui.separator();
+                                                            for win in &open_windows {
+                                                                let item_label = if win.chars().count() > 34 {
+                                                                    let mut s: String = win.chars().take(31).collect();
+                                                                    s.push('…');
+                                                                    s
+                                                                } else {
+                                                                    win.clone()
+                                                                };
+                                                                if ui.selectable_value(&mut selected_source, win.clone(), format!("🪟 {item_label}")).clicked() {
+                                                                    source_changed = true;
+                                                                }
+                                                            }
+                                                            ui.separator();
+                                                            if ui.selectable_value(&mut selected_source, mic_label.clone(), format!("🎙️ {mic_label}")).clicked() {
+                                                                source_changed = true;
+                                                            }
+                                                        });
+
+                                                    if source_changed {
+                                                        if selected_source == all_sources_label {
+                                                            *target_window = None;
+                                                            crate::audio::set_live_subtitles_target(None);
+                                                            self.title = t!("commands.subtitles_title").to_string();
+                                                        } else if selected_source == mic_label {
+                                                            *target_window = Some("Microphone".to_string());
+                                                            crate::audio::set_live_subtitles_target(Some("Microphone".to_string()));
+                                                            self.title = format!("{} ({})", t!("commands.subtitles_title"), mic_label);
+                                                        } else {
+                                                            *target_window = Some(selected_source.clone());
+                                                            crate::audio::set_live_subtitles_target(Some(selected_source.clone()));
+                                                            self.title = selected_source.clone();
+                                                        }
+                                                        play_earcon(Earcon::Success);
+                                                    }
+
+                                                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                                        let stop_btn = ui.add(
+                                                            egui::Button::new(
+                                                                egui::RichText::new("⏹ Arrêter")
+                                                                    .size(10.5)
+                                                                    .color(egui::Color32::from_rgb(255, 120, 120)),
+                                                            )
+                                                                .small()
+                                                                .corner_radius(egui::CornerRadius::same(4)),
+                                                        );
+                                                        if stop_btn.clicked() {
+                                                            stop_live_subtitles();
+                                                            crate::audio::stop_live_subtitles();
+                                                            close_window = true;
                                                         }
 
-                                                        // Ligne active courante
-                                                        if !active_text.is_empty() {
-                                                            render_subtitle_line(ui, &active_text, 18.5, true);
-                                                        } else if all_history.is_empty() {
-                                                            ui.label(
-                                                                egui::RichText::new(t!("commands.subtitles_waiting_voice"))
-                                                                    .size(14.0)
-                                                                    .italics()
-                                                                    .color(egui::Color32::from_rgb(100, 115, 135)),
-                                                            );
+                                                        let copy_txt_btn = ui.add(
+                                                            egui::Button::new(
+                                                                egui::RichText::new("📋 Copier")
+                                                                    .size(10.5)
+                                                                    .color(theme.accent_text),
+                                                            )
+                                                                .small()
+                                                                .corner_radius(egui::CornerRadius::same(4)),
+                                                        );
+                                                        if copy_txt_btn.clicked() {
+                                                            let mut full_sub = all_history.join("\n");
+                                                            if !active_text.is_empty() {
+                                                                full_sub.push('\n');
+                                                                full_sub.push_str(&active_text);
+                                                            }
+                                                            set_clipboard_text(&full_sub);
+                                                            play_earcon(Earcon::Success);
                                                         }
                                                     });
+                                                });
+
+                                                ui.add_space(6.0);
+
+                                                // 2. Égaliseur de flux spectral (16 barres néon animées)
+                                                let (spec_rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width(), 38.0), egui::Sense::hover());
+                                                let painter = ui.painter();
+                                                let num_bars = 16;
+                                                let spacing = 3.0;
+                                                let bar_w = ((spec_rect.width() - (num_bars as f32 - 1.0) * spacing) / num_bars as f32).max(2.0);
+
+                                                // Ligne de sol
+                                                painter.hline(spec_rect.x_range(), spec_rect.bottom(), egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(255, 255, 255, 30)));
+
+                                                for b in 0..num_bars {
+                                                    let mag = spectrum[b].clamp(0.0, 1.0);
+                                                    let bar_h = (spec_rect.height() * mag).max(2.5);
+                                                    let bx = spec_rect.min.x + b as f32 * (bar_w + spacing);
+                                                    let by = spec_rect.bottom() - bar_h;
+                                                    let bar_r = egui::Rect::from_min_max(egui::pos2(bx, by), egui::pos2(bx + bar_w, spec_rect.bottom()));
+
+                                                    // Emplacement fantôme en arrière-plan (silhouette des barres)
+                                                    let ghost_r = egui::Rect::from_min_max(egui::pos2(bx, spec_rect.top()), egui::pos2(bx + bar_w, spec_rect.bottom()));
+                                                    painter.rect_filled(ghost_r, egui::CornerRadius::same(2), egui::Color32::from_rgba_unmultiplied(255, 255, 255, 8));
+
+                                                    // 1. Dégradé horizontal continu selon la fréquence (Basses -> Aigus)
+                                                    let freq_t = (b as f32 / (num_bars as f32 - 1.0).max(1.0)).clamp(0.0, 1.0);
+                                                    let base_color = if freq_t < 0.35 {
+                                                        let f = freq_t / 0.35;
+                                                        interpolate_color(egui::Color32::from_rgb(0, 210, 255), egui::Color32::from_rgb(0, 235, 135), f)
+                                                    } else if freq_t < 0.70 {
+                                                        let f = (freq_t - 0.35) / 0.35;
+                                                        interpolate_color(egui::Color32::from_rgb(0, 235, 135), egui::Color32::from_rgb(255, 215, 30), f)
+                                                    } else {
+                                                        let f = (freq_t - 0.70) / 0.30;
+                                                        interpolate_color(egui::Color32::from_rgb(255, 215, 30), egui::Color32::from_rgb(255, 60, 130), f)
+                                                    };
+
+                                                    // 2. Dégradé vertical d'intensité (du bas de l'écran vers le pic sonore)
+                                                    if bar_h <= 4.0 {
+                                                        let low_color = egui::Color32::from_rgba_unmultiplied(
+                                                            (base_color.r() as f32 * 0.7) as u8,
+                                                            (base_color.g() as f32 * 0.7) as u8,
+                                                            (base_color.b() as f32 * 0.7) as u8,
+                                                            180,
+                                                        );
+                                                        painter.rect_filled(bar_r, egui::CornerRadius::same(2), low_color);
+                                                    } else {
+                                                        let num_slices = ((bar_h / 3.0).ceil() as usize).clamp(2, 10);
+                                                        let slice_h = bar_h / num_slices as f32;
+                                                        for s in 0..num_slices {
+                                                            let sy0 = (spec_rect.bottom() - (s + 1) as f32 * slice_h).max(by);
+                                                            let sy1 = spec_rect.bottom() - (s as f32 * slice_h);
+                                                            let slice_r = egui::Rect::from_min_max(egui::pos2(bx, sy0), egui::pos2(bx + bar_w, sy1));
+
+                                                            let height_t = (s as f32 / (num_slices - 1) as f32).clamp(0.0, 1.0);
+                                                            let lum = 0.55 + 0.55 * height_t;
+                                                            let r = ((base_color.r() as f32 * lum).min(255.0) + 20.0 * height_t).min(255.0) as u8;
+                                                            let g = ((base_color.g() as f32 * lum).min(255.0) + 20.0 * height_t).min(255.0) as u8;
+                                                            let b_col = ((base_color.b() as f32 * lum).min(255.0) + 20.0 * height_t).min(255.0) as u8;
+                                                            let alpha = (175.0 + 80.0 * height_t).min(255.0) as u8;
+                                                            let slice_color = egui::Color32::from_rgba_unmultiplied(r, g, b_col, alpha);
+
+                                                            let corner_radius = if s == num_slices - 1 {
+                                                                egui::CornerRadius { nw: 2, ne: 2, sw: 0, se: 0 }
+                                                            } else if s == 0 {
+                                                                egui::CornerRadius { nw: 0, ne: 0, sw: 1, se: 1 }
+                                                            } else {
+                                                                egui::CornerRadius::same(0)
+                                                            };
+                                                            painter.rect_filled(slice_r, corner_radius, slice_color);
+                                                        }
+                                                    }
+
+                                                    // 3. Indicateur de crête lumineux au sommet
+                                                    if bar_h > 5.0 {
+                                                        let cap_r = egui::Rect::from_min_max(
+                                                            egui::pos2(bx, (by - 1.5).max(spec_rect.top())),
+                                                            egui::pos2(bx + bar_w, by + 0.5),
+                                                        );
+                                                        let cap_color = egui::Color32::from_rgba_unmultiplied(
+                                                            base_color.r().saturating_add(45),
+                                                            base_color.g().saturating_add(45),
+                                                            base_color.b().saturating_add(45),
+                                                            240,
+                                                        );
+                                                        painter.rect_filled(cap_r, egui::CornerRadius::same(1), cap_color);
+                                                    }
+                                                }
+
+                                                ui.add_space(8.0);
+                                                ui.separator();
+                                                ui.add_space(6.0);
+
+                                                // 3. Zone de texte des sous-titres (Fond noir, typographie grand format)
+                                                egui::Frame::new()
+                                                    .fill(egui::Color32::from_rgb(4, 4, 6))
+                                                    .stroke(egui::Stroke::new(1.0, egui::Color32::from_rgba_unmultiplied(255, 255, 255, 20)))
+                                                    .corner_radius(egui::CornerRadius::same(8))
+                                                    .inner_margin(egui::Margin::symmetric(12, 10))
+                                                    .show(ui, |ui| {
+                                                        egui::ScrollArea::vertical()
+                                                            .id_salt("subtitles_text_scroll")
+                                                            .stick_to_bottom(true)
+                                                            .auto_shrink([false, false])
+                                                            .show(ui, |ui| {
+                                                                // Lignes passées
+                                                                for past in all_history.iter().rev().take(6).rev() {
+                                                                    render_subtitle_line(ui, past, 13.5, false);
+                                                                    ui.add_space(2.0);
+                                                                }
+
+                                                                // Ligne active courante
+                                                                if !active_text.is_empty() {
+                                                                    render_subtitle_line(ui, &active_text, 18.5, true);
+                                                                } else if all_history.is_empty() {
+                                                                    ui.label(
+                                                                        egui::RichText::new(t!("commands.subtitles_waiting_voice"))
+                                                                            .size(14.0)
+                                                                            .italics()
+                                                                            .color(egui::Color32::from_rgb(100, 115, 135)),
+                                                                    );
+                                                                }
+                                                            });
+                                                    });
                                             });
-                                    });
-                                }
-                                FloatingContentType::Instrument => {
-                                    crate::instrument::render_instrument_view(ui, dwell_state, theme);
-                                }
-                                FloatingContentType::VirtualKeyboard => {
-                                    if let Some(out) = crate::virtual_keyboard::render_keyboard_view(ui, dwell_state, theme) {
-                                        requested_output = Some(out);
+                                        }
+                                        FloatingContentType::Instrument => {
+                                            crate::instrument::render_instrument_view(ui, dwell_state, theme);
+                                        }
+                                        FloatingContentType::VirtualKeyboard => {
+                                            if let Some(out) = crate::virtual_keyboard::render_keyboard_view(ui, dwell_state, theme) {
+                                                requested_output = Some(out);
+                                            }
+                                        }
+                                        FloatingContentType::AacBoard => {
+                                            if let Some(out) = crate::virtual_keyboard::render_aac_board_view(ui, dwell_state, theme) {
+                                                requested_output = Some(out);
+                                            }
+                                        }
+                                    }
+                                });
+
+                            // Zones de redimensionnement interactif sur le pourtour et poignée visuelle aux coins
+                            if !is_maximized && !self.closing {
+                                let screen_rect = ui.ctx().input(|i| i.content_rect());
+                                let total_w = screen_rect.width();
+                                let total_h = screen_rect.height();
+                                let min = screen_rect.min;
+                                let border_thickness = 6.0;
+
+                                let resize_zones = [
+                                    // Bord haut et coins hauts
+                                    (egui::Rect::from_min_size(min, egui::vec2(border_thickness, border_thickness)), egui::viewport::ResizeDirection::NorthWest, egui::CursorIcon::ResizeNorthWest),
+                                    (egui::Rect::from_min_size(egui::pos2(min.x + total_w - border_thickness, min.y), egui::vec2(border_thickness, border_thickness)), egui::viewport::ResizeDirection::NorthEast, egui::CursorIcon::ResizeNorthEast),
+                                    (egui::Rect::from_min_size(egui::pos2(min.x + border_thickness, min.y), egui::vec2((total_w - 2.0 * border_thickness).max(0.0), border_thickness)), egui::viewport::ResizeDirection::North, egui::CursorIcon::ResizeNorth),
+
+                                    // Côtés gauche et droite
+                                    (egui::Rect::from_min_size(egui::pos2(min.x, min.y + border_thickness), egui::vec2(border_thickness, (total_h - 2.0 * border_thickness).max(0.0))), egui::viewport::ResizeDirection::West, egui::CursorIcon::ResizeWest),
+                                    (egui::Rect::from_min_size(egui::pos2(min.x + total_w - border_thickness, min.y + border_thickness), egui::vec2(border_thickness, (total_h - 2.0 * border_thickness).max(0.0))), egui::viewport::ResizeDirection::East, egui::CursorIcon::ResizeEast),
+
+                                    // Bord bas et coins bas
+                                    (egui::Rect::from_min_size(egui::pos2(min.x, min.y + total_h - border_thickness), egui::vec2(border_thickness, border_thickness)), egui::viewport::ResizeDirection::SouthWest, egui::CursorIcon::ResizeSouthWest),
+                                    (egui::Rect::from_min_size(egui::pos2(min.x + total_w - border_thickness, min.y + total_h - border_thickness), egui::vec2(border_thickness, border_thickness)), egui::viewport::ResizeDirection::SouthEast, egui::CursorIcon::ResizeSouthEast),
+                                    (egui::Rect::from_min_size(egui::pos2(min.x + border_thickness, min.y + total_h - border_thickness), egui::vec2((total_w - 2.0 * border_thickness).max(0.0), border_thickness)), egui::viewport::ResizeDirection::South, egui::CursorIcon::ResizeSouth),
+                                ];
+
+                                for (rect, direction, cursor_icon) in resize_zones {
+                                    let resp = ui.interact(rect, ui.scope_id().with(format!("card_resize_{:?}_{card_id}", direction)), egui::Sense::drag());
+                                    if resp.hovered() {
+                                        ui.ctx().set_cursor_icon(cursor_icon);
+                                    }
+                                    if resp.drag_started() {
+                                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::BeginResize(direction));
                                     }
                                 }
-                                FloatingContentType::AacBoard => {
-                                    if let Some(out) = crate::virtual_keyboard::render_aac_board_view(ui, dwell_state, theme) {
-                                        requested_output = Some(out);
-                                    }
-                                }
+
+                                let painter = ui.painter();
+                                let grip_se = egui::Rect::from_min_size(egui::pos2(min.x + total_w - 12.0, min.y + total_h - 12.0), egui::vec2(10.0, 10.0));
+                                painter.line_segment(
+                                    [egui::pos2(grip_se.min.x, grip_se.max.y), egui::pos2(grip_se.max.x, grip_se.min.y)],
+                                    egui::Stroke::new(1.0, theme.border),
+                                );
+                                painter.line_segment(
+                                    [egui::pos2(grip_se.min.x + 3.0, grip_se.max.y), egui::pos2(grip_se.max.x, grip_se.min.y + 3.0)],
+                                    egui::Stroke::new(1.0, theme.border_subtle),
+                                );
+                            }
+
+                            if close_window && !self.closing {
+                                self.closing = true;
+                                self.close_anim = 0.0;
                             }
                         });
-
-                    // Zones de redimensionnement interactif sur le pourtour et poignée visuelle aux coins
-                    if !is_maximized {
-                        let screen_rect = ui.ctx().input(|i| i.content_rect());
-                        let total_w = screen_rect.width();
-                        let total_h = screen_rect.height();
-                        let min = screen_rect.min;
-                        let border_thickness = 6.0;
-
-                        let resize_zones = [
-                            // Bord haut et coins hauts
-                            (egui::Rect::from_min_size(min, egui::vec2(border_thickness, border_thickness)), egui::viewport::ResizeDirection::NorthWest, egui::CursorIcon::ResizeNorthWest),
-                            (egui::Rect::from_min_size(egui::pos2(min.x + total_w - border_thickness, min.y), egui::vec2(border_thickness, border_thickness)), egui::viewport::ResizeDirection::NorthEast, egui::CursorIcon::ResizeNorthEast),
-                            (egui::Rect::from_min_size(egui::pos2(min.x + border_thickness, min.y), egui::vec2((total_w - 2.0 * border_thickness).max(0.0), border_thickness)), egui::viewport::ResizeDirection::North, egui::CursorIcon::ResizeNorth),
-
-                            // Côtés gauche et droite
-                            (egui::Rect::from_min_size(egui::pos2(min.x, min.y + border_thickness), egui::vec2(border_thickness, (total_h - 2.0 * border_thickness).max(0.0))), egui::viewport::ResizeDirection::West, egui::CursorIcon::ResizeWest),
-                            (egui::Rect::from_min_size(egui::pos2(min.x + total_w - border_thickness, min.y + border_thickness), egui::vec2(border_thickness, (total_h - 2.0 * border_thickness).max(0.0))), egui::viewport::ResizeDirection::East, egui::CursorIcon::ResizeEast),
-
-                            // Bord bas et coins bas
-                            (egui::Rect::from_min_size(egui::pos2(min.x, min.y + total_h - border_thickness), egui::vec2(border_thickness, border_thickness)), egui::viewport::ResizeDirection::SouthWest, egui::CursorIcon::ResizeSouthWest),
-                            (egui::Rect::from_min_size(egui::pos2(min.x + total_w - border_thickness, min.y + total_h - border_thickness), egui::vec2(border_thickness, border_thickness)), egui::viewport::ResizeDirection::SouthEast, egui::CursorIcon::ResizeSouthEast),
-                            (egui::Rect::from_min_size(egui::pos2(min.x + border_thickness, min.y + total_h - border_thickness), egui::vec2((total_w - 2.0 * border_thickness).max(0.0), border_thickness)), egui::viewport::ResizeDirection::South, egui::CursorIcon::ResizeSouth),
-                        ];
-
-                        for (rect, direction, cursor_icon) in resize_zones {
-                            let resp = ui.interact(rect, ui.scope_id().with(format!("card_resize_{:?}_{card_id}", direction)), egui::Sense::drag());
-                            if resp.hovered() {
-                                ui.ctx().set_cursor_icon(cursor_icon);
-                            }
-                            if resp.drag_started() {
-                                ui.ctx().send_viewport_cmd(egui::ViewportCommand::BeginResize(direction));
-                            }
-                        }
-
-                        let painter = ui.painter();
-                        let grip_se = egui::Rect::from_min_size(egui::pos2(min.x + total_w - 12.0, min.y + total_h - 12.0), egui::vec2(10.0, 10.0));
-                        painter.line_segment(
-                            [egui::pos2(grip_se.min.x, grip_se.max.y), egui::pos2(grip_se.max.x, grip_se.min.y)],
-                            egui::Stroke::new(1.0, theme.border),
-                        );
-                        painter.line_segment(
-                            [egui::pos2(grip_se.min.x + 3.0, grip_se.max.y), egui::pos2(grip_se.max.x, grip_se.min.y + 3.0)],
-                            egui::Stroke::new(1.0, theme.border_subtle),
-                        );
-                    }
-
-                    if close_window {
-                        self.open = false;
-                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
-                    }
+                    });
                 });
         });
         if self.open {
