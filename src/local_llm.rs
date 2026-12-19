@@ -1650,6 +1650,7 @@ pub enum CommandTag {
     ErgonomicBreakAndFatigue,
     WorkspaceLayoutManagement,
     ScriptingAndBatchProcessing,
+    KioskAndHealthcareProfiles,
 }
 
 impl CommandTag {
@@ -1705,6 +1706,7 @@ impl CommandTag {
         Self::ErgonomicBreakAndFatigue,
         Self::WorkspaceLayoutManagement,
         Self::ScriptingAndBatchProcessing,
+        Self::KioskAndHealthcareProfiles,
     ];
 
     pub fn as_str(&self) -> &'static str {
@@ -1760,6 +1762,7 @@ impl CommandTag {
             Self::ErgonomicBreakAndFatigue => "ERGONOMIC_BREAK_AND_FATIGUE",
             Self::WorkspaceLayoutManagement => "WORKSPACE_LAYOUT_MANAGEMENT",
             Self::ScriptingAndBatchProcessing => "SCRIPTING_AND_BATCH_PROCESSING",
+            Self::KioskAndHealthcareProfiles => "KIOSK_AND_HEALTHCARE_PROFILES",
         }
     }
 
@@ -1816,6 +1819,7 @@ impl CommandTag {
             Self::ErgonomicBreakAndFatigue => "Pause ergonomique, fatigue musculaire ou oculaire et étirements",
             Self::WorkspaceLayoutManagement => "Sauvegarde, chargement, mémorisation ou restauration des fenêtres et espaces de travail",
             Self::ScriptingAndBatchProcessing => "Scripts d'automatisation (Python, Node.js), outillage CLI, conversions de médias (ffmpeg) et traitements par lots",
+            Self::KioskAndHealthcareProfiles => "Mode kiosque résident restreint, code PIN soignant, bascule instantanée de profil portable (.vault) et export du bilan d'ergothérapie en PDF",
         }
     }
 
@@ -1868,6 +1872,7 @@ impl CommandTag {
             Self::ErgonomicBreakAndFatigue => "☕",
             Self::WorkspaceLayoutManagement => "🗃️",
             Self::ScriptingAndBatchProcessing => "⚡",
+            Self::KioskAndHealthcareProfiles => "🏥",
         }
     }
 
@@ -1916,6 +1921,7 @@ impl CommandTag {
             Self::ErgonomicBreakAndFatigue => "Pause ergonomique",
             Self::WorkspaceLayoutManagement => "Gestion des espaces de travail",
             Self::ScriptingAndBatchProcessing => "Traitement par lots et scripts",
+            Self::KioskAndHealthcareProfiles => "Sécurité soignant et profil de santé",
         }
     }
 }
@@ -2121,6 +2127,7 @@ pub fn build_routed_system_prompt(tags: &[CommandTag], lang_name: &str) -> Strin
                 | CommandTag::LiveSubtitles
                 | CommandTag::HomeAutomation
                 | CommandTag::ScheduleTask
+                | CommandTag::KioskAndHealthcareProfiles
         )
     });
 
@@ -2930,6 +2937,22 @@ Règles de scripts d'automatisation, tests de charge et commandes CLI (tag SCRIP
  - SÉCURITÉ RUN_BATCH_COMMANDS : INTERDICTION ABSOLUE de métacaractères de chaînage shell direct (&, &&, |, ||, ;, redirection >, <, backticks).
  "#);
             }
+            CommandTag::KioskAndHealthcareProfiles => {
+                prompt.push_str(r#"
+Règles de mode kiosque soignant et profils de santé (tag KIOSK_AND_HEALTHCARE_PROFILES) :
+- Permet de sécuriser Libertide dans les établissements de santé (EHPAD, MAS, hôpitaux, centres de rééducation) pour éviter toute déconfiguration accidentelle par le résident.
+- Verrouillage ou déverrouillage du mode kiosque :
+  * Pour déverrouiller l'interface de réglages sensibles : action "unlock_kiosk" avec "pin": "code_pin_optionnel".
+  * Pour reverrouiller le mode résident restreint : action "lock_kiosk".
+  * Pour configurer ou modifier le code PIN soignant : UNIQUEMENT si le mode kiosque est déverrouillé, action "set_kiosk_pin" avec "pin": "nouveau_pin".
+  * SÉCURITÉ : Si le mode kiosque est verrouillé, INTERDICTION STRICTE de modifier le code PIN ou de désactiver le mode kiosque. Invite obligatoirement à fournir le code PIN actuel via "unlock_kiosk".
+- Bascule et chargement de profils résidents (.vault) :
+  * Pour charger un profil depuis une clé USB ou carte NFC détectée : action "switch_profile" avec "path": "chemin/vers/profil.vault" ou "profile_name": "nom_resident".
+- Bilan d'autonomie et d'ergothérapie :
+  * Pour générer et exporter le journal d'ergonomie anonymisé local en PDF : action "export_ergonomy_report" avec "period_days": 30.
+- Si le mode kiosque est actif et que l'utilisateur demande à modifier des clés API ou des paramètres réservés aux soignants, invite à déverrouiller avec le code PIN et émets l'action "unlock_kiosk".
+"#);
+            }
         }
     }
 
@@ -3138,6 +3161,13 @@ Règles de scripts d'automatisation, tests de charge et commandes CLI (tag SCRIP
                 prompt.push_str("- {\"action\": \"run_batch_commands\", \"commands\": [\"python script.py\", \"ffmpeg -i in.mp4 out.mp4\"], \"stop_on_error\": true}\n");
                 prompt.push_str("- {\"action\": \"run_command\", \"command\": \"python generate_report.py\"}\n");
             }
+            CommandTag::KioskAndHealthcareProfiles => {
+                prompt.push_str("- {\"action\": \"unlock_kiosk\", \"pin\": \"1234\"}\n");
+                prompt.push_str("- {\"action\": \"lock_kiosk\"}\n");
+                prompt.push_str("- {\"action\": \"set_kiosk_pin\", \"pin\": \"1234\"}\n");
+                prompt.push_str("- {\"action\": \"switch_profile\", \"path\": \"E:/resident.vault\"}\n");
+                prompt.push_str("- {\"action\": \"export_ergonomy_report\", \"period_days\": 30}\n");
+            }
         }
     }
 
@@ -3170,6 +3200,8 @@ fn action_param_field_for(action: &str) -> &'static str {
         "close_floating_card" => "id",
         "run_batch_commands" => "commands",
         "batch_http_request" => "requests",
+        "unlock_kiosk" | "set_kiosk_pin" => "pin",
+        "switch_profile" => "path",
         _ => "target_name",
     }
 }
@@ -3555,7 +3587,7 @@ fn quote_unquoted_keys(s: &str) -> String {
             "narration", "nextPass", "next_pass", "next_passes", "actions", "quick_suggestions",
             "action", "button_name", "target_name", "window",
             "command", "commands", "requests", "stop_on_error", "delay_ms", "method", "headers", "body", "title", "url", "delay_seconds", "prompt", "label",
-            "x", "y", "subgoal", "name",
+            "x", "y", "subgoal", "name", "pin", "path",
         ] {
             let unquoted_colon = format!("{}:", key);
             let unquoted_space = format!("{} :", key);
