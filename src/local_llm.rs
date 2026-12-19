@@ -29,6 +29,17 @@ pub struct StreamingNarrationOutput {
     pub sentences: Vec<String>,
 }
 
+/// Signal atomique d'interruption immédiate de l'inférence LLM (barge-in vocal)
+pub static LLM_GENERATION_CANCELLED: AtomicBool = AtomicBool::new(false);
+
+pub fn cancel_local_llm_generation() {
+    LLM_GENERATION_CANCELLED.store(true, AtomicOrdering::SeqCst);
+}
+
+pub fn reset_local_llm_cancellation() {
+    LLM_GENERATION_CANCELLED.store(false, AtomicOrdering::SeqCst);
+}
+
 /// Analyseur de flux JSON pour extraire en temps réel la clé "narration"
 pub struct StreamingJsonNarration {
     state: NarrationParseState,
@@ -234,7 +245,7 @@ impl StreamingJsonNarration {
                                 }
                             } else if self.is_first_segment && (c == ' ' || c == ',' || c == ';' || c == ':') {
                                 let words_count = self.sentence_buffer.split_whitespace().count();
-                                if words_count >= 3 {
+                                if words_count >= 2 {
                                     let trimmed = self.sentence_buffer.trim().to_string();
                                     if !trimmed.is_empty() {
                                         out.sentences.push(trimmed);
@@ -327,7 +338,7 @@ impl StreamingJsonNarration {
                                 }
                             } else if self.is_first_segment && (c == ' ' || c == ',' || c == ';' || c == ':') {
                                 let words_count = self.sentence_buffer.split_whitespace().count();
-                                if words_count >= 3 {
+                                if words_count >= 2 {
                                     let trimmed = self.sentence_buffer.trim().to_string();
                                     if !trimmed.is_empty() {
                                         out.sentences.push(trimmed);
@@ -2276,7 +2287,7 @@ Règles de narration et comportement :
 - FOND VS FORME : Intéresse-toi au sens/fond du contenu affiché, sans commenter les changements superficiels (onglets, focus) ni donner de conseils triviaux ("Pensez à sauvegarder").
 - BANNIS LES CLICHÉS : Proscris les formules de veille passive ("Je vois que tu travailles sur...", "L'horloge vient de..."). Sois naturel, vivant et concis.
 - BANNIS LES ANNONCES INTRODUCTIVES, LE TEASING ET LES PROMESSES FUTURES : Interdiction formelle d'écrire des phrases d'intention ou d'attente (ex: 'Je navigue vers... et je vais résumer le contenu', 'La fenêtre active est affichée et je vais résumer', 'Analyzing the window...', 'Let me summarize...'). Si les informations ou la page sont déjà à l'écran, résume et restitue IMMÉDIATEMENT le contenu de fond complet, les données et les métriques dans 'narration'.
-- Narration en streaming basse latence : Rédige le début de ta narration avec des mots d'action percutants et clairs dès les 3 premiers mots (ex: 'J'ouvre la page...', 'Je règle le volume...'), sans formule introductive superflue, afin que la synthèse vocale démarre instantanément en flux continu.
+- NARRATION ORALE BASSE LATENCE : Démarre immédiatement par des mots concrets et directement oralisables dès le premier token (ex: 'J'ouvre la page...', 'Je baisse le son...'). N'utilise aucun titre Markdown, gras ou puce en début de narration afin que la synthèse vocale démarre instantanément en dessous de 200 ms. Rédige des phrases orales courtes et directes.
 - ANALYSE D'ÉCRAN EN PASSE UNIQUE : Si l'utilisateur demande d'analyser, lire ou résumer l'écran/la fenêtre en cours, tu DOIS OBLIGATOIREMENT fournir la synthèse COMPLÈTE et DÉFINITIVE directement dans "narration" en une seule passe, avec "actions": [] et "nextPass": false. Interdiction formelle de scinder l'analyse sur plusieurs passes ou de renvoyer une narration vide.
 - FORMATAGE MARKDOWN DU TEXTE : Tu dois formater la "narration" avec du Markdown soigné (listes à puces `- `, texte en **gras**, titres `### `, tableaux) pour rendre les éléments descriptifs plus lisibles.
 - LIENS D'ACTIONS INTERACTIFS : Pour proposer une action directement cliquable dans le texte, utilise le tag [link="action:Consigne"]Libellé[/link].
@@ -4952,6 +4963,9 @@ impl LocalLlamaEngine {
         let _ = std::io::stdout().flush();
 
         for _ in 0..max_tokens {
+            if LLM_GENERATION_CANCELLED.load(AtomicOrdering::Relaxed) {
+                break;
+            }
             if n_cur >= max_ctx as i32 {
                 break;
             }
@@ -5699,6 +5713,7 @@ pub fn run_local_llama_completion(
 ) -> Result<String, String> {
     println!("[Local LLM] run_local_llama_completion ({} message(s), max_tokens={})", messages.len(), max_tokens);
     get_or_load_local_llama(event_tx)?;
+    reset_local_llm_cancellation();
     let lock = LOCAL_ENGINE.lock().unwrap_or_else(|e| e.into_inner());
     let engine = lock.as_ref().ok_or("Moteur Llama non initialisé")?;
 

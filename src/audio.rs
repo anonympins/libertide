@@ -10,6 +10,21 @@ use whisper_rs::{FullParams, SamplingStrategy, WhisperContext, WhisperContextPar
 use crate::automation::IS_DICTATION_ACTIVE;
 use crate::types::{AgentEvent, AgentStatus, AudioCommand};
 
+/// Indicateur de mode assistance respiratoire (cycles ventilatoires / trachéotomie)
+pub static VENTILATOR_ASSIST_MODE: AtomicBool = AtomicBool::new(false);
+
+pub fn is_ventilator_assist_mode() -> bool {
+    VENTILATOR_ASSIST_MODE.load(Ordering::Relaxed)
+        || std::env::var("VENTILATOR_ASSIST_MODE")
+            .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .unwrap_or(false)
+}
+
+pub fn set_ventilator_assist_mode(enabled: bool) {
+    VENTILATOR_ASSIST_MODE.store(enabled, Ordering::SeqCst);
+    let _ = crate::fs_util::write_env_var_to_file(".env", "VENTILATOR_ASSIST_MODE", if enabled { "true" } else { "false" });
+}
+
 // ============================================================================
 // 1. Rééchantillonneur audio continu (vers mono 16 kHz)
 // ============================================================================
@@ -1682,10 +1697,11 @@ pub fn spawn_audio_worker(event_tx: Sender<AgentEvent>, _api_key: String) -> Sen
                     if aec_result.barge_in_detected {
                         let is_agent_speaking = crate::get_tts_audio_level() > 0.01
                             || crate::audio_player::get_or_init_audio_player().map_or(false, |p| p.is_playing());
-                        if is_agent_speaking && last_barge_in_time.elapsed() >= Duration::from_millis(1500) {
+                        if is_agent_speaking && last_barge_in_time.elapsed() >= Duration::from_millis(350) {
                             last_barge_in_time = Instant::now();
                             println!("[AEC] 🗣️ Barge-in détecté : interruption vocale naturelle de l'agent !");
                             crate::audio_player::stop_all_playback();
+                            crate::local_llm::cancel_local_llm_generation();
                             crate::aec::clear_playback_reference();
                             aec.reset();
                             let _ = event_tx.send(AgentEvent::BargeInTriggered);
@@ -1696,7 +1712,12 @@ pub fn spawn_audio_worker(event_tx: Sender<AgentEvent>, _api_key: String) -> Sen
                     let rms = (sum_sq / new_16k.len() as f32).sqrt();
 
                     if !speech_detected && !aec_result.is_reference_active {
-                        // Moyenne glissante adaptative du bruit de fond hors parole
+                        // Moyenne glissante adaptative du bruit de fond hors parole avec constante de temps ajustée
+                        let adapt_rate = if is_ventilator_assist_mode() {
+                            0.02 // Lissage plus fort pour amortir le souffle cyclique du respirateur
+                        } else {
+                            0.05
+                        };
                         noise_floor = noise_floor * 0.95 + rms * 0.05;
                     }
                     let dynamic_threshold = (noise_floor * 2.6).clamp(0.010, 0.038);
@@ -1775,8 +1796,12 @@ pub fn spawn_audio_worker(event_tx: Sender<AgentEvent>, _api_key: String) -> Sen
                     let silence_elapsed = last_speech_time.elapsed();
                     let total_elapsed = start_recording_time.elapsed();
 
+                    let is_ventilator = is_ventilator_assist_mode();
                     let is_dictation = IS_DICTATION_ACTIVE.load(Ordering::Relaxed);
-                    let silence_timeout = if is_dictation {
+                    let silence_timeout = if is_ventilator {
+                        // Tolérance accrue pour les cycles respiratoires mécaniques (pause inspiratoire de 800 à 1200 ms)
+                        Duration::from_millis(1450)
+                    } else if is_dictation {
                         Duration::from_millis(1300)
                     } else if action_intent_detected.is_some() {
                         // Pause raccourcie après un verbe d'action identifié pour une exécution ultra-rapide

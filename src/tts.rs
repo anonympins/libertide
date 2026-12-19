@@ -1409,6 +1409,7 @@ impl NativeVoiceCloneBackend {
         }
 
         crate::ui::request_audio_duck();
+        let start_synth = Instant::now();
         let (samples, rate) = self.synthesize(sentence)?;
         if samples.is_empty() {
             crate::ui::release_audio_duck_debounced(crate::ui::AUDIO_DUCK_DEBOUNCE);
@@ -1416,8 +1417,8 @@ impl NativeVoiceCloneBackend {
         }
         let dur = samples.len() as f32 / rate as f32;
         println!(
-            "[TTS Native] Lancement lecture audio ({:.2}s, {} échantillons à {} Hz) pour : \"{}\"",
-            dur, samples.len(), rate, sentence
+            "[TTS Native] Synthèse prête en {} ms -> lecture audio ({:.2}s, {} éch à {} Hz) : \"{}\"",
+            start_synth.elapsed().as_millis(), dur, samples.len(), rate, sentence
         );
         self.player.play_samples(samples, rate);
 
@@ -1477,8 +1478,8 @@ impl NativeVoiceCloneBackend {
                 }
             }
 
-            // Pipelining ultra-basse latence : si d'autres segments sont en attente,
-            // libérer le thread TTS avant la fin complète du buffer pour synthétiser en avance
+            // Pipelining ultra-basse latence : dès qu'il reste moins de 7000 échantillons (~300ms),
+            // on anticipe la synthèse du segment suivant sans attendre l'extinction complète du son
             if !sentence_queue.is_empty() && self.player.remaining_samples() <= 7000 {
                 return Ok(false);
             }
