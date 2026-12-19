@@ -724,6 +724,18 @@ pub enum AgentAction {
     Undo,
     #[serde(alias = "redo_action")]
     Redo,
+    #[serde(alias = "undo_since", alias = "rollback_time", alias = "annuler_depuis")]
+    UndoTimeWindow {
+        #[serde(default)]
+        minutes: Option<u32>,
+        #[serde(default)]
+        count: Option<usize>,
+    },
+    #[serde(alias = "restore_text", alias = "restaurer_brouillon", alias = "remettre_texte")]
+    RestoreDraft {
+        #[serde(default)]
+        target: Option<String>,
+    },
     CloseApp {
         name: String,
     },
@@ -1064,6 +1076,18 @@ impl QuickSuggestionItem {
                 AgentAction::OpenSearchBrowser => Some("Recherche Web (Navigateur)".to_string()),
                 AgentAction::NavigateBack => Some("Page précédente (Retour)".to_string()),
                 AgentAction::NavigateForward => Some("Page suivante (Avance)".to_string()),
+                AgentAction::UndoTimeWindow { minutes, count } => {
+                    if let Some(m) = minutes {
+                        Some(format!("Annuler les actions des {m} dernières minutes"))
+                    } else if let Some(c) = count {
+                        Some(format!("Annuler les {c} dernières actions"))
+                    } else {
+                        Some("Annuler les dernières actions".to_string())
+                    }
+                }
+                AgentAction::RestoreDraft { target } => {
+                    Some(format!("Restaurer le texte d'origine ({})", target.as_deref().unwrap_or("champ actif")))
+                }
                 AgentAction::FocusAddressBar { .. } => Some("Sélectionner la barre d'adresse".to_string()),
                 AgentAction::ClickElement { target_name, .. } => Some(format!("Cliquer {target_name}")),
                 AgentAction::ClickButton { button_name, .. } => Some(format!("Cliquer {button_name}")),

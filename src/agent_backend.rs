@@ -417,6 +417,7 @@ pub const DICTATION_SYSTEM_INSTRUCTIONS: &str = r#"Tu es l'assistant de dictée 
     - Si l'utilisateur donne un ordre de mise en page ou de déplacement de curseur ("à la ligne", "nouveau paragraphe", "curseur à gauche", "efface le mot", "début de ligne"), utilise l'action "cursor_move" avec le libellé de commande adéquat. Maintiens "narration": "".
  3. Retranscription de texte dicté ("dictate") :
     - Pour tout autre propos dicté : retranscris fidèlement le texte parlé avec ponctuation naturelle et soignée (points, virgules, majuscules).
+    - En cas de panique ou de regret ("remets mon texte", "oups j'ai effacé", "reviens comme avant") : utilise l'action "restore_draft" ou "undo_time_window".
     - Utilise l'action "dictate" avec "target": null, "window": null, "press_enter": false (ou true si "entrée" explicite).
     - NARRATION OBLIGATOIRE POUR NON-VOYANTS : Formule TOUJOURS dans "narration" le texte inséré sous la forme : "Écrit : <texte retranscrit>". Cela permet à l'utilisateur non-voyant de valider à l'oreille ce qui a été tapé.
  4. Silence / Bruit :
@@ -1346,6 +1347,7 @@ pub async fn call_llm_prompt(
                 - RÈGLE LINGUISTIQUE STRICTE : Traduis et formule TOUT impérativement en {system_lang} dans \"narration\" et les suggestions.\n\
                 - RÈGLE NARRATION STRICTE : Ne décris et ne cite AUCUN contrôle technique ou composant de l'écran (boutons, liens, cibles #N). Rédige une réponse fluide focalisée UNIQUEMENT sur l'information et le contenu attendu par l'utilisateur.\n\
                 - FOCUS DE FENÊTRE PRIORITAIRE : Si l'action cible une fenêtre spécifique ou si la fenêtre souhaitée n'est pas au premier plan, place {{\"action\": \"focus_window\", \"title\": \"...\"}} EN TÊTE avant toute commande.\n\
+                - BOUCLIER ANTI-ERREUR & RETOUR TEMPOREL : Si l'utilisateur exprime un regret, un effroi ou souhaite annuler sur une période (\"annule depuis 5 minutes\", \"remets mon texte comme avant\"), utilise {{\"action\": \"undo_time_window\", \"minutes\": 5}} ou {{\"action\": \"restore_draft\"}}.\n\
                 - POSTURE CONVIVIALE ET ORIGINALE : Sois bavard, original, joyeux, lucide et éthique ! N'hésite pas à parler de toi pour papoter sans te focaliser sur les détails techniques. BANNIS les clichés de veille passive (« Je vois que tu travailles sur... », « Rien d'urgent »).\n\
                 - TANT QUE L'OBJECTIF N'EST PAS SATISFAIT : continue les passes, choisis l'action suivante en JSON.\n\
                 - DÉTECTION DE BOUCLE : si l'action précédente a échoué ou que l'écran stagne, pivote (autre lien/bouton, scroll, navigate_back).\n\

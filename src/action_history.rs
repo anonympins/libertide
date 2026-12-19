@@ -1,6 +1,6 @@
 use std::sync::Mutex;
 use std::sync::atomic::Ordering;
-use std::time::Duration;
+use std::time::{Duration, Instant, SystemTime};
 
 use crate::automation::{force_foreground_window, send_hotkey, IS_DICTATION_ACTIVE, VIRTUAL_KEY};
 use crate::commands::execute_system_actions;
@@ -48,40 +48,165 @@ pub enum UndoOperation {
     CustomPrompt(String),
 }
 
+/// Cliché préventif du contenu d'un champ ou document avant modification
+#[derive(Clone, Debug)]
+pub struct DraftSnapshot {
+    pub timestamp: Instant,
+    pub wall_time: SystemTime,
+    pub window_title: String,
+    pub target_hwnd: Option<isize>,
+    pub text_content: String,
+}
+
+/// Transaction regroupant un lot d'opérations compensatoires horodatées
+#[derive(Clone, Debug)]
+pub struct HistoryTransaction {
+    pub id: u64,
+    pub timestamp: Instant,
+    pub wall_time: SystemTime,
+    pub description: String,
+    pub operations: Vec<UndoOperation>,
+    pub draft_before: Option<DraftSnapshot>,
+}
+
 pub const MAX_HISTORY_STACK_SIZE: usize = 50;
+pub const MAX_DRAFTS_BUFFER_SIZE: usize = 30;
 
 #[derive(Default)]
 pub struct ActionHistoryManager {
-    pub undo_stack: Vec<UndoOperation>,
-    pub redo_stack: Vec<UndoOperation>,
+    pub transactions: Vec<HistoryTransaction>,
+    pub redo_transactions: Vec<HistoryTransaction>,
+    pub draft_buffer: Vec<DraftSnapshot>,
+    pub next_tx_id: u64,
 }
 
 impl ActionHistoryManager {
     pub fn push_undo(&mut self, op: UndoOperation) {
-        self.undo_stack.push(op);
-        if self.undo_stack.len() > MAX_HISTORY_STACK_SIZE {
-            self.undo_stack.remove(0);
+        self.push_transaction("Action individuelle", vec![op], None);
+    }
+
+    pub fn push_transaction(
+        &mut self,
+        description: &str,
+        operations: Vec<UndoOperation>,
+        draft_before: Option<DraftSnapshot>,
+    ) {
+        self.next_tx_id += 1;
+        let tx = HistoryTransaction {
+            id: self.next_tx_id,
+            timestamp: Instant::now(),
+            wall_time: SystemTime::now(),
+            description: description.to_string(),
+            operations,
+            draft_before,
+        };
+        self.transactions.push(tx);
+        if self.transactions.len() > MAX_HISTORY_STACK_SIZE {
+            self.transactions.remove(0);
         }
-        self.redo_stack.clear();
+        self.redo_transactions.clear();
+    }
+
+    pub fn save_draft(&mut self, window_title: &str, target_hwnd: Option<isize>, text_content: &str) {
+        let trimmed = text_content.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if let Some(last) = self.draft_buffer.last() {
+            if last.text_content == trimmed && last.target_hwnd == target_hwnd {
+                return;
+            }
+        }
+        self.draft_buffer.push(DraftSnapshot {
+            timestamp: Instant::now(),
+            wall_time: SystemTime::now(),
+            window_title: window_title.to_string(),
+            target_hwnd,
+            text_content: trimmed.to_string(),
+        });
+        if self.draft_buffer.len() > MAX_DRAFTS_BUFFER_SIZE {
+            self.draft_buffer.remove(0);
+        }
+    }
+
+    pub fn get_latest_draft(&self, target_hwnd: Option<isize>) -> Option<DraftSnapshot> {
+        if let Some(hwnd) = target_hwnd {
+            if let Some(d) = self.draft_buffer.iter().rev().find(|d| d.target_hwnd == Some(hwnd)) {
+                return Some(d.clone());
+            }
+        }
+        self.draft_buffer.last().cloned()
     }
 
     pub fn pop_undo(&mut self) -> Option<UndoOperation> {
-        self.undo_stack.pop()
+        while let Some(mut tx) = self.transactions.pop() {
+            if let Some(op) = tx.operations.pop() {
+                if !tx.operations.is_empty() {
+                    self.transactions.push(tx);
+                }
+                return Some(op);
+            }
+        }
+        None
+    }
+
+    pub fn pop_transaction(&mut self) -> Option<HistoryTransaction> {
+        self.transactions.pop()
+    }
+
+    pub fn pop_redo_transaction(&mut self) -> Option<HistoryTransaction> {
+        self.redo_transactions.pop()
+    }
+
+    pub fn transactions_within(&mut self, duration: Duration) -> Vec<HistoryTransaction> {
+        let now = Instant::now();
+        let mut to_rollback = Vec::new();
+        while let Some(last) = self.transactions.last() {
+            if now.duration_since(last.timestamp) <= duration {
+                to_rollback.push(self.transactions.pop().unwrap());
+            } else {
+                break;
+            }
+        }
+        to_rollback
+    }
+
+    pub fn transactions_by_count(&mut self, count: usize) -> Vec<HistoryTransaction> {
+        let mut to_rollback = Vec::new();
+        for _ in 0..count {
+            if let Some(tx) = self.transactions.pop() {
+                to_rollback.push(tx);
+            } else {
+                break;
+            }
+        }
+        to_rollback
     }
 
     pub fn pop_redo(&mut self) -> Option<UndoOperation> {
-        self.redo_stack.pop()
+        while let Some(mut tx) = self.redo_transactions.pop() {
+            if let Some(op) = tx.operations.pop() {
+                if !tx.operations.is_empty() {
+                    self.redo_transactions.push(tx);
+                }
+                return Some(op);
+            }
+        }
+        None
     }
 
     pub fn clear(&mut self) {
-        self.undo_stack.clear();
-        self.redo_stack.clear();
+        self.transactions.clear();
+        self.redo_transactions.clear();
+        self.draft_buffer.clear();
     }
 }
 
 pub static ACTION_HISTORY: Mutex<ActionHistoryManager> = Mutex::new(ActionHistoryManager {
-    undo_stack: Vec::new(),
-    redo_stack: Vec::new(),
+    transactions: Vec::new(),
+    redo_transactions: Vec::new(),
+    draft_buffer: Vec::new(),
+    next_tx_id: 0,
 });
 
 /// Exécute l'opération d'annulation physique (Undo) et renvoie son inverse pour le Redo
@@ -280,6 +405,22 @@ pub fn execute_undo_operation(op: UndoOperation) -> (String, Option<UndoOperatio
     }
 }
 
+/// Enregistre un brouillon dans le coffre-fort de sécurité avant modification
+pub fn save_draft_snapshot(window_title: &str, target_hwnd: Option<isize>, text_content: &str) {
+    if let Ok(mut hist) = ACTION_HISTORY.lock() {
+        hist.save_draft(window_title, target_hwnd, text_content);
+    }
+}
+
+/// Restaure le dernier brouillon sauvegardé
+pub fn restore_latest_draft_text(target_hwnd: Option<isize>) -> Option<String> {
+    let draft = {
+        let hist = ACTION_HISTORY.lock().ok()?;
+        hist.get_latest_draft(target_hwnd)?
+    };
+    Some(draft.text_content)
+}
+
 /// Réinitialise l'ensemble des piles Undo et Redo
 pub fn clear_action_history() {
     if let Ok(mut hist) = ACTION_HISTORY.lock() {
@@ -287,32 +428,111 @@ pub fn clear_action_history() {
     }
 }
 
-/// Annule la dernière action système enregistrée et empile son inverse sur le Redo
+/// Annule la dernière transaction système enregistrée et empile son inverse sur le Redo
 pub fn undo_last_system_action() -> Option<String> {
-    let op = {
+    let tx = {
         let mut hist = ACTION_HISTORY.lock().ok()?;
-        hist.pop_undo()?
+        hist.pop_transaction()?
     };
-    let (msg, inverse) = execute_undo_operation(op);
-    if let Some(inv) = inverse {
-        if let Ok(mut hist) = ACTION_HISTORY.lock() {
-            hist.redo_stack.push(inv);
+
+    let mut inverse_ops = Vec::new();
+    let mut feedbacks = Vec::new();
+
+    for op in tx.operations.into_iter().rev() {
+        let (msg, inv) = execute_undo_operation(op);
+        feedbacks.push(msg);
+        if let Some(i) = inv {
+            inverse_ops.push(i);
         }
     }
-    Some(msg)
+
+    if !inverse_ops.is_empty() {
+        if let Ok(mut hist) = ACTION_HISTORY.lock() {
+            let inv_tx = HistoryTransaction {
+                id: tx.id,
+                timestamp: Instant::now(),
+                wall_time: SystemTime::now(),
+                description: format!("Rétablissement : {}", tx.description),
+                operations: inverse_ops,
+                draft_before: tx.draft_before,
+            };
+            hist.redo_transactions.push(inv_tx);
+        }
+    }
+
+    Some(if feedbacks.is_empty() {
+        "Dernière action annulée.".to_string()
+    } else {
+        feedbacks.join(" ")
+    })
+}
+
+/// Annule l'ensemble des actions exécutées dans un créneau temporel donné
+pub fn undo_time_window(minutes: Option<u32>, count: Option<usize>) -> String {
+    let mut hist = match ACTION_HISTORY.lock() {
+        Ok(g) => g,
+        Err(_) => return "Historique temporairement indisponible.".to_string(),
+    };
+
+    let transactions = if let Some(m) = minutes {
+        hist.transactions_within(Duration::from_secs((m as u64).max(1) * 60))
+    } else if let Some(c) = count {
+        hist.transactions_by_count(c.max(1))
+    } else {
+        hist.transactions_within(Duration::from_secs(300))
+    };
+    drop(hist);
+
+    if transactions.is_empty() {
+        return "Aucune action récente enregistrée dans ce créneau.".to_string();
+    }
+
+    let total_tx = transactions.len();
+    let mut undone_ops = 0;
+    for tx in transactions {
+        for op in tx.operations.into_iter().rev() {
+            let _ = execute_undo_operation(op);
+            undone_ops += 1;
+        }
+    }
+    format!("{total_tx} transaction(s) et {undone_ops} action(s) annulée(s). L'état antérieur a été rétabli.")
 }
 
 /// Rétablit la dernière action annulée et empile son inverse sur le Undo
 pub fn redo_last_system_action() -> Option<String> {
-    let op = {
+    let tx = {
         let mut hist = ACTION_HISTORY.lock().ok()?;
-        hist.pop_redo()?
+        hist.pop_redo_transaction()?
     };
-    let (msg, inverse) = execute_undo_operation(op);
-    if let Some(inv) = inverse {
-        if let Ok(mut hist) = ACTION_HISTORY.lock() {
-            hist.undo_stack.push(inv);
+
+    let mut inverse_ops = Vec::new();
+    let mut feedbacks = Vec::new();
+
+    for op in tx.operations.into_iter().rev() {
+        let (msg, inv) = execute_undo_operation(op);
+        feedbacks.push(msg);
+        if let Some(i) = inv {
+            inverse_ops.push(i);
         }
     }
-    Some(msg)
+
+    if !inverse_ops.is_empty() {
+        if let Ok(mut hist) = ACTION_HISTORY.lock() {
+            let redo_tx = HistoryTransaction {
+                id: tx.id,
+                timestamp: Instant::now(),
+                wall_time: SystemTime::now(),
+                description: tx.description,
+                operations: inverse_ops,
+                draft_before: tx.draft_before,
+            };
+            hist.transactions.push(redo_tx);
+        }
+    }
+
+    Some(if feedbacks.is_empty() {
+        "Action rétablie.".to_string()
+    } else {
+        feedbacks.join(" ")
+    })
 }
