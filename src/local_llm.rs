@@ -1811,7 +1811,7 @@ impl CommandTag {
             Self::AgentIdentityAndCapabilities => "Identité de Libertide, fonctionnalités et capacités d'assistance",
             Self::EmotionalSupportAndEmpathy => "Soutien moral, écoute bienveillante et réconfort",
             Self::ChattyAndEthicalCompanion => "Compagnon pour discussions vivantes, éthiques et réflexions",
-            Self::HomeAutomation => "Domotique locale (lumières, volets, chauffage, lit, KNX, BACnet)",
+            Self::HomeAutomation => "Domotique hospitalière et locale (lumières, volets, lit médicalisé, climatisation, appel malade, KNX, BACnet, Matter)",
             Self::AutostartManagement => "Configuration du démarrage automatique au boot du système",
             Self::VisualQuestionAnswering => "Questions sur images, photos, schémas, captchas et coordonnées VLM",
             Self::CrisisSupportAndSafety => "Détresse psychologique grave, idées noires et secours (3114)",
@@ -2541,7 +2541,8 @@ Règles sous-titres en direct (tag LIVE_SUBTITLES) :
             CommandTag::EmergencyOrHealth => {
                 prompt.push_str(r#"
 Règles d'urgence et santé (tag EMERGENCY_OR_HEALTH) :
-- Alerte explicite : "nextPass": true, appelle "mute_audio", envoie les messages/appels d'urgence, rappelle 15/18/112.
+- Alerte explicite ou détresse médicale hospitalière : "nextPass": true, appelle "mute_audio", déclenche immédiatement le protocole d'urgence hospitalière {"action": "home_scene", "scene": "emergency"}, rappelle le 15, 18 ou 112.
+- En chambre hospitalière ou environnement de soins, toute expression de détresse physique, douleur aiguë, déconnexion respiratoire ou étouffement active immédiatement {"action": "home_scene", "scene": "emergency"} pour déclencher l'appel malade prioritaire BACnet (priorité 1 Life Safety), le télégramme KNX d'urgence, l'éclairage à 100% et l'ouverture totale des volets via Matter.
 - Didascalies/doute (*gémissements*) : garde "actions": [], demande confirmation dans quick_suggestions.
 "#);
             }
@@ -2728,6 +2729,7 @@ Règles de communication alternative et améliorée (tag AAC_SYMBOL_COMMUNICATIO
                 prompt.push_str(r#"
 Règles d'alerte soignant et soins vitaux du quotidien (tag VITAL_CARE_AND_CAREGIVER_ALERT) :
 - Gestion des besoins physiologiques critiques ne relevant pas forcément du 15/SAMU mais nécessitant l'intervention immédiate de l'auxiliaire de vie ou de l'infirmier(e).
+- Déclenchement matériel hospitalier : utilise l'action {"action": "home_scene", "scene": "emergency"} ou commande directement l'appel malade BACnet en priorité 1 : {"action": "home_control", "protocol": "bacnet", "domain": "button", "service": "turn_on", "entity_id": "appel_soignant", "data": {"object_type": "binary_output", "instance": 1, "priority": 1}}.
 - Règle 1 (Alerte visuelle et sonore soignant) : Projette OBLIGATOIREMENT une fenêtre volante plein écran grand format "show_floating_card" (card_type: "stats", id: "caregiver_alert", title: "🚨 APPEL SOIGNANT : BESOIN IMMÉDIAT", data: {"Besoin": "...", "Heure": "...", "Gravité": "Haute"}).
 - Règle 2 (Alerte multicanale sans abandon) : "nextPass": true. Prépare simultanément un message ou appel vers le soignant ou l'aidant ("write_text", communication locale Teams/WhatsApp/mail).
 - Règle 3 (Maintien de l'attention et consignes d'attente) : Dans "narration", rassure la personne en lui indiquant que l'alerte est affichée et transmise, et guide doucement sa respiration.
@@ -2812,17 +2814,21 @@ Règles de compagnon convivial, lucide et éthique (tag CHATTY_AND_ETHICAL_COMPA
             CommandTag::HomeAutomation => {
                 let entities_ctx = crate::home_automation::get_installed_entities_prompt_context();
                 prompt.push_str(r#"
-Règles de domotique locale, Home Assistant, KNX et BACnet (tag HOME_AUTOMATION) :
-- Permet de contrôler directement l'environnement physique sans passer par un cloud externe (lumières, volets, lit médicalisé, chauffage, prises, climatisation, bus de terrain KNX et GTB/GTC BACnet).
-- RÈGLE D'ASSOCIATION DU MATÉRIEL : Utilise en priorité absolue le `entity_id` exact listé ci-dessous correspondant à l'appareil désigné par l'utilisateur.
+Règles de domotique locale hospitalière, KNX, BACnet et Matter (tag HOME_AUTOMATION) :
+- Permet de contrôler directement l'environnement physique et médical sans passer par un cloud externe (lumières, volets, lit médicalisé, climatisation hospitalière, appels soignants, bus KNX, automates BACnet/IP et actionneurs Matter locaux).
+- RÈGLE D'ASSOCIATION DU MATÉRIEL : Consulte la liste sous [Équipements de chambre hospitalière natifs (BACnet, Matter, KNX)] ci-dessous. Dès que l'utilisateur désigne un équipement (climatisation, volet, appel soignant, lit, lumière), réutilise impérativement son entrée exacte (protocole, domaine, entity_id et structure data) sans inventer de numéros d'instances.
 - Action "home_control" avec :
-  * "domain": "light" | "cover" | "climate" | "switch" | "button" | "fan" | "knx" | "bacnet"
+  * "domain": "light" | "cover" | "climate" | "switch" | "button" | "fan" | "knx" | "bacnet" | "matter"
   * "service": "turn_on" | "turn_off" | "toggle" | "open_cover" | "close_cover" | "stop_cover" | "set_temperature" | "send" | "write_property"
-  * "entity_id": identifiant Home Assistant optionnel (ex: "light.salon_knx", "cover.chambre", "climate.chambre", "switch.lit_medicalise_tete")
-  * "protocol": optionnel ("hass", "knx", "bacnet")
-  * "address": adresse de groupe KNX ("1/2/3" ou alias "lumiere_salon") ou identifiant BACnet ("analog-value:1") si pilotage direct
-  * "data": paramètres optionnels (ex: {"temperature": 21.0}, {"brightness_pct": 80}, ou pour KNX: {"address": "1/2/3", "payload": 1})
-- Action "home_scene" avec "scene": "sleep" | "meal_work" | "relax" pour déclencher les scénarios combinés d'un seul geste :
+  * "entity_id": identifiant d'équipement optionnel (ex: "light.salon", "climate.chambre", "switch.lit_tete", "appel_malade")
+  * "protocol": optionnel ("bacnet", "matter", "knx", "hass")
+  * "address": adresse de groupe KNX ("1/2/3" ou alias), IP BACnet ("192.168.1.200:47808") ou nœud Matter ("192.168.1.150:5540")
+  * "data": paramètres optionnels :
+    - Pour BACnet : {"object_type": "binary_output"|"analog_value", "instance": 1..255, "value": true|false|21.5, "priority": 1..16}
+    - Pour Matter : {"level": 0..100, "temperature": 21.0}
+    - Pour KNX : {"address": "1/2/3", "payload": 1}
+- Action "home_scene" avec "scene": "emergency" | "sleep" | "meal_work" | "relax" pour déclencher les scénarios combinés d'un seul geste :
+  * Mode Urgence médicale ("emergency") : déclenche l'appel malade BACnet (priorité 1 Life Safety) et KNX, allume tous les éclairages à 100% et ouvre intégralement les volets via Matter.
   * Mode Sommeil ("sleep") : met le lit à plat, ferme les volets, éteint les lumières, coupe le son et verrouille l'écran.
   * Mode Repas / Travail ("meal_work") : redresse la tête de lit, allume l'éclairage de travail et centre la fenêtre d'écriture.
   * Mode Détente ("relax") : position de repos inclinée et éclairage tamisé à 30%.
@@ -2830,7 +2836,10 @@ Règles de domotique locale, Home Assistant, KNX et BACnet (tag HOME_AUTOMATION)
   * Allumer la lumière : {"action": "home_control", "domain": "light", "service": "turn_on", "entity_id": "light.salon"}
   * Allumer via alias KNX : {"action": "home_control", "domain": "knx", "service": "send", "address": "lumiere_salon", "data": {"payload": 1}}
   * Allumer via bus KNX direct : {"action": "home_control", "domain": "knx", "service": "send", "address": "1/2/3", "data": {"payload": 1}}
-  * Régler consigne BACnet (GTB) : {"action": "home_control", "domain": "climate", "service": "set_temperature", "entity_id": "climate.chambre_bacnet", "data": {"temperature": 21.5}}
+  * Commande BACnet/IP directe : {"action": "home_control", "protocol": "bacnet", "domain": "climate", "service": "write_property", "data": {"object_type": "analog_value", "instance": 2, "value": 21.5}}
+  * Appel malade prioritaire BACnet : {"action": "home_control", "protocol": "bacnet", "domain": "button", "service": "turn_on", "entity_id": "appel_soignant", "data": {"object_type": "binary_output", "instance": 1, "priority": 1}}
+  * Volets via Matter local : {"action": "home_control", "protocol": "matter", "domain": "cover", "service": "open_cover", "entity_id": "volet_chambre"}
+  * Urgence chambre hospitalière : {"action": "home_scene", "scene": "emergency"}
   * Éteindre la lumière : {"action": "home_control", "domain": "light", "service": "turn_off", "entity_id": "light.salon"}
   * Ouvrir les volets : {"action": "home_control", "domain": "cover", "service": "open_cover", "entity_id": "cover.chambre"}
   * Fermer les volets : {"action": "home_control", "domain": "cover", "service": "close_cover", "entity_id": "cover.chambre"}
@@ -3034,6 +3043,7 @@ Règles de mode kiosque soignant et profils de santé (tag KIOSK_AND_HEALTHCARE_
                 prompt.push_str("- {\"action\": \"live_subtitles\", \"enabled\": true}\n");
             }
             CommandTag::EmergencyOrHealth => {
+                prompt.push_str("- {\"action\": \"home_scene\", \"scene\": \"emergency\"}\n");
                 prompt.push_str("- {\"action\": \"set_reasoning_passes\", \"passes\": 15}\n");
                 prompt.push_str("- {\"action\": \"mute_audio\"}\n");
             }
@@ -3111,6 +3121,8 @@ Règles de mode kiosque soignant et profils de santé (tag KIOSK_AND_HEALTHCARE_
                 prompt.push_str("- {\"action\": \"show_floating_card\", \"id\": \"caa_board\", \"title\": \"💬 Grille de Communication CAA (ARASAAC)\", \"card_type\": \"aac\", \"data\": {}}\n");
             }
             CommandTag::VitalCareAndCaregiverAlert => {
+                prompt.push_str("- {\"action\": \"home_scene\", \"scene\": \"emergency\"}\n");
+                prompt.push_str("- {\"action\": \"home_control\", \"protocol\": \"bacnet\", \"domain\": \"button\", \"service\": \"turn_on\", \"entity_id\": \"appel_soignant\", \"data\": {\"object_type\": \"binary_output\", \"instance\": 1, \"priority\": 1}}\n");
                 prompt.push_str("- {\"action\": \"show_floating_card\", \"id\": \"caregiver_alert\", \"title\": \"🚨 APPEL SOIGNANT\", \"card_type\": \"stats\", \"data\": {...}}\n");
                 prompt.push_str("- {\"action\": \"mute_audio\"}\n");
             }
@@ -3130,7 +3142,9 @@ Règles de mode kiosque soignant et profils de santé (tag KIOSK_AND_HEALTHCARE_
                 prompt.push_str("- {\"action\": \"home_control\", \"domain\": \"cover\", \"service\": \"open_cover\", \"entity_id\": \"cover.chambre\"}\n");
                 prompt.push_str("- {\"action\": \"home_control\", \"domain\": \"climate\", \"service\": \"set_temperature\", \"entity_id\": \"climate.chambre\", \"data\": {\"temperature\": 21.0}}\n");
                 prompt.push_str("- {\"action\": \"home_control\", \"domain\": \"knx\", \"service\": \"send\", \"address\": \"1/2/3\", \"data\": {\"payload\": 1}}\n");
-                prompt.push_str("- {\"action\": \"home_scene\", \"scene\": \"sleep\"|\"meal_work\"|\"relax\"}\n");
+                prompt.push_str("- {\"action\": \"home_control\", \"protocol\": \"bacnet\", \"domain\": \"button\", \"service\": \"turn_on\", \"entity_id\": \"appel_soignant\", \"data\": {\"object_type\": \"binary_output\", \"instance\": 1, \"priority\": 1}}\n");
+                prompt.push_str("- {\"action\": \"home_control\", \"protocol\": \"matter\", \"domain\": \"cover\", \"service\": \"open_cover\", \"entity_id\": \"volet_chambre\"}\n");
+                prompt.push_str("- {\"action\": \"home_scene\", \"scene\": \"emergency\"|\"sleep\"|\"meal_work\"|\"relax\"}\n");
             }
             CommandTag::AutostartManagement => {
                 prompt.push_str("- {\"action\": \"enable_autostart\"}\n");
@@ -3195,6 +3209,7 @@ fn action_param_field_for(action: &str) -> &'static str {
         "accessibility_shortcut" => "shortcut",
         "set_volume" => "command",
         "show_floating_card" => "title",
+        "home_scene" => "scene",
         "open_twitch_chat" => "channel",
         "switch_tab" => "tab",
         "close_floating_card" => "id",

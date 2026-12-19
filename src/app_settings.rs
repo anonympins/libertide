@@ -4180,6 +4180,42 @@ impl OverlayApp {
                                             theme,
                                         ).on_hover_text(t!("home_automation.knx_tooltip"));
 
+                                        ui.add_space(6.0);
+                                        ui.label(egui::RichText::new("Automate BACnet/IP de chambre hospitalière").size(11.0).color(Color32::WHITE).strong());
+                                        ui.add_space(2.0);
+                                        let mut bacnet_ip = ui.data_mut(|d| d.get_temp::<String>(egui::Id::NULL.with("temp_bacnet_ip")))
+                                            .unwrap_or_else(crate::home_automation::get_bacnet_gateway_ip);
+                                        render_accessible_input(
+                                            ui,
+                                            egui::Id::NULL.with("bacnet_gateway_input_field"),
+                                            &mut bacnet_ip,
+                                            "192.168.1.200:47808",
+                                            false,
+                                            Some(ui.available_width().max(240.0)),
+                                            None,
+                                            false,
+                                            theme,
+                                        );
+                                        ui.data_mut(|d| d.insert_temp(egui::Id::NULL.with("temp_bacnet_ip"), bacnet_ip.clone()));
+
+                                        ui.add_space(6.0);
+                                        ui.label(egui::RichText::new("Nœud Matter / Thread local").size(11.0).color(Color32::WHITE).strong());
+                                        ui.add_space(2.0);
+                                        let mut matter_ip = ui.data_mut(|d| d.get_temp::<String>(egui::Id::NULL.with("temp_matter_ip")))
+                                            .unwrap_or_else(crate::home_automation::get_matter_device_ip);
+                                        render_accessible_input(
+                                            ui,
+                                            egui::Id::NULL.with("matter_device_input_field"),
+                                            &mut matter_ip,
+                                            "192.168.1.150:5540",
+                                            false,
+                                            Some(ui.available_width().max(240.0)),
+                                            None,
+                                            false,
+                                            theme,
+                                        );
+                                        ui.data_mut(|d| d.insert_temp(egui::Id::NULL.with("temp_matter_ip"), matter_ip.clone()));
+
                                         if let Some(ref feedback) = self.hass_status_feedback {
                                             ui.add_space(4.0);
                                             let fb_low = feedback.to_lowercase();
@@ -4218,6 +4254,8 @@ impl OverlayApp {
                                                 let url = self.hass_url_input.trim();
                                                 let token = self.hass_token_input.trim();
                                                 let knx_ip = self.knx_gateway_input.trim();
+                                                let _ = crate::home_automation::set_bacnet_gateway_ip(&bacnet_ip);
+                                                let _ = crate::home_automation::set_matter_device_ip(&matter_ip);
                                                 let _ = crate::home_automation::set_knx_gateway_ip(knx_ip);
                                                 match crate::home_automation::set_home_assistant_config(url, token) {
                                                     Ok(()) => {
