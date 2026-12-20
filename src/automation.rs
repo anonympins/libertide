@@ -6,6 +6,8 @@ use std::time::{Duration, Instant};
 pub use crate::scheduler::*;
 pub use crate::autostart::*;
 pub use crate::clipboard::*;
+#[cfg(windows)]
+use crate::overlay::get_window_title;
 
 pub use crate::action_history::*;
 use crate::fs_util::{
@@ -37,7 +39,8 @@ use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPRO
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationElement,
     IUIAutomationTextPattern,
-    IUIAutomationValuePattern, TreeScope_Descendants,
+    IUIAutomationValuePattern, TreeScope_Descendants, UIA_DocumentControlTypeId,
+    UIA_EditControlTypeId,
     UIA_TextPatternId,
     UIA_ValuePatternId,
 };
@@ -58,6 +61,8 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 #[cfg(windows)]
 const CREATE_NEW_CONSOLE: u32 = 0x00000010;
+#[cfg(windows)]
+const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 #[cfg(target_os = "macos")]
 #[link(name = "ApplicationServices", kind = "framework")]
@@ -1021,6 +1026,89 @@ pub fn spawn_targets_worker(
         .expect("Échec du lancement du worker de ciblage des numéros");
 }
 
+/// Déclenche l'affichage immédiat des badges OCR dès l'arrivée sur la fenêtre,
+/// puis enrichit l'affichage en tâche de fond avec Qwen VLM.
+#[cfg(windows)]
+pub fn
+trigger_window_scan_async(hwnd: HWND) {
+    if hwnd.0.is_null() || is_window_hung(hwnd) {
+        return;
+    }
+
+    let hwnd_raw = hwnd.0 as isize;
+    let epoch = SCAN_EPOCH.fetch_add(1, Ordering::SeqCst) + 1;
+
+    std::thread::Builder::new()
+        .name("fast_window_ocr_scan".to_string())
+        .spawn(move || {
+            std::thread::sleep(Duration::from_millis(40));
+            let hwnd = HWND(hwnd_raw as _);
+            if SCAN_EPOCH.load(Ordering::SeqCst) != epoch {
+                return;
+            }
+
+            // 1. Passe immédiate : UIA + OCR local direct
+            let targets = collect_numbered_targets_for_window(hwnd);
+            let mut targets = targets;
+            deduplicate_and_merge_targets(&mut targets);
+            if SCAN_EPOCH.load(Ordering::SeqCst) != epoch {
+                return;
+            }
+
+            if !targets.is_empty() {
+                if SWITCH_HOOK_ENABLED.load(Ordering::Relaxed) {
+                    draw_screen_numbered_badges(&targets, 1.0, None);
+                    trigger_repaint();
+                }
+                if crate::audio_player::is_auditory_beacon_map_enabled() {
+                    crate::window_util::trigger_screen_auditory_beacon_sweep(&targets);
+                }
+            }
+
+            // 2. Passe en arrière-plan : Qwen VLM pour les zones et canvas
+            if crate::local_llm::is_vlm_grounding_enabled() || crate::local_llm::is_vlm_ready() {
+                let hwnd_val = hwnd_raw;
+                let mut base_targets = targets;
+
+                std::thread::Builder::new()
+                    .name("vlm_grounding_async_window".to_string())
+                    .spawn(move || {
+                        let hwnd = HWND(hwnd_val as _);
+                        let mut r = RECT::default();
+                        let rect = if unsafe { GetWindowRect(hwnd, &mut r).is_ok() } {
+                            [r.left, r.top, r.right, r.bottom]
+                        } else {
+                            return;
+                        };
+
+                        if let Some((pixels, w, h)) = crate::ocr::capture_window_rgba(hwnd, rect) {
+                            if SCAN_EPOCH.load(Ordering::SeqCst) != epoch {
+                                return;
+                            }
+
+                            let vlm_targets = crate::ocr::detect_vlm_grounding_targets(&pixels, w, h, rect, &base_targets);
+                            if !vlm_targets.is_empty() && SCAN_EPOCH.load(Ordering::SeqCst) == epoch {
+                                for mut t in vlm_targets {
+                                    let next_index = base_targets.len() + 1;
+                                    t.index = next_index;
+                                    t.value = crate::ocr::visual_zone_color(next_index).to_string();
+                                    t.window_id = Some(hwnd_val);
+                                    base_targets.push(t);
+                                }
+                                deduplicate_and_merge_targets(&mut base_targets);
+                                if SWITCH_HOOK_ENABLED.load(Ordering::Relaxed) {
+                                    draw_screen_numbered_badges(&base_targets, 1.0, None);
+                                    trigger_repaint();
+                                }
+                            }
+                        }
+                    })
+                    .ok();
+            }
+        })
+        .ok();
+}
+
 #[cfg(not(windows))]
 pub fn trigger_window_scan_async_target(_target: &str) {
     let epoch = SCAN_EPOCH.fetch_add(1, Ordering::SeqCst) + 1;
@@ -1743,6 +1831,7 @@ pub static LAST_FOCUSED_CHILD_HWND: Mutex<Option<isize>> = Mutex::new(None);
 pub static LAST_FOCUSED_RECT: Mutex<Option<[i32; 4]>> = Mutex::new(None);
 
 pub static CURRENT_REQUEST_ID: AtomicU64 = AtomicU64::new(0);
+pub static SCAN_EPOCH: AtomicU64 = AtomicU64::new(0);
 pub static IS_EMERGENCY_STOPPED: AtomicBool = AtomicBool::new(false);
 pub static AGENT_BUSY: AtomicBool = AtomicBool::new(false);
 pub static NEXT_PASS: AtomicBool = AtomicBool::new(false);
