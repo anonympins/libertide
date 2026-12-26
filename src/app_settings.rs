@@ -1143,7 +1143,7 @@ impl OverlayApp {
 
                                             ui.add_space(6.0);
                                             let active_installed = local_llm::is_preset_downloaded(active_preset);
-                                            if let Some(dl) = self.active_downloads.iter().find(|d| d.label.contains(active_preset.name) || (!d.label.contains("VL") && !d.label.contains("Grounding") && !d.label.contains("Eye-Tracking") && !d.label.contains("Iris") && !d.label.contains("Whisper"))) {
+                                            if let Some(dl) = self.active_downloads.iter().find(|d| d.label.contains("LLM") || d.label.contains(active_preset.name)) {
                                                 ui.add(egui::ProgressBar::new(dl.percent / 100.0).text(format!("{} - {:.1} % ({:.1} / {:.1} Mo - {:.1} Mo/s)", dl.label, dl.percent, dl.downloaded_mb, dl.total_mb, dl.speed_mb_s)).animate(true));
                                             } else if !active_installed {
                                                 let event_tx_clone = self.event_sender.clone();

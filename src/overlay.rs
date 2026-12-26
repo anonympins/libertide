@@ -391,6 +391,26 @@ static PAUSED_DOWNLOADS: std::sync::LazyLock<std::sync::Mutex<HashSet<String>>> 
     std::sync::LazyLock::new(|| std::sync::Mutex::new(HashSet::new()));
 static CANCELLED_DOWNLOADS: std::sync::LazyLock<std::sync::Mutex<HashSet<String>>> =
     std::sync::LazyLock::new(|| std::sync::Mutex::new(HashSet::new()));
+static RUNNING_DOWNLOADS: std::sync::LazyLock<std::sync::Mutex<HashSet<String>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(HashSet::new()));
+
+pub fn is_download_running(label: &str) -> bool {
+    RUNNING_DOWNLOADS.lock().map_or(false, |set| {
+        set.iter().any(|k| label.contains(k) || k.contains(label))
+    })
+}
+
+pub fn register_download_running(label: &str) {
+    if let Ok(mut set) = RUNNING_DOWNLOADS.lock() {
+        set.insert(label.to_string());
+    }
+}
+
+pub fn unregister_download_running(label: &str) {
+    if let Ok(mut set) = RUNNING_DOWNLOADS.lock() {
+        set.retain(|k| !label.contains(k) && !k.contains(label));
+    }
+}
 
 pub fn is_download_paused(label: &str) -> bool {
     PAUSED_DOWNLOADS.lock().map_or(false, |set| {
@@ -429,17 +449,21 @@ pub fn reset_download_cancel(label: &str) {
 pub fn trigger_model_download_by_label(label: &str, event_tx: Sender<AgentEvent>) {
     if label.contains("Whisper") {
         crate::audio::trigger_whisper_download_and_init(event_tx);
+    } else if label.contains("VL") || label.contains("Grounding") {
+        let p = *crate::local_llm::get_active_vlm_preset();
+        std::thread::spawn(move || {
+            let _ = crate::local_llm::ensure_llama_model_downloaded_for_preset(&p, &event_tx);
+        });
+    } else if label.contains("Clavier") || label.contains("clavier") || label.contains("Keyboard") || label.contains("Prédictif") || label.contains("prédictif") {
+        std::thread::spawn(move || {
+            let _ = crate::virtual_keyboard::ensure_keyboard_model_downloaded(&event_tx);
+        });
     } else if label.contains("LLM") || label.contains("Qwen") || label.contains("Llama") {
         let p = *crate::local_llm::get_active_preset();
         std::thread::spawn(move || {
             if crate::local_llm::ensure_llama_model_downloaded_for_preset(&p, &event_tx).is_ok() {
                 crate::local_llm::init_local_llm();
             }
-        });
-    } else if label.contains("VL") || label.contains("Grounding") {
-        let p = *crate::local_llm::get_active_vlm_preset();
-        std::thread::spawn(move || {
-            let _ = crate::local_llm::ensure_llama_model_downloaded_for_preset(&p, &event_tx);
         });
     }
 }
@@ -509,6 +533,7 @@ pub fn draw_active_downloads_box(
                 }
 
                 let is_paused = is_download_paused(&dl.label);
+                let is_running = is_download_running(&dl.label);
 
                 ui.horizontal(|ui| {
                     ui.label(
@@ -543,7 +568,7 @@ pub fn draw_active_downloads_box(
                         }
 
                         // Bouton pause / reprendre / démarrer
-                        let (pause_icon, pause_tip) = if is_paused || dl.percent <= 0.0 {
+                        let (pause_icon, pause_tip) = if is_paused || !is_running || dl.percent <= 0.0 {
                             ("▶", "Démarrer ou reprendre le téléchargement")
                         } else {
                             ("⏸", "Mettre en pause le téléchargement")
@@ -560,7 +585,7 @@ pub fn draw_active_downloads_box(
                         ).on_hover_text(pause_tip);
 
                         if pause_btn.clicked() {
-                            if dl.percent <= 0.0 && is_paused {
+                            if is_paused || !is_running {
                                 to_start = Some(idx);
                             } else {
                                 to_toggle_pause = Some((idx, !is_paused));
@@ -599,6 +624,7 @@ pub fn draw_active_downloads_box(
     if let Some((idx, paused)) = to_toggle_pause {
         if let Some(dl) = downloads.get(idx) {
             set_download_paused(&dl.label, paused);
+            set_download_paused(&dl.label.replace("Modèle LLM local (", "").replace(')', ""), paused);
             play_earcon(Earcon::Navigation);
         }
     }
@@ -608,6 +634,7 @@ pub fn draw_active_downloads_box(
             let label = dl.label.clone();
             reset_download_cancel(&label);
             set_download_paused(&label, false);
+            set_download_paused(&label.replace("Modèle LLM local (", "").replace(')', ""), false);
             trigger_model_download_by_label(&label, event_tx.clone());
             play_earcon(Earcon::Navigation);
         }
@@ -618,6 +645,7 @@ pub fn draw_active_downloads_box(
             let removed = downloads.remove(idx);
             cancel_download(&removed.label);
             set_download_paused(&removed.label, false);
+            unregister_download_running(&removed.label);
             play_earcon(Earcon::MicClose);
         }
     }
