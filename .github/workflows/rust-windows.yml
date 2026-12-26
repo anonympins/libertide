@@ -145,45 +145,12 @@ jobs:
       - name: Prepare distribution package
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Continue"
+          if (Test-Path dist) { Remove-Item -Recurse -Force dist }
           New-Item -ItemType Directory -Force -Path dist
           Copy-Item "C:/t/x86_64-pc-windows-msvc/release/libertide.exe" dist/
 
-          # 1. Copier toutes les DLLs présentes dans le répertoire release (ort, DirectML, ggml/llama, etc.)
-          Get-ChildItem -Path "C:/t/x86_64-pc-windows-msvc/release" -Filter "*.dll" -File -ErrorAction SilentlyContinue | ForEach-Object {
-            Copy-Item $_.FullName dist/ -Force
-          }
-
-          # 2. Récupérer DirectML.dll et onnxruntime*.dll s'ils ont été déposés dans l'arbre de build
-          Get-ChildItem -Path "C:\t" -Include "DirectML.dll","onnxruntime*.dll" -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object {
-            if (-not (Test-Path "dist/$($_.Name)")) {
-              Copy-Item $_.FullName dist/ -Force
-            }
-          }
-
-          # 3. Embarquer le loader Vulkan (vulkan-1.dll) aux côtés de l'exécutable
-          $vulkanCandidates = @(
-            "C:\Windows\System32\vulkan-1.dll",
-            "$env:VK_SDK_PATH\Bin\vulkan-1.dll",
-            "$env:VULKAN_SDK\Bin\vulkan-1.dll"
-          )
-          $vulkanDll = $vulkanCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
-          if (-not $vulkanDll) {
-            $vulkanDll = (Get-ChildItem -Path "C:\VulkanSDK", "C:\Windows\System32" -Filter "vulkan-1.dll" -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
-          }
-          if ($vulkanDll) {
-            Write-Host "Inclusion du loader Vulkan depuis: $vulkanDll"
-            Copy-Item $vulkanDll "dist\vulkan-1.dll" -Force
-          } else {
-            Write-Warning "vulkan-1.dll introuvable sur le runner !"
-          }
-
-          # 4. Copier les bibliothèques Sherpa
-          $sherpaLib = Get-ChildItem -Path "$env:LOCALAPPDATA\sherpa-rs" -Recurse -Directory -Filter "lib" -ErrorAction SilentlyContinue | Select-Object -First 1
-          if ($sherpaLib) {
-            Copy-Item "$($sherpaLib.FullName)\*.dll" dist/ -ErrorAction SilentlyContinue
-          }
-
-          # 5. Ajouter le script batch de deblocage des fichiers (suppression du Mark of the Web)
+          # 0. Ajouter immédiatement le script batch de déblocage
           $debloquerBat = @(
             '@echo off',
             'cd /d "%~dp0"',
@@ -194,12 +161,54 @@ jobs:
           )
           Set-Content -Path "dist/run-libertide.bat" -Value $debloquerBat -Encoding ascii
 
+          # 1. Copier toutes les DLLs présentes dans le répertoire release (ort, DirectML, ggml/llama, etc.)
+          Get-ChildItem -Path "C:\t\x86_64-pc-windows-msvc\release" -Filter "*.dll" -File -ErrorAction SilentlyContinue | ForEach-Object {
+            Copy-Item $_.FullName dist/ -Force
+          }
+
+          # 2. Récupérer DirectML.dll et onnxruntime*.dll dans tout l'arbre de build C:\t
+          Get-ChildItem -Path "C:\t" -Recurse -File -ErrorAction SilentlyContinue | Where-Object {
+            $_.Name -like "DirectML*.dll" -or $_.Name -like "onnxruntime*.dll"
+          } | ForEach-Object {
+            if (-not (Test-Path "dist/$($_.Name)")) {
+              Write-Host "Inclusion DLL runtime: $($_.FullName)"
+              Copy-Item $_.FullName dist/ -Force
+            }
+          }
+
+          # 3. Embarquer le loader Vulkan (vulkan-1.dll) aux côtés de l'exécutable
+          $vulkanDll = $null
+          $vulkanSearchDirs = @($env:VK_SDK_PATH, $env:VULKAN_SDK, "C:\VulkanSDK", "C:\Windows\System32") | Where-Object { $_ -and (Test-Path $_) }
+          foreach ($dir in $vulkanSearchDirs) {
+            $candidate = Get-ChildItem -Path $dir -Filter "vulkan-1.dll" -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($candidate) {
+              $vulkanDll = $candidate.FullName
+              break
+            }
+          }
+
+          if ($vulkanDll) {
+            Write-Host "Inclusion du loader Vulkan depuis: $vulkanDll"
+            Copy-Item $vulkanDll "dist/vulkan-1.dll" -Force
+          } else {
+            Write-Warning "vulkan-1.dll introuvable sur le runner !"
+          }
+
+          # 4. Copier les bibliothèques Sherpa
+          $sherpaLib = Get-ChildItem -Path "$env:LOCALAPPDATA\sherpa-rs" -Recurse -Directory -Filter "lib" -ErrorAction SilentlyContinue | Select-Object -First 1
+          if ($sherpaLib -and (Test-Path $sherpaLib.FullName)) {
+            Copy-Item "$($sherpaLib.FullName)\*.dll" dist/ -ErrorAction SilentlyContinue
+          }
+
           if (Test-Path README.md) { Copy-Item README.md dist/ }
           if (Test-Path LICENSE) { Copy-Item LICENSE dist/ }
           # Exclusion stricte des modèles neuronaux volumineux
           if (Test-Path dist/models) { Remove-Item -Recurse -Force dist/models }
           Get-ChildItem -Path dist -Include "*.onnx","*.bin","*.gguf","*.tflite","*.tar.bz2","*.tmp" -Recurse -ErrorAction SilentlyContinue | Remove-Item -Force
-          Compress-Archive -Path dist/* -DestinationPath "libertide-windows-x64.zip"
+
+          Write-Host "Contenu final du paquet dist :"
+          Get-ChildItem -Path dist | Select-Object Name, Length
+          Compress-Archive -Path dist/* -DestinationPath "libertide-windows-x64.zip" -Force
 
       - name: Prune target directory before caching
         shell: pwsh
