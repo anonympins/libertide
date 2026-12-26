@@ -493,6 +493,24 @@ impl OverlayApp {
             println!("[Vault] Ouverture directe demandée pour : {}", v_path.display());
         }
 
+        let initial_settings_tab = std::env::var("SETTINGS_TAB")
+            .ok()
+            .or_else(|| read_env_var_from_file(".env", "SETTINGS_TAB"))
+            .map(|s| match s.trim().to_lowercase().as_str() {
+                "accessibility" | "a11y" => SettingsTab::Accessibility,
+                "voice" => SettingsTab::Voice,
+                "theme" => SettingsTab::Theme,
+                "language" | "lang" => SettingsTab::Language,
+                "macros" | "macro" => SettingsTab::Macros,
+                "devices" | "device" => SettingsTab::Devices,
+                "keybindings" | "keys" => SettingsTab::Keybindings,
+                "profiles" | "vault" | "profile" => SettingsTab::Profiles,
+                "home_automation" | "home" | "domotique" => SettingsTab::HomeAutomation,
+                "credits" => SettingsTab::Credits,
+                _ => SettingsTab::LlmProvider,
+            })
+            .unwrap_or(SettingsTab::LlmProvider);
+
         let mut app = Self {
             status: AgentStatus::Idle,
             chat_history: vec![ChatEntry {
@@ -541,7 +559,7 @@ impl OverlayApp {
             voice_guide_rx: None,
             llm_config: llm_config.clone(),
             theme,
-            settings_tab: if open_vault_modal { SettingsTab::Profiles } else { SettingsTab::LlmProvider },
+            settings_tab: if open_vault_modal { SettingsTab::Profiles } else { initial_settings_tab },
             dwell_state: DwellState::new_with_delay(dwell_millis, dwell_activation_ms),
             enter_was_physically_down: false,
             last_eye_click_time: Instant::now() - Duration::from_secs(1),

@@ -304,6 +304,25 @@ impl OverlayApp {
         std::env::set_var("THEME", theme.key());
     }
 
+    pub fn set_settings_tab(&mut self, tab: SettingsTab) {
+        self.settings_tab = tab;
+        let key = match tab {
+            SettingsTab::LlmProvider => "llm",
+            SettingsTab::Accessibility => "accessibility",
+            SettingsTab::Voice => "voice",
+            SettingsTab::Theme => "theme",
+            SettingsTab::Language => "language",
+            SettingsTab::Macros => "macros",
+            SettingsTab::Devices => "devices",
+            SettingsTab::Keybindings => "keybindings",
+            SettingsTab::Profiles => "profiles",
+            SettingsTab::HomeAutomation => "home_automation",
+            SettingsTab::Credits => "credits",
+        };
+        let _ = write_env_var_to_file(".env", "SETTINGS_TAB", key);
+        std::env::set_var("SETTINGS_TAB", key);
+    }
+
     pub fn reset_disability_parameters_to_default(&mut self, ctx: &egui::Context) {
         self.set_theme(AppTheme::CyberCyan);
         self.set_zoom_factor(1.0);
@@ -663,7 +682,7 @@ impl OverlayApp {
                                 };
                                 let is_llm_key = make_widget_accessible_and_activated(ui, &tab_llm, theme.accent);
                                 if llm_activated || is_llm_key {
-                                    self.settings_tab = SettingsTab::LlmProvider;
+                                    self.set_settings_tab(SettingsTab::LlmProvider);
                                 }
 
                                 let is_a11y_active = self.settings_tab == SettingsTab::Accessibility;
@@ -678,10 +697,10 @@ impl OverlayApp {
                                 let is_a11y_key = make_widget_accessible_and_activated(ui, &tab_a11y, theme.accent);
                                 if !is_a11y_active {
                                     if apply_dwell_to_response(ui, &mut self.dwell_state, tab_a11y_id, &tab_a11y) || is_a11y_key {
-                                        self.settings_tab = SettingsTab::Accessibility;
+                                        self.set_settings_tab(SettingsTab::Accessibility);
                                     }
                                 } else if tab_a11y.clicked() || is_a11y_key {
-                                    self.settings_tab = SettingsTab::Accessibility;
+                                    self.set_settings_tab(SettingsTab::Accessibility);
                                 }
 
                                 let is_voice_active = self.settings_tab == SettingsTab::Voice;
@@ -700,7 +719,7 @@ impl OverlayApp {
                                 };
                                 let is_voice_key = make_widget_accessible_and_activated(ui, &tab_voice, theme.accent);
                                 if voice_activated || is_voice_key {
-                                    self.settings_tab = SettingsTab::Voice;
+                                    self.set_settings_tab(SettingsTab::Voice);
                                     self.voice_status_feedback = None;
                                 }
 
@@ -720,7 +739,7 @@ impl OverlayApp {
                                 };
                                 let is_theme_key = make_widget_accessible_and_activated(ui, &tab_theme, theme.accent);
                                 if theme_activated || is_theme_key {
-                                    self.settings_tab = SettingsTab::Theme;
+                                    self.set_settings_tab(SettingsTab::Theme);
                                 }
 
                                 let is_lang_active = self.settings_tab == SettingsTab::Language;
@@ -739,7 +758,7 @@ impl OverlayApp {
                                 };
                                 let is_lang_key = make_widget_accessible_and_activated(ui, &tab_lang, theme.accent);
                                 if lang_activated || is_lang_key {
-                                    self.settings_tab = SettingsTab::Language;
+                                    self.set_settings_tab(SettingsTab::Language);
                                 }
 
                                 let is_macro_active = self.settings_tab == SettingsTab::Macros;
@@ -758,7 +777,7 @@ impl OverlayApp {
                                 };
                                 let is_macro_key = make_widget_accessible_and_activated(ui, &tab_macro, theme.accent);
                                 if macro_activated || is_macro_key {
-                                    self.settings_tab = SettingsTab::Macros;
+                                    self.set_settings_tab(SettingsTab::Macros);
                                 }
 
                                 let is_devices_active = self.settings_tab == SettingsTab::Devices;
@@ -777,7 +796,7 @@ impl OverlayApp {
                                 };
                                 let is_devices_key = make_widget_accessible_and_activated(ui, &tab_devices, theme.accent);
                                 if devices_activated || is_devices_key {
-                                    self.settings_tab = SettingsTab::Devices;
+                                    self.set_settings_tab(SettingsTab::Devices);
                                     self.refresh_devices();
                                 }
 
@@ -797,7 +816,7 @@ impl OverlayApp {
                                 };
                                 let is_keybinds_key = make_widget_accessible_and_activated(ui, &tab_keybinds, theme.accent);
                                 if keybinds_activated || is_keybinds_key {
-                                    self.settings_tab = SettingsTab::Keybindings;
+                                    self.set_settings_tab(SettingsTab::Keybindings);
                                 }
 
                                 let is_vault_active = self.settings_tab == SettingsTab::Profiles;
@@ -809,7 +828,7 @@ impl OverlayApp {
                                         .strong(),
                                 );
                                 if tab_vault.clicked() {
-                                    self.settings_tab = SettingsTab::Profiles;
+                                    self.set_settings_tab(SettingsTab::Profiles);
                                     self.detected_usb_vaults = crate::fs_util::scan_removable_drives_for_vaults();
                                 }
 
@@ -829,7 +848,7 @@ impl OverlayApp {
                                 };
                                 let is_home_key = make_widget_accessible_and_activated(ui, &tab_home, theme.accent);
                                 if home_activated || is_home_key {
-                                    self.settings_tab = SettingsTab::HomeAutomation;
+                                    self.set_settings_tab(SettingsTab::HomeAutomation);
                                     self.hass_url_input = crate::home_automation::get_home_assistant_url();
                                     self.hass_token_input = crate::home_automation::get_home_assistant_token();
                                     self.knx_gateway_input = crate::home_automation::get_knx_gateway_ip();
@@ -863,7 +882,7 @@ impl OverlayApp {
                                     tab_credits.clicked()
                                 };
                                 if credits_activated || make_widget_accessible_and_activated(ui, &tab_credits, theme.accent) {
-                                    self.settings_tab = SettingsTab::Credits;
+                                    self.set_settings_tab(SettingsTab::Credits);
                                 }
                             });
                         });

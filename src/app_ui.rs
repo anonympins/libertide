@@ -3726,7 +3726,6 @@ impl OverlayApp {
                                     })
                                 });
                                 if settings_resp.clicked() || settings_dwell || is_settings_key {
-                                    self.settings_tab = SettingsTab::LlmProvider;
                                     self.show_api_key_modal = true;
                                     self.sync_modal_inputs_for_provider(self.llm_config.provider);
                                     self.api_key_error = None;
