@@ -361,6 +361,10 @@ impl OverlayApp {
             ctx.request_repaint();
             match event {
                 AgentEvent::DownloadProgress { label, percent, downloaded_mb, total_mb, speed_mb_s } => {
+                    if crate::overlay::is_download_cancelled(&label) {
+                        self.active_downloads.retain(|d| !d.label.contains(&label) && !label.contains(&d.label));
+                        return;
+                    }
                     if percent >= 100.0 {
                         let found_pos = self.active_downloads.iter().position(|d| d.label == label)
                             .or_else(|| {

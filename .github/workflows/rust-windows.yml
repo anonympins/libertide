@@ -156,8 +156,9 @@ jobs:
             'cd /d "%~dp0"',
             'echo Deblocage des fichiers telecharges (libertide.exe et DLLs)...',
             'powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "Get-ChildItem -Path ''%~dp0'' -Recurse | Unblock-File"',
-            'echo Termine !',
-            'pause'
+            'echo Lancement de libertide...',
+            'start "" "%~dp0libertide.exe"',
+            'exit /b 0'
           )
           Set-Content -Path "dist/run-libertide.bat" -Value $debloquerBat -Encoding ascii
 

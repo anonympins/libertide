@@ -1271,6 +1271,8 @@ fn ensure_model_downloaded(event_tx: &Sender<AgentEvent>) -> Result<PathBuf, Str
     }
 
     let url = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin";
+    crate::overlay::register_download_running("Whisper");
+    crate::overlay::reset_download_cancel("Whisper");
     let _ = event_tx.send(AgentEvent::SilentNarration(
         "⏳ Téléchargement du modèle vocal Whisper (148 Mo) en arrière-plan...".into(),
     ));
@@ -1282,14 +1284,40 @@ fn ensure_model_downloaded(event_tx: &Sender<AgentEvent>) -> Result<PathBuf, Str
 
     rt.block_on(async {
         use tokio::io::AsyncWriteExt;
+        let mut existing_bytes = 0u64;
+        if let Ok(meta) = tokio::fs::metadata(&temp_path_clone).await {
+            existing_bytes = meta.len();
+        }
+
         let client = reqwest::Client::new();
-        let mut res = client.get(url).send().await.map_err(|e| e.to_string())?;
-        if !res.status().is_success() {
+        let mut req = client.get(url);
+        if existing_bytes > 0 {
+            req = req.header("Range", format!("bytes={existing_bytes}-"));
+        }
+        let mut res = req.send().await.map_err(|e| e.to_string())?;
+        if !res.status().is_success() && res.status() != reqwest::StatusCode::PARTIAL_CONTENT {
             return Err(format!("Erreur HTTP: {}", res.status()));
         }
-        let total_bytes = res.content_length().unwrap_or(0);
-        let mut file = tokio::fs::File::create(&temp_path_clone).await.map_err(|e| e.to_string())?;
-        let mut downloaded: u64 = 0;
+
+        let is_partial = res.status() == reqwest::StatusCode::PARTIAL_CONTENT;
+        let total_bytes = if is_partial {
+            existing_bytes + res.content_length().unwrap_or(0)
+        } else {
+            existing_bytes = 0;
+            res.content_length().unwrap_or(0)
+        };
+
+        let mut file = if is_partial && existing_bytes > 0 {
+            tokio::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&temp_path_clone)
+                .await
+                .map_err(|e| e.to_string())?
+        } else {
+            tokio::fs::File::create(&temp_path_clone).await.map_err(|e| e.to_string())?
+        };
+        let mut downloaded: u64 = existing_bytes;
         let start_time = Instant::now();
         let mut last_update = Instant::now();
 
@@ -1297,12 +1325,16 @@ fn ensure_model_downloaded(event_tx: &Sender<AgentEvent>) -> Result<PathBuf, Str
             if crate::overlay::is_download_cancelled("Whisper") {
                 drop(file);
                 let _ = tokio::fs::remove_file(&temp_path_clone).await;
+                crate::overlay::reset_download_cancel("Whisper");
+                crate::overlay::unregister_download_running("Whisper");
                 return Err("Téléchargement annulé par l'utilisateur".to_string());
             }
             while crate::overlay::is_download_paused("Whisper") {
                 if crate::overlay::is_download_cancelled("Whisper") {
                     drop(file);
                     let _ = tokio::fs::remove_file(&temp_path_clone).await;
+                    crate::overlay::reset_download_cancel("Whisper");
+                    crate::overlay::unregister_download_running("Whisper");
                     return Err("Téléchargement annulé par l'utilisateur".to_string());
                 }
                 tokio::time::sleep(Duration::from_millis(200)).await;
@@ -1333,6 +1365,7 @@ fn ensure_model_downloaded(event_tx: &Sender<AgentEvent>) -> Result<PathBuf, Str
             }
         }
         file.flush().await.map_err(|e| e.to_string())?;
+        crate::overlay::unregister_download_running("Whisper");
         let total_mb = total_bytes as f32 / (1024.0 * 1024.0);
         let downloaded_mb = downloaded as f32 / (1024.0 * 1024.0);
         let _ = event_tx_clone.send(AgentEvent::DownloadProgress {
@@ -1345,6 +1378,7 @@ fn ensure_model_downloaded(event_tx: &Sender<AgentEvent>) -> Result<PathBuf, Str
         Ok::<(), String>(())
     })?;
 
+    crate::overlay::unregister_download_running("Whisper");
     std::fs::rename(&temp_path, &model_path).map_err(|e| format!("Échec renommage modèle GGML: {e}"))?;
     Ok(model_path)
 }

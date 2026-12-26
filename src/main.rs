@@ -646,22 +646,37 @@ impl OverlayApp {
                     });
                     crate::overlay::set_download_paused("Whisper", true);
                 }
+                if !virtual_keyboard::is_keyboard_model_installed() {
+                    let kb_label = "Modèle de langage local (Qwen 0.5B)".to_string();
+                    initial_downloads.push(ActiveDownloadState {
+                        label: kb_label.clone(),
+                        percent: 0.0,
+                        downloaded_mb: 0.0,
+                        total_mb: 398.0,
+                        speed_mb_s: 0.0,
+                    });
+                    crate::overlay::set_download_paused(&kb_label, true);
+                }
                 if llm_config.provider == LlmProvider::Local {
                     let active_preset = local_llm::get_active_preset();
-                    if !local_llm::is_preset_downloaded(active_preset) {
+                    if !local_llm::is_preset_downloaded(active_preset)
+                        && active_preset.filename != virtual_keyboard::KEYBOARD_MODEL_FILENAME
+                    {
                         let mb = if active_preset.size_desc.contains("Go") {
                             active_preset.size_desc.trim_start_matches('~').trim_end_matches(" Go").trim().parse::<f32>().unwrap_or(2.0) * 1024.0
                         } else {
                             active_preset.size_desc.trim_start_matches('~').trim_end_matches(" Mo").trim().parse::<f32>().unwrap_or(1000.0)
                         };
+                        let label = format!("Modèle LLM local ({})", active_preset.name);
                         initial_downloads.push(ActiveDownloadState {
-                            label: format!("Modèle LLM local ({})", active_preset.name),
+                            label: label.clone(),
                             percent: 0.0,
                             downloaded_mb: 0.0,
                             total_mb: mb,
                             speed_mb_s: 0.0,
                         });
-                        crate::overlay::set_download_paused(&active_preset.name, true);
+                        crate::overlay::set_download_paused(&label, true);
+                        crate::overlay::set_download_paused(active_preset.name, true);
                     }
                 }
                 initial_downloads

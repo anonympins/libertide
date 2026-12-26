@@ -772,17 +772,11 @@ pub fn ensure_vlm_loaded_sync(event_tx: Option<&Sender<AgentEvent>>) -> Result<(
         p
     } else {
         let preset = get_active_vlm_preset();
-        println!("[Local VLM] Modèle non trouvé sur le disque. Téléchargement automatique de {}...", preset.name);
-        if let Some(etx) = event_tx {
-            let _ = etx.send(AgentEvent::SilentNarration(format!(
-                "📥 Modèle visuel {} manquant : téléchargement en cours...",
-                preset.name
-            )));
-            ensure_llama_model_downloaded_for_preset(preset, etx)?
-        } else {
-        let (tx, _rx) = std::sync::mpsc::channel();
-        ensure_llama_model_downloaded_for_preset(preset, &tx)?
-        }
+        println!("[Local VLM] Modèle visuel '{}' non présent sur le disque.", preset.name);
+        return Err(format!(
+            "Modèle visuel GGUF '{}' non installé. Vous pouvez le télécharger manuellement dans les réglages.",
+            preset.name
+        ));
     };
 
     // Vérification supplémentaire sous verrou si un autre thread a terminé le chargement entre-temps
@@ -1005,7 +999,7 @@ pub async fn query_vlm_multimodal(
     }
 
     // 2.b : Tentative directe via le moteur Qwen-VL local (LocalLlamaEngine chargé en mémoire vive)
-    if is_vlm_ready() || find_local_vlm_model_file().is_some() || is_vlm_grounding_enabled() {
+    if is_vlm_ready() || find_local_vlm_model_file().is_some() {
         println!("[VLM] Exécution sur le modèle Qwen-VL local...");
         let prompt_owned = prompt.to_string();
         let uris_cloned = unique_uris.clone();
@@ -4668,6 +4662,12 @@ pub fn ensure_llama_model_downloaded_for_preset(
         return Ok(model_path);
     }
 
+    let full_label = format!("Modèle LLM local ({})", preset.name);
+    crate::overlay::register_download_running(&full_label);
+    crate::overlay::register_download_running(preset.name);
+    crate::overlay::reset_download_cancel(&full_label);
+    crate::overlay::reset_download_cancel(preset.name);
+
     let _ = event_tx.send(AgentEvent::SilentNarration(
         format!("⏳ Téléchargement du modèle {} local ({}) en cours...", preset.name, preset.size_desc),
     ));
@@ -4679,6 +4679,7 @@ pub fn ensure_llama_model_downloaded_for_preset(
     let event_tx_clone = event_tx.clone();
     let hf_url = preset.hf_url.to_string();
     let temp_path_thread = temp_path.clone();
+    let full_label_thread = full_label.clone();
     let preset_name = preset.name.to_string();
 
     let download_handle = std::thread::spawn(move || -> Result<(), String> {
@@ -4694,7 +4695,16 @@ pub fn ensure_llama_model_downloaded_for_preset(
         rt.block_on(async {
             use tokio::io::AsyncWriteExt;
 
+            let mut existing_bytes = 0u64;
+            if let Ok(meta) = tokio::fs::metadata(&temp_path_thread).await {
+                existing_bytes = meta.len();
+            }
+
             let mut req = client.get(&hf_url);
+            if existing_bytes > 0 {
+                req = req.header("Range", format!("bytes={existing_bytes}-"));
+            }
+
             let hf_token = crate::fs_util::get_secret("HF_TOKEN")
                 .or_else(|| crate::fs_util::get_secret("HUGGING_FACE_HUB_TOKEN"));
             if let Some(token) = hf_token {
@@ -4704,7 +4714,7 @@ pub fn ensure_llama_model_downloaded_for_preset(
                 }
             }
             let mut res = req.send().await.map_err(|e| e.to_string())?;
-            if !res.status().is_success() {
+            if !res.status().is_success() && res.status() != reqwest::StatusCode::PARTIAL_CONTENT {
                 if res.status().as_u16() == 401 {
                     return Err(format!(
                         "Erreur HTTP 401 (Non autorisé) sur {} : le dépôt requiert une authentification.",
@@ -4714,23 +4724,47 @@ pub fn ensure_llama_model_downloaded_for_preset(
                 return Err(format!("Erreur HTTP: {}", res.status()));
             }
 
-            let total_bytes = res.content_length().unwrap_or(0);
-            let mut file = tokio::fs::File::create(&temp_path_thread).await.map_err(|e| e.to_string())?;
-            let mut downloaded: u64 = 0;
+            let is_partial = res.status() == reqwest::StatusCode::PARTIAL_CONTENT;
+            let total_bytes = if is_partial {
+                existing_bytes + res.content_length().unwrap_or(0)
+            } else {
+                existing_bytes = 0;
+                res.content_length().unwrap_or(0)
+            };
+
+            let mut file = if is_partial && existing_bytes > 0 {
+                tokio::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&temp_path_thread)
+                    .await
+                    .map_err(|e| e.to_string())?
+            } else {
+                tokio::fs::File::create(&temp_path_thread).await.map_err(|e| e.to_string())?
+            };
+            let mut downloaded: u64 = existing_bytes;
             let start_time = Instant::now();
             let mut last_console_update = Instant::now();
 
             let label_check = preset_name.clone();
             while let Some(chunk) = res.chunk().await.map_err(|e| e.to_string())? {
-                if crate::overlay::is_download_cancelled(&label_check) || crate::overlay::is_download_cancelled("LLM") {
+                if crate::overlay::is_download_cancelled(&label_check) || crate::overlay::is_download_cancelled(&full_label_thread) || crate::overlay::is_download_cancelled("LLM") {
                     drop(file);
                     let _ = tokio::fs::remove_file(&temp_path_thread).await;
+                    crate::overlay::reset_download_cancel(&label_check);
+                    crate::overlay::reset_download_cancel(&full_label_thread);
+                    crate::overlay::unregister_download_running(&label_check);
+                    crate::overlay::unregister_download_running(&full_label_thread);
                     return Err("Téléchargement annulé par l'utilisateur".to_string());
                 }
-                while crate::overlay::is_download_paused(&label_check) || crate::overlay::is_download_paused("LLM") {
-                    if crate::overlay::is_download_cancelled(&label_check) || crate::overlay::is_download_cancelled("LLM") {
+                while crate::overlay::is_download_paused(&label_check) || crate::overlay::is_download_paused(&full_label_thread) || crate::overlay::is_download_paused("LLM") {
+                    if crate::overlay::is_download_cancelled(&label_check) || crate::overlay::is_download_cancelled(&full_label_thread) || crate::overlay::is_download_cancelled("LLM") {
                         drop(file);
                         let _ = tokio::fs::remove_file(&temp_path_thread).await;
+                        crate::overlay::reset_download_cancel(&label_check);
+                        crate::overlay::reset_download_cancel(&full_label_thread);
+                        crate::overlay::unregister_download_running(&label_check);
+                        crate::overlay::unregister_download_running(&full_label_thread);
                         return Err("Téléchargement annulé par l'utilisateur".to_string());
                     }
                     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -4785,6 +4819,8 @@ pub fn ensure_llama_model_downloaded_for_preset(
             }
             file.flush().await.map_err(|e| e.to_string())?;
             println!();
+            crate::overlay::unregister_download_running(&label_check);
+            crate::overlay::unregister_download_running(&full_label_thread);
             let _ = event_tx_clone.send(AgentEvent::DownloadProgress {
                 label: format!("Modèle LLM local ({})", preset_name),
                 percent: 100.0,
@@ -4795,6 +4831,9 @@ pub fn ensure_llama_model_downloaded_for_preset(
             Ok::<(), String>(())
         })
     });
+
+    crate::overlay::unregister_download_running(&full_label);
+    crate::overlay::unregister_download_running(preset.name);
 
     let download_result = download_handle
         .join()
@@ -5702,11 +5741,6 @@ pub fn get_or_load_router_engine(event_tx: Option<&Sender<AgentEvent>>) -> Optio
     let model_path = crate::virtual_keyboard::get_keyboard_model_path();
     let path = if crate::virtual_keyboard::is_keyboard_model_installed() {
         model_path
-    } else if let Some(tx) = event_tx {
-        match crate::virtual_keyboard::ensure_keyboard_model_downloaded(tx) {
-            Ok(p) => p,
-            Err(_) => return None,
-        }
     } else {
         return None;
     };
@@ -5837,7 +5871,15 @@ pub fn get_or_load_local_llama(event_tx: &Sender<AgentEvent>) -> Result<(), Stri
     }
 
     let preset = get_active_preset();
-    let path = ensure_llama_model_downloaded(event_tx)?;
+    let path = match find_local_llama_model_file() {
+        Some(p) => p,
+        None => {
+            return Err(format!(
+                "Modèle local GGUF '{}' non téléchargé. Vous pouvez le télécharger dans les réglages.",
+                preset.name
+            ));
+        }
+    };
     let _ = event_tx.send(AgentEvent::SilentNarration(
         format!("⚡ Initialisation du modèle local {} (accélération GPU / Vulkan)...", preset.name),
     ));
