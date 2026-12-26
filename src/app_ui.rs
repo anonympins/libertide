@@ -362,7 +362,14 @@ impl OverlayApp {
             match event {
                 AgentEvent::DownloadProgress { label, percent, downloaded_mb, total_mb, speed_mb_s } => {
                     if percent >= 100.0 {
-                        if let Some(prev) = self.active_download.take() {
+                        let found_pos = self.active_downloads.iter().position(|d| d.label == label)
+                            .or_else(|| {
+                                self.active_downloads.iter().position(|d| {
+                                    d.label.contains(&label) || label.contains(&d.label)
+                                })
+                            });
+                        if let Some(pos) = found_pos {
+                            let prev = self.active_downloads.remove(pos);
                             let size_info = if prev.total_mb > 0.0 {
                                 format!(" ({:.1} Mo)", prev.total_mb)
                             } else {
@@ -379,13 +386,25 @@ impl OverlayApp {
                             play_earcon(Earcon::Success);
                         }
                     } else {
-                        self.active_download = Some(ActiveDownloadState {
-                            label,
-                            percent,
-                            downloaded_mb,
-                            total_mb,
-                            speed_mb_s,
-                        });
+                        let found_pos = self.active_downloads.iter().position(|d| d.label == label)
+                            .or_else(|| {
+                                self.active_downloads.iter().position(|d| d.label.contains(&label) || label.contains(&d.label))
+                            });
+                        if let Some(pos) = found_pos {
+                            let existing = &mut self.active_downloads[pos];
+                            existing.percent = percent;
+                            existing.downloaded_mb = downloaded_mb;
+                            existing.total_mb = total_mb;
+                            existing.speed_mb_s = speed_mb_s;
+                        } else {
+                            self.active_downloads.push(ActiveDownloadState {
+                                label,
+                                percent,
+                                downloaded_mb,
+                                total_mb,
+                                speed_mb_s,
+                            });
+                        }
                     }
                     ctx.request_repaint();
                 }
@@ -3707,7 +3726,6 @@ impl OverlayApp {
                                     })
                                 });
                                 if settings_resp.clicked() || settings_dwell || is_settings_key {
-                                    self.settings_tab = SettingsTab::LlmProvider;
                                     self.show_api_key_modal = true;
                                     self.sync_modal_inputs_for_provider(self.llm_config.provider);
                                     self.api_key_error = None;
@@ -4051,8 +4069,8 @@ impl OverlayApp {
             ui.set_clip_rect(messages_rect);
             match self.active_tab {
                 ActiveTab::Assistance => {
-                    if let Some(ref dl) = self.active_download {
-                        draw_active_download_box(ui, theme, &dl.label, dl.percent, dl.downloaded_mb, dl.total_mb, dl.speed_mb_s);
+                    if !self.active_downloads.is_empty() {
+                        draw_active_downloads_box(ui, theme, &mut self.active_downloads, &self.event_sender);
                         ui.add_space(3.0);
                     }
 

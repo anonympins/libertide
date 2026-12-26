@@ -182,6 +182,18 @@ jobs:
           if ($sherpaLib) {
             Copy-Item "$($sherpaLib.FullName)\*.dll" dist/ -ErrorAction SilentlyContinue
           }
+
+          # 5. Ajouter le script batch de deblocage des fichiers (suppression du Mark of the Web)
+          $debloquerBat = @(
+            '@echo off',
+            'cd /d "%~dp0"',
+            'echo Deblocage des fichiers telecharges (libertide.exe et DLLs)...',
+            'powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "Get-ChildItem -Path ''%~dp0'' -Recurse | Unblock-File"',
+            'echo Termine !',
+            'pause'
+          )
+          Set-Content -Path "dist/run-libertide.bat" -Value $debloquerBat -Encoding ascii
+
           if (Test-Path README.md) { Copy-Item README.md dist/ }
           if (Test-Path LICENSE) { Copy-Item LICENSE dist/ }
           # Exclusion stricte des modèles neuronaux volumineux

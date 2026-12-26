@@ -194,6 +194,28 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
         return "Actions interrompues par une nouvelle consigne.".to_string();
     }
 
+    let llm_config = crate::overlay::resolve_llm_config();
+    let is_compact_llm = llm_config.provider == crate::types::LlmProvider::Local
+        && !crate::local_llm::get_active_preset().supports_complex_commands;
+    if is_compact_llm {
+        let has_disallowed_actions = actions.iter().any(|a| {
+            matches!(
+                a,
+                AgentAction::NavigateToUrl { .. }
+                    | AgentAction::ClickElement { .. }
+                    | AgentAction::ClickButton { .. }
+                    | AgentAction::ClickNumberedTarget { .. }
+                    | AgentAction::Scroll { .. }
+                    | AgentAction::ReplaceFieldText { .. }
+                    | AgentAction::ReadEditorContent { .. }
+            )
+        });
+        if has_disallowed_actions {
+            println!("[Actions] Modèle local compact '{}' : action complexe non autorisée.", crate::local_llm::get_active_preset().name);
+            return "Ce modèle local léger est limité aux commandes simples (volume, applications, fenêtres, etc.). Pour naviguer ou analyser des pages, utilisez un modèle plus performant (3B ou 7B) ou une IA distante.".to_string();
+        }
+    }
+
     let mut feedback = Vec::new();
     println!("[Actions] Exécution de {} action(s) système...", actions.len());
 
@@ -1015,13 +1037,6 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
                             feedback.push(format!("[{}/{total}] Échec : '{}' ({err})", cmd_idx + 1, cmd_str));
                             if stop_on_err {
                                 feedback.push(format!("Interruption du lot suite à l'échec de l'étape {}/{}", cmd_idx + 1, total));
-                                break;
-                            }
-                        }
-                        Err(err) => {
-                            feedback.push(format!("[{}/{total}] Refusé pour raisons de sécurité : '{}' ({err})", cmd_idx + 1, cmd_str));
-                            if stop_on_err {
-                                feedback.push(format!("Interruption du lot suite au refus de sécurité de l'étape {}/{}", cmd_idx + 1, total));
                                 break;
                             }
                         }
@@ -2547,6 +2562,8 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
             }
             AgentAction::ActivateDictation { window, target: _ } => {
                 IS_DICTATION_ACTIVE.store(true, Ordering::SeqCst);
+                crate::play_earcon(crate::Earcon::Success);
+                restore_external_focus();
                 if let Ok(mut hist) = ACTION_HISTORY.lock() {
                     hist.push_undo(UndoOperation::DeactivateDictation);
                 }
@@ -2561,6 +2578,7 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
             }
             AgentAction::DeactivateDictation => {
                 IS_DICTATION_ACTIVE.store(false, Ordering::SeqCst);
+                crate::play_earcon(crate::Earcon::Success);
                 if let Ok(mut hist) = ACTION_HISTORY.lock() {
                     hist.push_undo(UndoOperation::ActivateDictation);
                 }
@@ -2569,6 +2587,8 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
             AgentAction::ToggleDictation { window } => {
                 let new_state = !IS_DICTATION_ACTIVE.load(Ordering::SeqCst);
                 IS_DICTATION_ACTIVE.store(new_state, Ordering::SeqCst);
+                crate::play_earcon(crate::Earcon::Success);
+                restore_external_focus();
                 if new_state {
                     if let Some(w) = window {
                         let targets = find_windows_matching(w, &user_windows, active_user_hwnd);
@@ -2926,6 +2946,29 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
     if is_request_cancelled(request_id) {
         return "Actions interrompues par une nouvelle consigne.".to_string();
     }
+
+    let llm_config = crate::overlay::resolve_llm_config();
+    let is_compact_llm = llm_config.provider == crate::types::LlmProvider::Local
+        && !crate::local_llm::get_active_preset().supports_complex_commands;
+    if is_compact_llm {
+        let has_disallowed_actions = actions.iter().any(|a| {
+            matches!(
+                a,
+                AgentAction::NavigateToUrl { .. }
+                    | AgentAction::ClickElement { .. }
+                    | AgentAction::ClickButton { .. }
+                    | AgentAction::ClickNumberedTarget { .. }
+                    | AgentAction::Scroll { .. }
+                    | AgentAction::WriteText { .. }
+                    | AgentAction::ReplaceFieldText { .. }
+                    | AgentAction::ReadEditorContent { .. }
+            )
+        });
+        if has_disallowed_actions {
+            return "Ce modèle local léger est limité aux commandes simples (volume, applications, fenêtres, etc.). Pour naviguer ou analyser des pages, utilisez un modèle plus performant (3B ou 7B) ou une IA distante.".to_string();
+        }
+    }
+
     let mut feedback = Vec::new();
     let mut click_executed_in_batch = false;
     for action in actions {
@@ -3248,14 +3291,21 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
             }
             AgentAction::ActivateDictation { .. } => {
                 IS_DICTATION_ACTIVE.store(true, Ordering::SeqCst);
+                crate::play_earcon(crate::Earcon::Success);
+                restore_external_focus();
                 feedback.push("Mode dictée vocale activé.".to_string());
             }
             AgentAction::DeactivateDictation => {
                 IS_DICTATION_ACTIVE.store(false, Ordering::SeqCst);
+                crate::play_earcon(crate::Earcon::Success);
                 feedback.push("Mode dictée désactivé.".to_string());
             }
             AgentAction::ToggleDictation { .. } => {
                 let new_state = !IS_DICTATION_ACTIVE.load(Ordering::SeqCst);
+                crate::play_earcon(crate::Earcon::Success);
+                if new_state {
+                    restore_external_focus();
+                }
                 IS_DICTATION_ACTIVE.store(new_state, Ordering::SeqCst);
                 feedback.push(if new_state { "Mode dictée vocale activé.".to_string() } else { "Mode dictée vocale désactivé.".to_string() });
             }

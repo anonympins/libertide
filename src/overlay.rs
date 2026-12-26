@@ -1,6 +1,8 @@
 use eframe::egui;
 use std::sync::Arc;
 use rust_i18n::t;
+use std::sync::mpsc::Sender;
+use std::collections::HashSet;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
@@ -385,6 +387,63 @@ pub fn draw_active_reminders_box(
     feedback_msg
 }
 
+static PAUSED_DOWNLOADS: std::sync::LazyLock<std::sync::Mutex<HashSet<String>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(HashSet::new()));
+static CANCELLED_DOWNLOADS: std::sync::LazyLock<std::sync::Mutex<HashSet<String>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(HashSet::new()));
+
+pub fn is_download_paused(label: &str) -> bool {
+    PAUSED_DOWNLOADS.lock().map_or(false, |set| {
+        set.iter().any(|k| label.contains(k) || k.contains(label))
+    })
+}
+
+pub fn set_download_paused(label: &str, paused: bool) {
+    if let Ok(mut set) = PAUSED_DOWNLOADS.lock() {
+        if paused {
+            set.insert(label.to_string());
+        } else {
+            set.retain(|k| !label.contains(k) && !k.contains(label));
+        }
+    }
+}
+
+pub fn is_download_cancelled(label: &str) -> bool {
+    CANCELLED_DOWNLOADS.lock().map_or(false, |set| {
+        set.iter().any(|k| label.contains(k) || k.contains(label))
+    })
+}
+
+pub fn cancel_download(label: &str) {
+    if let Ok(mut set) = CANCELLED_DOWNLOADS.lock() {
+        set.insert(label.to_string());
+    }
+}
+
+pub fn reset_download_cancel(label: &str) {
+    if let Ok(mut set) = CANCELLED_DOWNLOADS.lock() {
+        set.retain(|k| !label.contains(k) && !k.contains(label));
+    }
+}
+
+pub fn trigger_model_download_by_label(label: &str, event_tx: Sender<AgentEvent>) {
+    if label.contains("Whisper") {
+        crate::audio::trigger_whisper_download_and_init(event_tx);
+    } else if label.contains("LLM") || label.contains("Qwen") || label.contains("Llama") {
+        let p = *crate::local_llm::get_active_preset();
+        std::thread::spawn(move || {
+            if crate::local_llm::ensure_llama_model_downloaded_for_preset(&p, &event_tx).is_ok() {
+                crate::local_llm::init_local_llm();
+            }
+        });
+    } else if label.contains("VL") || label.contains("Grounding") {
+        let p = *crate::local_llm::get_active_vlm_preset();
+        std::thread::spawn(move || {
+            let _ = crate::local_llm::ensure_llama_model_downloaded_for_preset(&p, &event_tx);
+        });
+    }
+}
+
 /// Affiche un encadré accessible indiquant un téléchargement de modèle ou ressource en cours
 pub fn draw_active_download_box(
     ui: &mut egui::Ui,
@@ -395,60 +454,173 @@ pub fn draw_active_download_box(
     total_mb: f32,
     speed_mb_s: f32,
 ) {
+    let mut dl = vec![ActiveDownloadState {
+        label: label.to_string(),
+        percent,
+        downloaded_mb,
+        total_mb,
+        speed_mb_s,
+    }];
+    let (tx, _rx) = std::sync::mpsc::channel();
+    draw_active_downloads_box(ui, theme, &mut dl, &tx);
+}
+
+/// Affiche un encadré accessible avec jauges multiples, pause et fermeture pour les téléchargements
+pub fn draw_active_downloads_box(
+    ui: &mut egui::Ui,
+    theme: &ThemeColors,
+    downloads: &mut Vec<ActiveDownloadState>,
+    event_tx: &Sender<AgentEvent>,
+) {
+    if downloads.is_empty() {
+        return;
+    }
+
+    let mut to_remove: Option<usize> = None;
+    let mut to_toggle_pause: Option<(usize, bool)> = None;
+    let mut to_start: Option<usize> = None;
+
     egui::Frame::new()
         .fill(theme.control_bg)
         .stroke(egui::Stroke::new(1.2, theme.accent))
         .corner_radius(egui::CornerRadius::same(8))
         .inner_margin(egui::Margin::symmetric(10, 8))
         .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(
-                    egui::RichText::new("📥 Téléchargement en cours")
-                        .size(11.5)
-                        .color(theme.accent)
-                        .strong(),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if speed_mb_s > 0.0 {
-                        ui.label(
-                            egui::RichText::new(format!("{speed_mb_s:.1} Mo/s"))
-                                .size(11.0)
-                                .color(theme.text_secondary),
-                        );
-                    }
-                });
-            });
+            let header_title = if downloads.len() > 1 {
+                "📥 Téléchargements"
+            } else {
+                "📥 Téléchargement"
+            };
 
-            ui.add_space(2.0);
+            ui.label(
+                egui::RichText::new(header_title)
+                    .size(11.5)
+                    .color(theme.accent)
+                    .strong(),
+            );
 
-            ui.horizontal(|ui| {
-                ui.label(
-                    egui::RichText::new(label)
-                        .size(12.0)
-                        .color(theme.text_primary)
-                        .strong(),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let progress_text = if total_mb > 0.0 {
-                        format!("{downloaded_mb:.1} / {total_mb:.1} Mo ({percent:.0}%)")
-                    } else {
-                        format!("{downloaded_mb:.1} Mo")
-                    };
+            for (idx, dl) in downloads.iter().enumerate() {
+                if idx > 0 {
+                    ui.add_space(6.0);
+                    ui.separator();
+                    ui.add_space(3.0);
+                } else {
+                    ui.add_space(3.0);
+                }
+
+                let is_paused = is_download_paused(&dl.label);
+
+                ui.horizontal(|ui| {
                     ui.label(
-                        egui::RichText::new(progress_text)
-                            .size(11.0)
-                            .color(theme.text_user)
+                        egui::RichText::new(&dl.label)
+                            .size(12.0)
+                            .color(theme.text_primary)
                             .strong(),
                     );
-                });
-            });
 
-            ui.add_space(4.0);
-            let bar = egui::ProgressBar::new((percent / 100.0).clamp(0.0, 1.0))
-                .desired_height(14.0)
-                .animate(true);
-            ui.add(bar);
+                    if is_paused {
+                        ui.label(
+                            egui::RichText::new("⏸ En pause")
+                                .size(10.0)
+                                .color(egui::Color32::from_rgb(255, 180, 80)),
+                        );
+                    }
+
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        // Bouton fermer / masquer
+                        let close_btn = ui.add(
+                            egui::Button::new(
+                                egui::RichText::new("✕")
+                                    .size(10.5)
+                                    .color(egui::Color32::from_rgb(255, 120, 120)),
+                            )
+                            .small()
+                            .corner_radius(egui::CornerRadius::same(4)),
+                        ).on_hover_text("Fermer cette boîte de téléchargement");
+
+                        if close_btn.clicked() {
+                            to_remove = Some(idx);
+                        }
+
+                        // Bouton pause / reprendre / démarrer
+                        let (pause_icon, pause_tip) = if is_paused || dl.percent <= 0.0 {
+                            ("▶", "Démarrer ou reprendre le téléchargement")
+                        } else {
+                            ("⏸", "Mettre en pause le téléchargement")
+                        };
+
+                        let pause_btn = ui.add(
+                            egui::Button::new(
+                                egui::RichText::new(pause_icon)
+                                    .size(10.5)
+                                    .color(theme.accent),
+                            )
+                            .small()
+                            .corner_radius(egui::CornerRadius::same(4)),
+                        ).on_hover_text(pause_tip);
+
+                        if pause_btn.clicked() {
+                            if dl.percent <= 0.0 && is_paused {
+                                to_start = Some(idx);
+                            } else {
+                                to_toggle_pause = Some((idx, !is_paused));
+                            }
+                        }
+
+                        if !is_paused && dl.speed_mb_s > 0.0 {
+                            ui.label(
+                                egui::RichText::new(format!("{:.1} Mo/s", dl.speed_mb_s))
+                                    .size(10.5)
+                                    .color(theme.text_secondary),
+                            );
+                        }
+                        let progress_text = if dl.total_mb > 0.0 {
+                            format!("{:.1} / {:.1} Mo ({:.0}%)", dl.downloaded_mb, dl.total_mb, dl.percent)
+                        } else {
+                            format!("{:.1} Mo ({:.0}%)", dl.downloaded_mb, dl.percent)
+                        };
+                        ui.label(
+                            egui::RichText::new(progress_text)
+                                .size(11.0)
+                                .color(theme.text_user)
+                                .strong(),
+                        );
+                    });
+                });
+
+                ui.add_space(3.0);
+                let bar = egui::ProgressBar::new((dl.percent / 100.0).clamp(0.0, 1.0))
+                    .desired_height(14.0)
+                    .animate(!is_paused && dl.percent > 0.0 && dl.percent < 100.0);
+                ui.add(bar);
+            }
         });
+
+    if let Some((idx, paused)) = to_toggle_pause {
+        if let Some(dl) = downloads.get(idx) {
+            set_download_paused(&dl.label, paused);
+            play_earcon(Earcon::Navigation);
+        }
+    }
+
+    if let Some(idx) = to_start {
+        if let Some(dl) = downloads.get(idx) {
+            let label = dl.label.clone();
+            reset_download_cancel(&label);
+            set_download_paused(&label, false);
+            trigger_model_download_by_label(&label, event_tx.clone());
+            play_earcon(Earcon::Navigation);
+        }
+    }
+
+    if let Some(idx) = to_remove {
+        if idx < downloads.len() {
+            let removed = downloads.remove(idx);
+            cancel_download(&removed.label);
+            set_download_paused(&removed.label, false);
+            play_earcon(Earcon::MicClose);
+        }
+    }
 }
 
 /// Surcouche d'entrée texte universelle pour egui : garantit la prise en compte des événements

@@ -304,6 +304,25 @@ impl OverlayApp {
         std::env::set_var("THEME", theme.key());
     }
 
+    pub fn set_settings_tab(&mut self, tab: SettingsTab) {
+        self.settings_tab = tab;
+        let key = match tab {
+            SettingsTab::LlmProvider => "llm",
+            SettingsTab::Accessibility => "accessibility",
+            SettingsTab::Voice => "voice",
+            SettingsTab::Theme => "theme",
+            SettingsTab::Language => "language",
+            SettingsTab::Macros => "macros",
+            SettingsTab::Devices => "devices",
+            SettingsTab::Keybindings => "keybindings",
+            SettingsTab::Profiles => "profiles",
+            SettingsTab::HomeAutomation => "home_automation",
+            SettingsTab::Credits => "credits",
+        };
+        let _ = write_env_var_to_file(".env", "SETTINGS_TAB", key);
+        std::env::set_var("SETTINGS_TAB", key);
+    }
+
     pub fn reset_disability_parameters_to_default(&mut self, ctx: &egui::Context) {
         self.set_theme(AppTheme::CyberCyan);
         self.set_zoom_factor(1.0);
@@ -663,7 +682,7 @@ impl OverlayApp {
                                 };
                                 let is_llm_key = make_widget_accessible_and_activated(ui, &tab_llm, theme.accent);
                                 if llm_activated || is_llm_key {
-                                    self.settings_tab = SettingsTab::LlmProvider;
+                                    self.set_settings_tab(SettingsTab::LlmProvider);
                                 }
 
                                 let is_a11y_active = self.settings_tab == SettingsTab::Accessibility;
@@ -678,10 +697,10 @@ impl OverlayApp {
                                 let is_a11y_key = make_widget_accessible_and_activated(ui, &tab_a11y, theme.accent);
                                 if !is_a11y_active {
                                     if apply_dwell_to_response(ui, &mut self.dwell_state, tab_a11y_id, &tab_a11y) || is_a11y_key {
-                                        self.settings_tab = SettingsTab::Accessibility;
+                                        self.set_settings_tab(SettingsTab::Accessibility);
                                     }
                                 } else if tab_a11y.clicked() || is_a11y_key {
-                                    self.settings_tab = SettingsTab::Accessibility;
+                                    self.set_settings_tab(SettingsTab::Accessibility);
                                 }
 
                                 let is_voice_active = self.settings_tab == SettingsTab::Voice;
@@ -700,7 +719,7 @@ impl OverlayApp {
                                 };
                                 let is_voice_key = make_widget_accessible_and_activated(ui, &tab_voice, theme.accent);
                                 if voice_activated || is_voice_key {
-                                    self.settings_tab = SettingsTab::Voice;
+                                    self.set_settings_tab(SettingsTab::Voice);
                                     self.voice_status_feedback = None;
                                 }
 
@@ -720,7 +739,7 @@ impl OverlayApp {
                                 };
                                 let is_theme_key = make_widget_accessible_and_activated(ui, &tab_theme, theme.accent);
                                 if theme_activated || is_theme_key {
-                                    self.settings_tab = SettingsTab::Theme;
+                                    self.set_settings_tab(SettingsTab::Theme);
                                 }
 
                                 let is_lang_active = self.settings_tab == SettingsTab::Language;
@@ -739,7 +758,7 @@ impl OverlayApp {
                                 };
                                 let is_lang_key = make_widget_accessible_and_activated(ui, &tab_lang, theme.accent);
                                 if lang_activated || is_lang_key {
-                                    self.settings_tab = SettingsTab::Language;
+                                    self.set_settings_tab(SettingsTab::Language);
                                 }
 
                                 let is_macro_active = self.settings_tab == SettingsTab::Macros;
@@ -758,7 +777,7 @@ impl OverlayApp {
                                 };
                                 let is_macro_key = make_widget_accessible_and_activated(ui, &tab_macro, theme.accent);
                                 if macro_activated || is_macro_key {
-                                    self.settings_tab = SettingsTab::Macros;
+                                    self.set_settings_tab(SettingsTab::Macros);
                                 }
 
                                 let is_devices_active = self.settings_tab == SettingsTab::Devices;
@@ -777,7 +796,7 @@ impl OverlayApp {
                                 };
                                 let is_devices_key = make_widget_accessible_and_activated(ui, &tab_devices, theme.accent);
                                 if devices_activated || is_devices_key {
-                                    self.settings_tab = SettingsTab::Devices;
+                                    self.set_settings_tab(SettingsTab::Devices);
                                     self.refresh_devices();
                                 }
 
@@ -797,7 +816,7 @@ impl OverlayApp {
                                 };
                                 let is_keybinds_key = make_widget_accessible_and_activated(ui, &tab_keybinds, theme.accent);
                                 if keybinds_activated || is_keybinds_key {
-                                    self.settings_tab = SettingsTab::Keybindings;
+                                    self.set_settings_tab(SettingsTab::Keybindings);
                                 }
 
                                 let is_vault_active = self.settings_tab == SettingsTab::Profiles;
@@ -809,7 +828,7 @@ impl OverlayApp {
                                         .strong(),
                                 );
                                 if tab_vault.clicked() {
-                                    self.settings_tab = SettingsTab::Profiles;
+                                    self.set_settings_tab(SettingsTab::Profiles);
                                     self.detected_usb_vaults = crate::fs_util::scan_removable_drives_for_vaults();
                                 }
 
@@ -829,7 +848,7 @@ impl OverlayApp {
                                 };
                                 let is_home_key = make_widget_accessible_and_activated(ui, &tab_home, theme.accent);
                                 if home_activated || is_home_key {
-                                    self.settings_tab = SettingsTab::HomeAutomation;
+                                    self.set_settings_tab(SettingsTab::HomeAutomation);
                                     self.hass_url_input = crate::home_automation::get_home_assistant_url();
                                     self.hass_token_input = crate::home_automation::get_home_assistant_token();
                                     self.knx_gateway_input = crate::home_automation::get_knx_gateway_ip();
@@ -863,7 +882,7 @@ impl OverlayApp {
                                     tab_credits.clicked()
                                 };
                                 if credits_activated || make_widget_accessible_and_activated(ui, &tab_credits, theme.accent) {
-                                    self.settings_tab = SettingsTab::Credits;
+                                    self.set_settings_tab(SettingsTab::Credits);
                                 }
                             });
                         });
@@ -1124,13 +1143,13 @@ impl OverlayApp {
 
                                             ui.add_space(6.0);
                                             let active_installed = local_llm::is_preset_downloaded(active_preset);
-                                            if let Some(ref dl) = self.active_download {
+                                            if let Some(dl) = self.active_downloads.iter().find(|d| d.label.contains(active_preset.name) || (!d.label.contains("VL") && !d.label.contains("Grounding") && !d.label.contains("Eye-Tracking") && !d.label.contains("Iris") && !d.label.contains("Whisper"))) {
                                                 ui.add(egui::ProgressBar::new(dl.percent / 100.0).text(format!("{} - {:.1} % ({:.1} / {:.1} Mo - {:.1} Mo/s)", dl.label, dl.percent, dl.downloaded_mb, dl.total_mb, dl.speed_mb_s)).animate(true));
                                             } else if !active_installed {
                                                 let event_tx_clone = self.event_sender.clone();
                                                 let p = *active_preset;
                                                 let btn_text = t!("ui.local_model_download_btn", name = p.name, size = p.size_desc).to_string();
-                                                let dl_btn = ui.button(egui::RichText::new(btn_text).strong().color(theme.accent));
+                                                let dl_btn = ui.button(egui::RichText::new(format!("📥 {btn_text}")).strong().color(theme.accent));
                                                 let dl_id = ui.make_persistent_id(format!("dwell_download_local_model_{}", p.id));
                                                 if make_widget_accessible_and_activated(ui, &dl_btn, theme.accent)
                                                     || apply_dwell_to_response(ui, &mut self.dwell_state, dl_id, &dl_btn)
@@ -1141,6 +1160,24 @@ impl OverlayApp {
                                                         }
                                                     });
                                                 }
+                                                ui.add_space(2.0);
+                                                ui.horizontal(|ui| {
+                                                    let hf_url = p.hf_url;
+                                                    ui.label(egui::RichText::new("🔗 Lien direct :").size(10.0).color(theme.text_secondary));
+                                                    let link_lbl = ui.add(egui::Label::new(egui::RichText::new(p.filename).size(10.0).color(theme.accent).underline()).sense(egui::Sense::click()));
+                                                    if link_lbl.on_hover_text(format!("{hf_url}\n(Cliquer pour copier l'URL)")).clicked() {
+                                                        crate::clipboard::set_clipboard_text(hf_url);
+                                                        play_earcon(Earcon::Success);
+                                                    }
+                                                    let copy_btn = ui.small_button("📋").on_hover_text("Copier l'URL de téléchargement");
+                                                    let copy_id = ui.make_persistent_id(format!("dwell_copy_llm_url_{}", p.id));
+                                                    if make_widget_accessible_and_activated(ui, &copy_btn, theme.accent)
+                                                        || apply_dwell_to_response(ui, &mut self.dwell_state, copy_id, &copy_btn)
+                                                    {
+                                                        crate::clipboard::set_clipboard_text(hf_url);
+                                                        play_earcon(Earcon::Success);
+                                                    }
+                                                });
                                             } else {
                                                 ui.label(egui::RichText::new(t!("ui.local_model_footer_info", name = active_preset.name).to_string()).size(10.5).color(theme.text_secondary));
                                             }
@@ -1241,19 +1278,17 @@ impl OverlayApp {
 
                                             ui.add_space(6.0);
                                             let active_vlm_installed = local_llm::is_preset_downloaded(active_vlm);
-                                            if let Some(ref dl) = self.active_download {
-                                                if dl.label.contains("VL") || dl.label.contains("Grounding") {
-                                                    ui.add(
-                                                        egui::ProgressBar::new(dl.percent / 100.0)
-                                                            .text(format!("{:.1}% ({:.1}/{:.1} Mo - {:.1} Mo/s)", dl.percent, dl.downloaded_mb, dl.total_mb, dl.speed_mb_s))
-                                                            .animate(true),
-                                                    );
-                                                }
+                                            if let Some(dl) = self.active_downloads.iter().find(|d| d.label.contains("VL") || d.label.contains("Grounding") || d.label.contains(active_vlm.name)) {
+                                                ui.add(
+                                                    egui::ProgressBar::new(dl.percent / 100.0)
+                                                        .text(format!("{:.1}% ({:.1}/{:.1} Mo - {:.1} Mo/s)", dl.percent, dl.downloaded_mb, dl.total_mb, dl.speed_mb_s))
+                                                        .animate(true),
+                                                );
                                             } else if !active_vlm_installed {
                                                 let event_tx_clone = self.event_sender.clone();
                                                 let p = *active_vlm;
                                                 let btn_text = t!("ui.local_model_download_btn", name = p.name, size = p.size_desc).to_string();
-                                                let dl_btn = ui.button(egui::RichText::new(btn_text).strong().color(theme.accent));
+                                                let dl_btn = ui.button(egui::RichText::new(format!("📥 {btn_text}")).strong().color(theme.accent));
                                                 let dl_id = ui.make_persistent_id(format!("dwell_download_vlm_model_{}", p.id));
                                                 if make_widget_accessible_and_activated(ui, &dl_btn, theme.accent)
                                                     || apply_dwell_to_response(ui, &mut self.dwell_state, dl_id, &dl_btn)
@@ -1262,6 +1297,24 @@ impl OverlayApp {
                                                         let _ = local_llm::ensure_llama_model_downloaded_for_preset(&p, &event_tx_clone);
                                                     });
                                                 }
+                                                ui.add_space(2.0);
+                                                ui.horizontal(|ui| {
+                                                    let hf_url = p.hf_url;
+                                                    ui.label(egui::RichText::new("🔗 Lien direct :").size(10.0).color(theme.text_secondary));
+                                                    let link_lbl = ui.add(egui::Label::new(egui::RichText::new(p.filename).size(10.0).color(theme.accent).underline()).sense(egui::Sense::click()));
+                                                    if link_lbl.on_hover_text(format!("{hf_url}\n(Cliquer pour copier l'URL)")).clicked() {
+                                                        crate::clipboard::set_clipboard_text(hf_url);
+                                                        play_earcon(Earcon::Success);
+                                                    }
+                                                    let copy_btn = ui.small_button("📋").on_hover_text("Copier l'URL de téléchargement");
+                                                    let copy_id = ui.make_persistent_id(format!("dwell_copy_vlm_url_{}", p.id));
+                                                    if make_widget_accessible_and_activated(ui, &copy_btn, theme.accent)
+                                                        || apply_dwell_to_response(ui, &mut self.dwell_state, copy_id, &copy_btn)
+                                                    {
+                                                        crate::clipboard::set_clipboard_text(hf_url);
+                                                        play_earcon(Earcon::Success);
+                                                    }
+                                                });
                                             }
                                         });
 
@@ -2116,6 +2169,93 @@ impl OverlayApp {
                                         .size(11.5)
                                         .color(theme.text_secondary),
                                 );
+                                ui.add_space(6.0);
+
+                                // Modèle de reconnaissance vocale Whisper
+                                egui::Frame::new()
+                                    .fill(theme.control_bg)
+                                    .stroke(egui::Stroke::new(1.0, theme.border_subtle))
+                                    .corner_radius(egui::CornerRadius::same(8))
+                                    .inner_margin(egui::Margin::symmetric(10, 8))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.label(
+                                                egui::RichText::new("Modèle vocal Whisper")
+                                                    .size(12.0)
+                                                    .strong()
+                                                    .color(theme.accent),
+                                            );
+                                        });
+                                        ui.add_space(2.0);
+                                        ui.label(
+                                            egui::RichText::new("Transcription vocale locale 100% hors-ligne (modèle ggml-base.bin, ~148 Mo).")
+                                                .size(10.5)
+                                                .color(theme.text_secondary),
+                                        );
+                                        ui.add_space(4.0);
+
+                                        let whisper_installed = crate::audio::is_whisper_model_installed();
+                                        let whisper_dl = self.active_downloads.iter().find(|d| d.label.contains("Whisper"));
+
+                                        if let Some(dl) = whisper_dl {
+                                            ui.add(
+                                                egui::ProgressBar::new(dl.percent / 100.0)
+                                                    .text(format!("{} - {:.1} % ({:.1} / {:.1} Mo - {:.1} Mo/s)", dl.label, dl.percent, dl.downloaded_mb, dl.total_mb, dl.speed_mb_s))
+                                                    .animate(true),
+                                            );
+                                        } else if whisper_installed {
+                                            ui.horizontal(|ui| {
+                                                ui.label(
+                                                    egui::RichText::new("✅ Modèle Whisper installé et prêt")
+                                                        .size(11.0)
+                                                        .color(egui::Color32::from_rgb(100, 225, 130))
+                                                        .strong(),
+                                                );
+                                                let del_btn = ui.small_button("🗑").on_hover_text("Supprimer le modèle Whisper du disque");
+                                                let del_id = ui.make_persistent_id("dwell_del_whisper_model");
+                                                if make_widget_accessible_and_activated(ui, &del_btn, theme.accent)
+                                                    || apply_dwell_to_response(ui, &mut self.dwell_state, del_id, &del_btn)
+                                                {
+                                                    let _ = crate::audio::delete_whisper_model();
+                                                    self.whisper_ready = false;
+                                                    play_earcon(Earcon::Success);
+                                                }
+                                            });
+                                        } else {
+                                            ui.horizontal(|ui| {
+                                                let dl_btn = ui.button(
+                                                    egui::RichText::new("📥 Télécharger le modèle Whisper (148 Mo)")
+                                                        .strong()
+                                                        .color(theme.accent),
+                                                );
+                                                let dl_id = ui.make_persistent_id("dwell_download_whisper_model");
+                                                if make_widget_accessible_and_activated(ui, &dl_btn, theme.accent)
+                                                    || apply_dwell_to_response(ui, &mut self.dwell_state, dl_id, &dl_btn)
+                                                {
+                                                    crate::audio::trigger_whisper_download_and_init(self.event_sender.clone());
+                                                    play_earcon(Earcon::Navigation);
+                                                }
+                                            });
+                                            ui.add_space(2.0);
+                                            ui.horizontal(|ui| {
+                                                let whisper_url = crate::audio::WHISPER_HF_URL;
+                                                ui.label(egui::RichText::new("🔗 Lien direct :").size(10.0).color(theme.text_secondary));
+                                                let link_lbl = ui.add(egui::Label::new(egui::RichText::new("ggml-base.bin").size(10.0).color(theme.accent).underline()).sense(egui::Sense::click()));
+                                                if link_lbl.on_hover_text(format!("{whisper_url}\n(Cliquer pour copier l'URL)")).clicked() {
+                                                    crate::clipboard::set_clipboard_text(whisper_url);
+                                                    play_earcon(Earcon::Success);
+                                                }
+                                                let copy_btn = ui.small_button("📋").on_hover_text("Copier l'URL de téléchargement");
+                                                let copy_id = ui.make_persistent_id("dwell_copy_whisper_url");
+                                                if make_widget_accessible_and_activated(ui, &copy_btn, theme.accent)
+                                                    || apply_dwell_to_response(ui, &mut self.dwell_state, copy_id, &copy_btn)
+                                                {
+                                                    crate::clipboard::set_clipboard_text(whisper_url);
+                                                    play_earcon(Earcon::Success);
+                                                }
+                                            });
+                                        }
+                                    });
                                 ui.add_space(6.0);
 
                                 // 1. Choix du profil vocal
@@ -3330,19 +3470,17 @@ impl OverlayApp {
                                         ui.add_space(6.0);
 
                                         let is_installed = crate::eyetracking::is_eyetracking_model_installed();
-                                        let is_downloading = self.active_download.as_ref().map_or(false, |dl| dl.label.contains("Eye-Tracking") || dl.label.contains("Iris"));
+                                        let eye_dl = self.active_downloads.iter().find(|dl| dl.label.contains("Eye-Tracking") || dl.label.contains("Iris"));
 
-                                        if is_downloading {
-                                            if let Some(ref dl) = self.active_download {
-                                                let prog_str = t!(
-                                                    "eyetracking.model_downloading",
-                                                    percent = format!("{:.1}", dl.percent),
-                                                    downloaded = format!("{:.1}", dl.downloaded_mb),
-                                                    total = format!("{:.1}", dl.total_mb),
-                                                    speed = format!("{:.1}", dl.speed_mb_s)
-                                                ).to_string();
-                                                ui.add(egui::ProgressBar::new(dl.percent / 100.0).text(prog_str).animate(true));
-                                            }
+                                        if let Some(dl) = eye_dl {
+                                            let prog_str = t!(
+                                                "eyetracking.model_downloading",
+                                                percent = format!("{:.1}", dl.percent),
+                                                downloaded = format!("{:.1}", dl.downloaded_mb),
+                                                total = format!("{:.1}", dl.total_mb),
+                                                speed = format!("{:.1}", dl.speed_mb_s)
+                                            ).to_string();
+                                            ui.add(egui::ProgressBar::new(dl.percent / 100.0).text(prog_str).animate(true));
                                         } else if is_installed {
                                             ui.horizontal(|ui| {
                                                 ui.label(egui::RichText::new(t!("eyetracking.model_installed")).size(11.0).color(egui::Color32::from_rgb(100, 225, 130)).strong());
@@ -3356,13 +3494,31 @@ impl OverlayApp {
                                         } else {
                                             ui.horizontal(|ui| {
                                                 let event_tx_clone = self.event_sender.clone();
-                                                let btn_dl_model = ui.button(egui::RichText::new(t!("eyetracking.download_model_btn")).strong().color(theme.accent)).on_hover_text(t!("eyetracking.download_model_tooltip"));
+                                                let btn_dl_model = ui.button(egui::RichText::new(format!("📥 {}", t!("eyetracking.download_model_btn"))).strong().color(theme.accent)).on_hover_text(t!("eyetracking.download_model_tooltip"));
                                                 let dl_model_id = ui.make_persistent_id("dwell_eye_dl_model");
                                                 if btn_dl_model.clicked() || apply_dwell_to_response(ui, &mut self.dwell_state, dl_model_id, &btn_dl_model) {
                                                     std::thread::spawn(move || {
                                                         let _ = crate::eyetracking::ensure_eyetracking_model_downloaded(&event_tx_clone);
                                                     });
                                                     play_earcon(Earcon::Navigation);
+                                                }
+                                            });
+                                            ui.add_space(2.0);
+                                            ui.horizontal(|ui| {
+                                                let eye_url = "https://github.com/google/mediapipe/raw/master/mediapipe/modules/face_landmark/face_landmark_front_cpu.tflite";
+                                                ui.label(egui::RichText::new("🔗 Lien direct :").size(10.0).color(theme.text_secondary));
+                                                let link_lbl = ui.add(egui::Label::new(egui::RichText::new("face_landmark_front_cpu.tflite").size(10.0).color(theme.accent).underline()).sense(egui::Sense::click()));
+                                                if link_lbl.on_hover_text(format!("{eye_url}\n(Cliquer pour copier l'URL)")).clicked() {
+                                                    crate::clipboard::set_clipboard_text(eye_url);
+                                                    play_earcon(Earcon::Success);
+                                                }
+                                                let copy_btn = ui.small_button("📋").on_hover_text("Copier l'URL de téléchargement");
+                                                let copy_id = ui.make_persistent_id("dwell_copy_eye_url");
+                                                if make_widget_accessible_and_activated(ui, &copy_btn, theme.accent)
+                                                    || apply_dwell_to_response(ui, &mut self.dwell_state, copy_id, &copy_btn)
+                                                {
+                                                    crate::clipboard::set_clipboard_text(eye_url);
+                                                    play_earcon(Earcon::Success);
                                                 }
                                             });
                                         }

@@ -188,7 +188,7 @@ pub struct OverlayApp {
     selected_provider_modal: LlmProvider,
     api_key_error: Option<String>,
 
-    active_download: Option<ActiveDownloadState>,
+    active_downloads: Vec<ActiveDownloadState>,
 
     // Suggestions d'applications en direct (PATH & Levenshtein)
     input_suggestions: Vec<String>,
@@ -493,6 +493,24 @@ impl OverlayApp {
             println!("[Vault] Ouverture directe demandée pour : {}", v_path.display());
         }
 
+        let initial_settings_tab = std::env::var("SETTINGS_TAB")
+            .ok()
+            .or_else(|| read_env_var_from_file(".env", "SETTINGS_TAB"))
+            .map(|s| match s.trim().to_lowercase().as_str() {
+                "accessibility" | "a11y" => SettingsTab::Accessibility,
+                "voice" => SettingsTab::Voice,
+                "theme" => SettingsTab::Theme,
+                "language" | "lang" => SettingsTab::Language,
+                "macros" | "macro" => SettingsTab::Macros,
+                "devices" | "device" => SettingsTab::Devices,
+                "keybindings" | "keys" => SettingsTab::Keybindings,
+                "profiles" | "vault" | "profile" => SettingsTab::Profiles,
+                "home_automation" | "home" | "domotique" => SettingsTab::HomeAutomation,
+                "credits" => SettingsTab::Credits,
+                _ => SettingsTab::LlmProvider,
+            })
+            .unwrap_or(SettingsTab::LlmProvider);
+
         let mut app = Self {
             status: AgentStatus::Idle,
             chat_history: vec![ChatEntry {
@@ -541,7 +559,7 @@ impl OverlayApp {
             voice_guide_rx: None,
             llm_config: llm_config.clone(),
             theme,
-            settings_tab: if open_vault_modal { SettingsTab::Profiles } else { SettingsTab::LlmProvider },
+            settings_tab: if open_vault_modal { SettingsTab::Profiles } else { initial_settings_tab },
             dwell_state: DwellState::new_with_delay(dwell_millis, dwell_activation_ms),
             enter_was_physically_down: false,
             last_eye_click_time: Instant::now() - Duration::from_secs(1),
@@ -616,7 +634,38 @@ impl OverlayApp {
             selected_provider_modal: llm_config.provider,
             show_api_key_plain: false,
             api_key_error: None,
-            active_download: None,
+            active_downloads: {
+                let mut initial_downloads = Vec::new();
+                if !crate::audio::is_whisper_model_installed() {
+                    initial_downloads.push(ActiveDownloadState {
+                        label: "Modèle vocal Whisper".to_string(),
+                        percent: 0.0,
+                        downloaded_mb: 0.0,
+                        total_mb: 148.0,
+                        speed_mb_s: 0.0,
+                    });
+                    crate::overlay::set_download_paused("Whisper", true);
+                }
+                if llm_config.provider == LlmProvider::Local {
+                    let active_preset = local_llm::get_active_preset();
+                    if !local_llm::is_preset_downloaded(active_preset) {
+                        let mb = if active_preset.size_desc.contains("Go") {
+                            active_preset.size_desc.trim_start_matches('~').trim_end_matches(" Go").trim().parse::<f32>().unwrap_or(2.0) * 1024.0
+                        } else {
+                            active_preset.size_desc.trim_start_matches('~').trim_end_matches(" Mo").trim().parse::<f32>().unwrap_or(1000.0)
+                        };
+                        initial_downloads.push(ActiveDownloadState {
+                            label: format!("Modèle LLM local ({})", active_preset.name),
+                            percent: 0.0,
+                            downloaded_mb: 0.0,
+                            total_mb: mb,
+                            speed_mb_s: 0.0,
+                        });
+                        crate::overlay::set_download_paused(&active_preset.name, true);
+                    }
+                }
+                initial_downloads
+            },
             input_suggestions: Vec::new(),
             last_suggestion_query: String::new(),
             attached_file_path: None,
@@ -1534,7 +1583,7 @@ impl eframe::App for OverlayApp {
             || self.smoothed_audio_level > 0.01
             || self.is_recording
             || self.voice_is_recording_sample
-            || self.active_download.is_some()
+            || !self.active_downloads.is_empty()
             || self.is_subtitles_open()
             || self.is_instrument_open()
             || self.eye_tracker.calibration.is_active
