@@ -386,7 +386,12 @@ impl OverlayApp {
                             play_earcon(Earcon::Success);
                         }
                     } else {
-                        if let Some(existing) = self.active_downloads.iter_mut().find(|d| d.label == label) {
+                        let found_pos = self.active_downloads.iter().position(|d| d.label == label)
+                            .or_else(|| {
+                                self.active_downloads.iter().position(|d| d.label.contains(&label) || label.contains(&d.label))
+                            });
+                        if let Some(pos) = found_pos {
+                            let existing = &mut self.active_downloads[pos];
                             existing.percent = percent;
                             existing.downloaded_mb = downloaded_mb;
                             existing.total_mb = total_mb;
@@ -4066,7 +4071,7 @@ impl OverlayApp {
             match self.active_tab {
                 ActiveTab::Assistance => {
                     if !self.active_downloads.is_empty() {
-                        draw_active_downloads_box(ui, theme, &self.active_downloads);
+                        draw_active_downloads_box(ui, theme, &mut self.active_downloads, &self.event_sender);
                         ui.add_space(3.0);
                     }
 

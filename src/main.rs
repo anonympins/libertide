@@ -616,7 +616,38 @@ impl OverlayApp {
             selected_provider_modal: llm_config.provider,
             show_api_key_plain: false,
             api_key_error: None,
-            active_downloads: Vec::new(),
+            active_downloads: {
+                let mut initial_downloads = Vec::new();
+                if !crate::audio::is_whisper_model_installed() {
+                    initial_downloads.push(ActiveDownloadState {
+                        label: "Modèle vocal Whisper".to_string(),
+                        percent: 0.0,
+                        downloaded_mb: 0.0,
+                        total_mb: 148.0,
+                        speed_mb_s: 0.0,
+                    });
+                    crate::overlay::set_download_paused("Whisper", true);
+                }
+                if llm_config.provider == LlmProvider::Local {
+                    let active_preset = local_llm::get_active_preset();
+                    if !local_llm::is_preset_downloaded(active_preset) {
+                        let mb = if active_preset.size_desc.contains("Go") {
+                            active_preset.size_desc.trim_start_matches('~').trim_end_matches(" Go").trim().parse::<f32>().unwrap_or(2.0) * 1024.0
+                        } else {
+                            active_preset.size_desc.trim_start_matches('~').trim_end_matches(" Mo").trim().parse::<f32>().unwrap_or(1000.0)
+                        };
+                        initial_downloads.push(ActiveDownloadState {
+                            label: format!("Modèle LLM local ({})", active_preset.name),
+                            percent: 0.0,
+                            downloaded_mb: 0.0,
+                            total_mb: mb,
+                            speed_mb_s: 0.0,
+                        });
+                        crate::overlay::set_download_paused(&active_preset.name, true);
+                    }
+                }
+                initial_downloads
+            },
             input_suggestions: Vec::new(),
             last_suggestion_query: String::new(),
             attached_file_path: None,
