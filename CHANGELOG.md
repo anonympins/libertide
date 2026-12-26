@@ -3,6 +3,48 @@
 All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
+## [1.0.0] - 2026-12-19
+
+### 📦 Vulkan and DirectML dynamic libraries packaging (`rust-windows.yml`, `Cargo.toml`)
+- **Full hardware dependencies distribution on Windows**:
+  - Explicit activation of the `directml` feature for `ort` in `Cargo.toml` under Windows targets.
+  - Automated CI packaging in `rust-windows.yml`: systematic inclusion of `DirectML.dll`, `onnxruntime*.dll`, `vulkan-1.dll` (from the Vulkan SDK), and Sherpa runtime binaries into the final release zip bundle.
+
+### 🏛️ Hospital domotics with BACnet and Matter integration (`home_automation.rs`, `commands.rs`, `local_llm.rs`, `types.rs`)
+- **Native building automation and healthcare protocols**:
+  - Integrated native UDP BACnet/IP client (`NativeBacnetClient`) over standard port 47808 with binary and analog object controls, including priority 1 (Life Safety) for emergency nurse calls.
+  - Standalone local Matter controller (`NativeMatterController`) operating over port 5540 for direct cluster management (lighting, window coverings, thermostats) without cloud bridges.
+  - Added `AgentAction::HomeControl` multi-protocol routing (KNX, BACnet, Matter, Home Assistant) and the `home_scene` command with hospital emergency protocol execution (`execute_hospital_emergency_scene`).
+
+### 🫁 Ventilator assist for tracheotomy and audio barge-in (`audio.rs`, `agent_backend.rs`)
+- **Ventilator adaptation and double-talk detection**:
+  - Added ventilatory assistance mode (`VENTILATOR_ASSIST_MODE`) extending VAD silence tolerance to 1,450 ms to accommodate inspiratory pauses for tracheotomized or mechanically ventilated individuals.
+  - Enhanced Acoustic Echo Cancellation (AEC) with instant voice barge-in interrupting speech output as soon as user voice activity is detected during playback.
+
+### ↩️ Undo and redo delegation to LLM (`action_history.rs`, `commands.rs`, `local_llm.rs`)
+- **Intelligent history and draft management**:
+  - Added `undo_time_window` (relative rollback across duration intervals or step counts) and `restore_draft` (automatic recovery of pre-modified text).
+  - Integrated pre-emptive draft snapshots (`save_draft_snapshot`) before field replacement to ensure a safe conversational rollback boundary.
+
+### 🧠 Direct question answering prioritization by LLM (`agent_backend.rs`, `local_llm.rs`)
+- **Conversational intent prioritization**:
+  - Isolated knowledge queries, general dialogue, and mic checks (`CommandTag::KnowledgeAndQuestions`, `CommandTag::GeneralChitChat`) from ambient screen summaries, ensuring background code editors or desktops are never described when a direct answer is expected.
+  - Prioritized previously synthesized conversational history to finalize responses in a single turn (`nextPass: false`, `actions: []`).
+
+### 🪟 Smooth floating windows close animation (`floating_window.rs`)
+- **Smooth interface transitions**:
+  - Implemented progressive close animations (`request_close`, `close_anim`) featuring upward vertical translation and opacity fade-out across Markdown cards, forms, and data tables.
+
+### 🏥 Kiosk mode i18n and ergotherapy reports (`fs_util.rs`, `app_settings.rs`)
+- **Healthcare facility security**:
+  - Full localization support for caregiver PIN unlock prompts in kiosk mode (`kiosk.*`).
+  - Local generation and standalone vector PDF export for occupational therapy and autonomy assessments (`export_ergonomy_report_pdf`).
+
+### 🧹 Interface cleanup and automation reliability (`app_ui.rs`, `automation.rs`)
+- **Visual clarity and stability**:
+  - Removed redundant manual update button from the top navigation bar in favor of unobtrusive background check notifications.
+  - Reverted tab selection automation regressions and reinforced window focus restoration.
+
 ## [0.9.9] - 2026-12-12
 
 ### 🔒 Fully secured profile encryption and secret vault (`fs_util.rs`, `app_settings.rs`)
