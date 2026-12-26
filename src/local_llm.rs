@@ -2007,6 +2007,12 @@ pub fn fast_classify_intent(query: &str, screen_hint: Option<&str>) -> Vec<Comma
         return vec![CommandTag::ScriptingAndBatchProcessing, CommandTag::FloatingCardOrForm];
     }
 
+    if crate::intent::match_intent_category(&lower, "dictation")
+        || crate::intent::match_intent_category(&lower, "text_input")
+    {
+        return vec![CommandTag::TextInputOrDictation];
+    }
+
     // Résolution instantanée via le dictionnaire localisé d'intentions
     let dict_tags = crate::intent::classify_fast_intent_tags(query, screen_hint);
     if !dict_tags.is_empty() {
@@ -2423,7 +2429,13 @@ Règles de clics et ciblage (tag CLICK_ELEMENT_OR_BUTTON) :
             CommandTag::TextInputOrDictation => {
                 prompt.push_str(r#"
 Règles de saisie de texte et formulaires (tag TEXT_INPUT_OR_DICTATION) :
-- FENÊTRE CIBLE AU PREMIER PLAN : Avant de saisir du texte ("write_text" ou "replace_field_text"), assure-toi que la fenêtre contenant le champ cible est active. Si elle est en arrière-plan ou masquée, émets d'abord {"action": "focus_window", "title": "Titre exact de la fenêtre"}.
+- FENÊTRE CIBLE AU PREMIER PLAN : Avant de saisir du texte ("write_text", "replace_field_text" ou "dictate"), assure-toi que la fenêtre contenant le champ cible est active. Si elle est en arrière-plan ou masquée, émets d'abord {"action": "focus_window", "title": "Titre exact de la fenêtre"}.
+- DICTÉE ET RÉDACTION :
+  * Interprétation intégrale des consignes orales de rédaction par le LLM : l'utilisateur peut dicter du texte en formulant oralement la ponctuation et la mise en page (ex: 'à la ligne', 'saut de ligne', 'retour à la ligne', 'nouveau paragraphe', 'point', 'virgule', 'point d'interrogation', 'point d'exclamation', 'deux points', 'ouvrez les guillemets', 'fermez les guillemets', 'tiret').
+  * Tu DOIS transcrire ces consignes directement en texte typographié propre avec les sauts de ligne réels ('\n' pour saut de ligne, '\n\n' pour nouveau paragraphe) et la ponctuation adéquate dans le paramètre "text" de l'action "dictate" ou "write_text".
+  * Ne conserve JAMAIS littéralement les mots 'à la ligne', 'saut de ligne' ou 'point' dans le texte rédigé lorsqu'ils expriment une commande de mise en page ou de ponctuation : remplace-les par le caractère réel ('\n', '.', etc.).
+  * COMMANDES PURES DE CURSEUR ET MISE EN PAGE : Si l'utilisateur demande uniquement une action de déplacement ou de saut de ligne sans texte à insérer (ex: 'à la ligne', 'va à la ligne', 'nouveau paragraphe', 'saute une ligne', 'tabulation', 'efface la ligne', 'efface le mot', 'début de ligne', 'fin de ligne') : utilise l'action {"action": "cursor_move", "command": "newline"|"new_paragraph"|"tab"|"line_start"|"line_end"|"doc_start"|"doc_end"|"backspace"|"delete_word"|"delete_line"}.
+  * DICTÉE CONTINUE : Pour dicter du texte dans le champ ou l'éditeur au premier plan, utilise l'action {"action": "dictate", "text": "..."}.
 - Pour saisir : "write_text" avec "target": "nom_champ", "press_enter": true/false.
 - Pour remplacer : "replace_field_text" avec "target": "nom_champ", "text": "...".
 - Pour effacer : "clear_text".
@@ -2995,6 +3007,8 @@ Règles de mode kiosque soignant et profils de santé (tag KIOSK_AND_HEALTHCARE_
                 prompt.push_str("- {\"action\": \"scroll\", \"direction\": \"down\"|\"up\", \"amount\": 1}\n");
             }
             CommandTag::TextInputOrDictation => {
+                prompt.push_str("- {\"action\": \"dictate\", \"text\": \"Texte avec ponctuation et sauts de ligne \\n\", \"target\": \"nom_champ_optionnel\"}\n");
+                prompt.push_str("- {\"action\": \"cursor_move\", \"command\": \"newline\"|\"new_paragraph\"|\"line_start\"|\"line_end\"|\"tab\"|\"backspace\"|\"delete_word\"|\"delete_line\"}\n");
                 prompt.push_str("- {\"action\": \"write_text\", \"text\": \"...\", \"target\": \"nom_champ\", \"press_enter\": true}\n");
                 prompt.push_str("- {\"action\": \"replace_field_text\", \"text\": \"...\", \"target\": \"nom_champ\"}\n");
                 prompt.push_str("- {\"action\": \"clear_text\"}\n");
@@ -3207,6 +3221,7 @@ fn action_param_field_for(action: &str) -> &'static str {
         "focus_window" => "title",
         "scroll" => "direction",
         "accessibility_shortcut" => "shortcut",
+        "cursor_move" => "command",
         "set_volume" => "command",
         "show_floating_card" => "title",
         "home_scene" => "scene",
@@ -5640,6 +5655,13 @@ pub fn resolve_query_tags(query: &str, screen_hint: Option<&str>, active_tags: O
                 vec![CommandTag::VisualQuestionAnswering, CommandTag::ScreenReadingOrSummary]
             } else if clean.to_lowercase().contains("fenêtre") || clean.to_lowercase().contains("fenetre") {
                 vec![CommandTag::FocusWindow, CommandTag::ClickElementOrButton]
+            } else if clean.to_lowercase().contains("ligne")
+                || clean.to_lowercase().contains("paragraphe")
+                || clean.to_lowercase().contains("curseur")
+                || clean.to_lowercase().contains("cursor")
+                || clean.to_lowercase().contains("dicte")
+                || clean.to_lowercase().contains("dictée") {
+                vec![CommandTag::TextInputOrDictation]
             } else if clean.to_lowercase().contains("focus") {
                 vec![CommandTag::FocusWindow, CommandTag::ClickElementOrButton]
             } else if clean.to_lowercase().contains("rythme")

@@ -600,6 +600,7 @@
     "motor_switch": "contacteur,switch,mode survol,badge,numéro,numero,suivant,précédent,precedent,défile,defile,cible suivante",
     "visual_accessibility": "zoom,grossis,loupe,plus grand,police,contraste,thème,theme,lis l'écran,décris l'écran,decris l'ecran,qu'est-ce qu'il y a",
     "text_input": "écris,ecris,écrire,ecrire,tape,taper,saisis,saisir,remplis,remplir,formulaire,champ,remplace le texte,efface le texte,input,textarea",
+    "dictation": "dicte,dictée,dicter,mode dictée,mode dictee,saut de ligne,saute une ligne,à la ligne,a la ligne,retour à la ligne,retour a la ligne,nouveau paragraphe,nouvelle ligne,efface la ligne,efface le mot,début de ligne,fin de ligne,curseur",
     "scroll": "défile,defile,scroll,descends,descendre,monte,monter",
     "app_management": "ouvre,lance,ferme,quitte,notepad,calc",
     "window_management": "fenêtre,fenetre,mosaïque,mosaique,côte à côte,cote a cote,plein écran,immersion",
