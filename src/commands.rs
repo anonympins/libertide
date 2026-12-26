@@ -23,6 +23,7 @@ use crate::ui::*;
 use crate::screen_summary::*;
 use crate::automation::*;
 use crate::fs_util::*;
+use crate::action_history::{undo_time_window, restore_latest_draft_text, save_draft_snapshot};
 use crate::types::{AgentAction};
 use crate::window_util::*;
 
@@ -351,6 +352,33 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
                     feedback.push(msg);
                 } else {
                     feedback.push("Aucune action à annuler dans l'historique.".to_string());
+                }
+            }
+            AgentAction::UndoTimeWindow { minutes, count } => {
+                let res = undo_time_window(*minutes, *count);
+                feedback.push(res);
+            }
+            AgentAction::RestoreDraft { target } => {
+                let target_hwnd = match target.as_deref() {
+                    Some(w) if !w.trim().is_empty() => {
+                        find_windows_matching(w, &user_windows, active_user_hwnd).first().copied()
+                    }
+                    _ => preferred_target_hwnd.or(active_user_hwnd),
+                };
+                if let Some(draft_text) = restore_latest_draft_text(target_hwnd.map(|h| h.0 as isize)) {
+                    if let Some(hwnd) = target_hwnd {
+                        force_foreground_window(hwnd);
+                        restore_if_iconic(hwnd);
+                        std::thread::sleep(Duration::from_millis(60));
+                        refocus_largest_textarea_or_fallback(hwnd);
+                        std::thread::sleep(Duration::from_millis(40));
+                    }
+                    set_clipboard_text(&draft_text);
+                    std::thread::sleep(Duration::from_millis(30));
+                    send_paste();
+                    feedback.push(format!("Texte restauré depuis le coffre-fort de brouillons ({} caractères).", draft_text.len()));
+                } else {
+                    feedback.push("Aucun brouillon sauvegardé disponible pour ce champ.".to_string());
                 }
             }
             AgentAction::NextNumberedChunk => {
@@ -876,6 +904,13 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
                         feedback.push(format!("Fenêtre cible [HWND {:?}] non réactive (sablier). Effacement ignoré.", hwnd.0));
                         continue;
                     }
+                    let win_title = user_windows
+                        .iter()
+                        .find(|(h, _)| *h == hwnd)
+                        .map(|(_, t)| t.as_str()).unwrap_or("");
+                    if let Some(prev_txt) = crate::automation::get_active_field_content() {
+                        save_draft_snapshot(win_title, Some(hwnd.0 as isize), &prev_txt);
+                    }
                     if let Some(t) = target.as_deref().filter(|s| !s.trim().is_empty()) {
                         force_foreground_window(hwnd);
                         restore_if_iconic(hwnd);
@@ -1215,6 +1250,13 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
                             if is_window_hung(hwnd) {
                                 feedback.push(format!("Fenêtre [HWND {:?}] non réactive. Écriture ignorée.", hwnd.0));
                                 continue;
+                        }
+                        let win_title = user_windows
+                            .iter()
+                            .find(|(h, _)| *h == hwnd)
+                            .map(|(_, t)| t.as_str()).unwrap_or("");
+                        if let Some(prev_txt) = crate::automation::get_active_field_content() {
+                            save_draft_snapshot(win_title, Some(hwnd.0 as isize), &prev_txt);
                             }
                             force_foreground_window(hwnd);
                             restore_if_iconic(hwnd);
@@ -1356,6 +1398,13 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
                         }
                     }
                 };
+
+                let win_title_for_draft = target_hwnd.and_then(|h| {
+                    user_windows.iter().find(|(wh, _)| *wh == h).map(|(_, t)| t.as_str())
+                }).unwrap_or("Fenêtre");
+                if let Some(prev_txt) = crate::automation::get_active_field_content() {
+                    save_draft_snapshot(win_title_for_draft, target_hwnd.map(|h| h.0 as isize), &prev_txt);
+                }
 
                 let mut handled = false;
 
@@ -2888,6 +2937,20 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
                     feedback.push(msg);
                 } else {
                     feedback.push("Aucune action à rétablir dans l'historique.".to_string());
+                }
+            }
+            AgentAction::UndoTimeWindow { minutes, count } => {
+                let res = undo_time_window(*minutes, *count);
+                feedback.push(res);
+            }
+            AgentAction::RestoreDraft { .. } => {
+                if let Some(draft_text) = restore_latest_draft_text(None) {
+                    set_clipboard_text(&draft_text);
+                    std::thread::sleep(Duration::from_millis(30));
+                    send_paste();
+                    feedback.push(format!("Texte restauré depuis le coffre-fort de brouillons ({} caractères).", draft_text.len()));
+                } else {
+                    feedback.push("Aucun brouillon sauvegardé disponible.".to_string());
                 }
             }
             AgentAction::OpenApp { name } => {

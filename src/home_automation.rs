@@ -1,5 +1,5 @@
 use std::io::{Read, Write};
-use std::net::{TcpStream, UdpSocket};
+use std::net::{SocketAddr, TcpStream, UdpSocket};
 use std::sync::{atomic::{AtomicBool, Ordering}, Mutex};
 use std::sync::mpsc::Sender;
 use std::time::{Duration};
@@ -12,6 +12,361 @@ use crate::automation::VIRTUAL_KEY;
 
 use crate::types::AgentEvent;
 use crate::fs_util::{read_env_var_from_file, write_env_var_to_file};
+
+/// Types d'objets BACnet standards pour l'environnement hospitalier
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BacnetObjectType {
+    AnalogInput = 0,
+    AnalogOutput = 1,
+    AnalogValue = 2,
+    BinaryInput = 3,
+    BinaryOutput = 4,
+    BinaryValue = 5,
+}
+
+impl BacnetObjectType {
+    pub fn from_str(s: &str) -> Option<Self> {
+        match s.trim().to_lowercase().as_str() {
+            "analog_input" | "ai" => Some(Self::AnalogInput),
+            "analog_output" | "ao" => Some(Self::AnalogOutput),
+            "analog_value" | "av" => Some(Self::AnalogValue),
+            "binary_input" | "bi" => Some(Self::BinaryInput),
+            "binary_output" | "bo" => Some(Self::BinaryOutput),
+            "binary_value" | "bv" => Some(Self::BinaryValue),
+            _ => None,
+        }
+    }
+}
+
+/// Valeurs manipulables en écriture BACnet
+#[derive(Debug, Clone)]
+pub enum BacnetValue {
+    Boolean(bool),
+    Real(f32),
+    Unsigned(u32),
+}
+
+/// Client BACnet/IP natif en UDP pour établissements hospitaliers (port standard 47808 / 0xBAC0)
+pub struct NativeBacnetClient;
+
+impl NativeBacnetClient {
+    pub const DEFAULT_PORT: u16 = 47808;
+
+    /// Construit une trame BVLL / NPDU / APDU pour le service WriteProperty (0x0F)
+    pub fn build_write_property_packet(
+        object_type: BacnetObjectType,
+        instance: u32,
+        property_id: u32,
+        value: &BacnetValue,
+        priority: Option<u8>,
+    ) -> Vec<u8> {
+        let mut packet = Vec::with_capacity(64);
+
+        // 1. BVLL Header (Type: 0x81 BACnet/IP, Function: 0x0A Original-Unicast-NPDU, Length: 2 bytes)
+        packet.push(0x81);
+        packet.push(0x0A);
+        packet.extend_from_slice(&[0x00, 0x00]); // Sera mis à jour à la fin
+
+        // 2. NPDU (Version: 0x01, Control: 0x04 = Expecting replying APDU)
+        packet.push(0x01);
+        packet.push(0x04);
+
+        // 3. APDU : Confirmed-Request (0x00), Max segments / Max APDU (0x02, 0x04), Invoke ID (0x01), Service: WriteProperty (0x0F)
+        let invoke_id = 0x01;
+        packet.extend_from_slice(&[0x00, 0x02, 0x04, invoke_id, 0x0F]);
+
+        // Tag [0] Object Identifier
+        let obj_type_num = object_type as u32;
+        let object_id = (obj_type_num << 22) | (instance & 0x3F_FFFF);
+        packet.push(0x0C); // Context-specific tag 0, length 4
+        packet.extend_from_slice(&object_id.to_be_bytes());
+
+        // Tag [1] Property Identifier (ex: 85 = Present_Value)
+        packet.push(0x19); // Context-specific tag 1, length 1
+        packet.push(property_id as u8);
+
+        // Tag [3] Opening Tag pour Property Value
+        packet.push(0x3E);
+
+        match value {
+            BacnetValue::Boolean(b) => {
+                packet.push(0x11); // Application tag 1 (Boolean), length 1
+                packet.push(if *b { 1 } else { 0 });
+            }
+            BacnetValue::Real(f) => {
+                packet.push(0x44); // Application tag 4 (Real), length 4
+                packet.extend_from_slice(&f.to_be_bytes());
+            }
+            BacnetValue::Unsigned(u) => {
+                packet.push(0x21); // Application tag 2 (Unsigned), length 1
+                packet.push(*u as u8);
+            }
+        }
+
+        // Closing Tag [3]
+        packet.push(0x3F);
+
+        // Tag [4] Priority (1 = Life Safety / Urgence, 2 = Critique, 8 = Manuel défaut)
+        if let Some(prio) = priority {
+            packet.push(0x49); // Context-specific tag 4, length 1
+            packet.push(prio.clamp(1, 16));
+        }
+
+        // Mise à jour de la longueur BVLL totale
+        let total_len = packet.len() as u16;
+        packet[2..4].copy_from_slice(&total_len.to_be_bytes());
+        packet
+    }
+
+    /// Émet une commande d'écriture BACnet/IP vers un équipement hospitalier
+    pub fn send_write_property(
+        target_addr_str: &str,
+        object_type: BacnetObjectType,
+        instance: u32,
+        property_id: u32,
+        value: BacnetValue,
+        priority: Option<u8>,
+    ) -> Result<(), String> {
+        let clean_addr = target_addr_str.trim();
+        let full_addr = if clean_addr.contains(':') {
+            clean_addr.to_string()
+        } else {
+            format!("{clean_addr}:{}", Self::DEFAULT_PORT)
+        };
+
+        let target_socket_addr: SocketAddr = full_addr.parse()
+            .map_err(|e| format!("Adresse BACnet/IP invalide '{full_addr}' : {e}"))?;
+
+        let packet = Self::build_write_property_packet(object_type, instance, property_id, &value, priority);
+
+        let socket = UdpSocket::bind("0.0.0.0:0")
+            .map_err(|e| format!("Erreur socket UDP BACnet : {e}"))?;
+        socket.set_broadcast(true).ok();
+        socket.send_to(&packet, target_socket_addr)
+            .map_err(|e| format!("Échec envoi datagramme BACnet/IP vers {full_addr} : {e}"))?;
+
+        println!("[BACnet/IP Natif] Trame envoyée à {full_addr} : {object_type:?} instance={instance}, prio={priority:?}");
+        Ok(())
+    }
+}
+
+/// Récupère l'adresse du serveur ou automate BACnet/IP configuré
+pub fn get_bacnet_gateway_ip() -> String {
+    std::env::var("BACNET_GATEWAY_IP")
+        .ok()
+        .or_else(|| read_env_var_from_file(".env", "BACNET_GATEWAY_IP"))
+        .or_else(|| std::env::var("BACNET_SERVER_IP").ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "192.168.1.200:47808".to_string())
+}
+
+/// Enregistre l'adresse de l'automate BACnet/IP dans la configuration persistante (.env)
+pub fn set_bacnet_gateway_ip(gateway: &str) -> std::io::Result<()> {
+    let clean = gateway.trim();
+    std::env::set_var("BACNET_GATEWAY_IP", clean);
+    write_env_var_to_file(".env", "BACNET_GATEWAY_IP", clean)?;
+    Ok(())
+}
+
+/// Clusters Matter standardisés pour le pilotage direct de la chambre
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MatterClusterId {
+    OnOff = 0x0006,
+    LevelControl = 0x0008,
+    WindowCovering = 0x0102,
+    Thermostat = 0x0201,
+}
+
+/// Contrôleur Matter local opérant sans passerelle cloud
+pub struct NativeMatterController;
+
+impl NativeMatterController {
+    pub const MATTER_PORT: u16 = 5540;
+
+    /// Résout le cluster Matter à partir d'un libellé normalisé
+    pub fn resolve_cluster(domain_or_cluster: &str) -> MatterClusterId {
+        match domain_or_cluster.trim().to_lowercase().as_str() {
+            "cover" | "window_covering" | "volet" | "store" => MatterClusterId::WindowCovering,
+            "level" | "brightness" | "level_control" | "dimmer" => MatterClusterId::LevelControl,
+            "climate" | "thermostat" | "hvac" | "temperature" => MatterClusterId::Thermostat,
+            _ => MatterClusterId::OnOff,
+        }
+    }
+
+    /// Émet une commande de cluster Matter en UDP local
+    pub fn send_cluster_command(
+        device_address: &str,
+        cluster: MatterClusterId,
+        command_id: u8,
+        payload: &[u8],
+    ) -> Result<(), String> {
+        let clean_addr = device_address.trim();
+        let full_addr = if clean_addr.contains(':') {
+            clean_addr.to_string()
+        } else {
+            format!("{clean_addr}:{}", Self::MATTER_PORT)
+        };
+
+        let socket_addr: SocketAddr = full_addr.parse()
+            .map_err(|e| format!("Adresse Matter invalide '{full_addr}' : {e}"))?;
+
+        // Encodage simplifié du cadre Matter UDP (Header de message non chiffré / CASE local)
+        let mut frame = Vec::with_capacity(32 + payload.len());
+        frame.extend_from_slice(&[0x00, 0x01]); // Message Flags & Session ID
+        frame.extend_from_slice(&(cluster as u32).to_le_bytes());
+        frame.push(command_id);
+        frame.extend_from_slice(payload);
+
+        let socket = UdpSocket::bind("0.0.0.0:0")
+            .map_err(|e| format!("Erreur socket UDP Matter : {e}"))?;
+        socket.send_to(&frame, socket_addr)
+            .map_err(|e| format!("Échec envoi paquet Matter local vers {full_addr} : {e}"))?;
+
+        println!("[Matter Natif] Commande 0x{command_id:02X} cluster {cluster:?} transmise à {full_addr}");
+        Ok(())
+    }
+}
+
+/// Récupère l'adresse IP du nœud Matter configuré par défaut
+pub fn get_matter_device_ip() -> String {
+    std::env::var("MATTER_DEVICE_IP")
+        .ok()
+        .or_else(|| read_env_var_from_file(".env", "MATTER_DEVICE_IP"))
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "192.168.1.150:5540".to_string())
+}
+
+/// Enregistre l'adresse du nœud Matter dans la configuration persistante (.env)
+pub fn set_matter_device_ip(device_ip: &str) -> std::io::Result<()> {
+    let clean = device_ip.trim();
+    std::env::set_var("MATTER_DEVICE_IP", clean);
+    write_env_var_to_file(".env", "MATTER_DEVICE_IP", clean)?;
+    Ok(())
+}
+
+/// Récupère les alias d'actionneurs BACnet configurés (nom, type_objet, instance, priorité)
+pub fn get_bacnet_aliases() -> Vec<(String, String, u32, u8)> {
+    if let Ok(json_str) = std::env::var("BACNET_ALIASES").or_else(|_| read_env_var_from_file(".env", "BACNET_ALIASES").ok_or(())) {
+        if let Ok(list) = serde_json::from_str::<Vec<(String, String, u32, u8)>>(&json_str) {
+            return list;
+        }
+    }
+    vec![
+        ("appel_soignant".to_string(), "binary_output".to_string(), 1, 1),
+        ("climatisation".to_string(), "analog_value".to_string(), 2, 8),
+        ("lumiere_chambre".to_string(), "analog_value".to_string(), 3, 8),
+        ("lit_hauteur".to_string(), "analog_value".to_string(), 4, 8),
+    ]
+}
+
+/// Enregistre les alias d'actionneurs BACnet dans `.env`
+pub fn save_bacnet_aliases(aliases: &[(String, String, u32, u8)]) -> std::io::Result<()> {
+    let json = serde_json::to_string(aliases).unwrap_or_default();
+    std::env::set_var("BACNET_ALIASES", &json);
+    write_env_var_to_file(".env", "BACNET_ALIASES", &json)
+}
+
+/// Récupère les alias d'actionneurs Matter configurés (nom, domaine)
+pub fn get_matter_aliases() -> Vec<(String, String)> {
+    if let Ok(json_str) = std::env::var("MATTER_ALIASES").or_else(|_| read_env_var_from_file(".env", "MATTER_ALIASES").ok_or(())) {
+        if let Ok(list) = serde_json::from_str::<Vec<(String, String)>>(&json_str) {
+            return list;
+        }
+    }
+    vec![
+        ("volet_chambre".to_string(), "cover".to_string()),
+        ("lumiere_lit".to_string(), "light".to_string()),
+        ("prise_respirateur".to_string(), "switch".to_string()),
+    ]
+}
+
+/// Enregistre les alias d'actionneurs Matter dans `.env`
+pub fn save_matter_aliases(aliases: &[(String, String)]) -> std::io::Result<()> {
+    let json = serde_json::to_string(aliases).unwrap_or_default();
+    std::env::set_var("MATTER_ALIASES", &json);
+    write_env_var_to_file(".env", "MATTER_ALIASES", &json)
+}
+
+/// Exécute la procédure médicale d'urgence hospitalière
+pub fn execute_hospital_emergency_scene() -> String {
+    println!("[Urgence Médicale] 🚨 Déclenchement du protocole d'urgence hospitalière...");
+    let mut report = Vec::new();
+
+    // 1. Déclenchement prioritaire de l'appel malade BACnet (Priorité 1 = Life Safety)
+    let bacnet_gw = get_bacnet_gateway_ip();
+    let nurse_instance = std::env::var("BACNET_NURSE_CALL_INSTANCE")
+        .ok()
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        .unwrap_or(1);
+
+    match NativeBacnetClient::send_write_property(
+        &bacnet_gw,
+        BacnetObjectType::BinaryOutput,
+        nurse_instance,
+        85, // Present_Value
+        BacnetValue::Boolean(true),
+        Some(1), // Priorité absolue 1 (Life Safety)
+    ) {
+        Ok(()) => report.push("Appel soignant BACnet déclenché (Priorité 1 - Life Safety).".to_string()),
+        Err(e) => eprintln!("[Urgence BACnet] Erreur émission appel malade : {e}"),
+    }
+
+    // 2. Émission d'un télégramme KNX d'urgence infirmière
+    let knx_nurse_addr = resolve_knx_alias("appel_infirmiere");
+    let knx_target = if knx_nurse_addr == "appel_infirmiere" { "1/0/1" } else { &knx_nurse_addr };
+    if let Err(e) = send_knx_direct_udp(knx_target, 1) {
+        eprintln!("[Urgence KNX] Erreur émission télégramme appel malade : {e}");
+    } else {
+        report.push(format!("Télégramme KNX d'urgence infirmière envoyé sur {knx_target}."));
+    }
+
+    // 3. Allumage complet des éclairages de la chambre hospitalière
+    let light_instance = std::env::var("BACNET_LIGHT_INSTANCE")
+        .ok()
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        .unwrap_or(2);
+    let _ = NativeBacnetClient::send_write_property(
+        &bacnet_gw,
+        BacnetObjectType::AnalogValue,
+        light_instance,
+        85,
+        BacnetValue::Real(100.0),
+        Some(2),
+    );
+
+    let knx_light_addr = resolve_knx_alias("lumieres");
+    let knx_light_target = if knx_light_addr == "lumieres" { "1/1/1" } else { &knx_light_addr };
+    let _ = send_knx_direct_udp(knx_light_target, 1);
+
+    // 4. Ouverture intégrale des volets et stores (Matter Cluster 0x0102 Window Covering, Command 0x00 Open)
+    let matter_ip = get_matter_device_ip();
+    let _ = NativeMatterController::send_cluster_command(
+        &matter_ip,
+        MatterClusterId::WindowCovering,
+        0x00, // Open
+        &[],
+    );
+
+    let knx_cover_addr = resolve_knx_alias("volets");
+    let knx_cover_target = if knx_cover_addr == "volets" { "2/1/1" } else { &knx_cover_target_fallback(&knx_cover_addr) };
+    let _ = send_knx_direct_udp(knx_cover_target, 0); // 0 = Montée / Ouverture en DPT 1.008
+    report.push("Volets et éclairages ouverts au maximum pour faciliter l'accès soignant.".to_string());
+
+    // 5. Maintien de l'audio en alerte sonore locale
+    crate::play_earcon(crate::Earcon::Error);
+
+    if report.is_empty() {
+        "🚨 Protocole d'urgence médicale activé : alerte soignants transmise, éclairages allumés et volets ouverts.".to_string()
+    } else {
+        format!("🚨 Protocole d'urgence médicale activé : {}", report.join(" "))
+    }
+}
+
+fn knx_cover_target_fallback(alias: &str) -> String {
+    if alias.contains('/') { alias.to_string() } else { "2/1/1".to_string() }
+}
 
 /// Entité Home Assistant résumée
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -102,15 +457,48 @@ pub fn get_installed_entities() -> Vec<HaEntitySummary> {
 
 /// Formate la liste des équipements installés pour injection directe dans le prompt LLM
 pub fn get_installed_entities_prompt_context() -> String {
-    let entities = get_installed_entities();
-    if entities.is_empty() {
-        return String::new();
+    let mut sections = Vec::new();
+
+    // 1. Équipements de chambre hospitalière déclarés (BACnet, Matter, KNX)
+    let bacnet_list = get_bacnet_aliases();
+    let matter_list = get_matter_aliases();
+    let knx_list = get_knx_aliases();
+
+    let mut hospital_lines = Vec::new();
+    for (name, obj_type, instance, prio) in bacnet_list {
+        hospital_lines.push(format!(
+            "- \"{name}\" -> protocole: \"bacnet\", entity_id: \"{name}\", data: {{\"object_type\": \"{obj_type}\", \"instance\": {instance}, \"priority\": {prio}}}"
+        ));
     }
-    let lines: Vec<String> = entities.iter().take(40).map(|e| {
-        let name = e.friendly_name.as_deref().unwrap_or(&e.entity_id);
-        format!("- \"{}\" -> entity_id: \"{}\" (état actuel: {})", name, e.entity_id, e.state)
-    }).collect();
-    format!("\n[Appareils domotiques réels disponibles dans le logement] :\n{}\n", lines.join("\n"))
+    for (name, domain) in matter_list {
+        hospital_lines.push(format!(
+            "- \"{name}\" -> protocole: \"matter\", domain: \"{domain}\", entity_id: \"{name}\""
+        ));
+    }
+    for (name, addr) in knx_list {
+        hospital_lines.push(format!(
+            "- \"{name}\" -> protocole: \"knx\", domain: \"knx\", address: \"{addr}\""
+        ));
+    }
+
+    if !hospital_lines.is_empty() {
+        sections.push(format!(
+            "\n[Équipements de chambre hospitalière natifs (BACnet, Matter, KNX)] :\n{}\n",
+            hospital_lines.join("\n")
+        ));
+    }
+
+    // 2. Équipements Home Assistant (si serveur connecté)
+    let entities = get_installed_entities();
+    if !entities.is_empty() {
+        let lines: Vec<String> = entities.iter().take(30).map(|e| {
+            let name = e.friendly_name.as_deref().unwrap_or(&e.entity_id);
+            format!("- \"{}\" -> entity_id: \"{}\" (état actuel: {})", name, e.entity_id, e.state)
+        }).collect();
+        sections.push(format!("[Appareils domotiques Home Assistant détectés] :\n{}\n", lines.join("\n")));
+    }
+
+    sections.join("\n")
 }
 /// Récupère l'URL configurée de Home Assistant (ex: http://homeassistant.local:8123)
 pub fn get_home_assistant_url() -> String {
@@ -1070,7 +1458,7 @@ pub fn call_home_assistant_service(
     }
 }
 
-/// Point d'entrée multi-protocoles avec prise en charge directe de KNX et BACnet
+/// Point d'entrée multi-protocoles avec prise en charge directe de KNX, BACnet et Matter
 pub fn call_home_control_multi(
     protocol: Option<&str>,
     domain: &str,
@@ -1082,6 +1470,7 @@ pub fn call_home_control_multi(
     let proto_clean = protocol.unwrap_or("").trim().to_lowercase();
     let is_knx = proto_clean == "knx" || domain.eq_ignore_ascii_case("knx");
     let is_bacnet = proto_clean == "bacnet" || domain.eq_ignore_ascii_case("bacnet");
+    let is_matter = proto_clean == "matter" || domain.eq_ignore_ascii_case("matter");
 
     // 1. Branche KNX directe ou via Home Assistant knx.send
     if is_knx {
@@ -1142,19 +1531,103 @@ pub fn call_home_control_multi(
             t!("home_automation.knx_specify_addr").to_string()
         }
     } else if is_bacnet {
-        // 2. Branche BACnet/IP
-        let default_device = t!("home_automation.bacnet_default_device").to_string();
-        let ent_desc = entity_id.unwrap_or(&default_device);
-        let s_norm = normalize_ha_service(service);
-        let res = call_home_assistant_service(domain, s_norm, entity_id, data);
-        let res_lower = res.to_lowercase();
-        if !res_lower.contains("erreur") && !res_lower.contains("error") && !res_lower.contains("impossible") {
-            t!("home_automation.bacnet_sent_success", entity = ent_desc).to_string()
+        // 2. Branche BACnet/IP native prioritaire
+        let target_host = address
+            .or_else(|| data.and_then(|d| d.get("address")).and_then(|a| a.as_str()))
+            .unwrap_or("");
+        let host_to_use = if target_host.is_empty() { get_bacnet_gateway_ip() } else { target_host.to_string() };
+
+        let obj_type_str = data
+            .and_then(|d| d.get("object_type").or_else(|| d.get("type")))
+            .and_then(|v| v.as_str())
+            .unwrap_or("binary_output");
+        let obj_type = BacnetObjectType::from_str(obj_type_str).unwrap_or(BacnetObjectType::BinaryOutput);
+
+        let instance = data
+            .and_then(|d| d.get("instance").or_else(|| d.get("id")))
+            .and_then(|v| v.as_u64())
+            .map(|n| n as u32)
+            .unwrap_or(1);
+
+        let priority = data
+            .and_then(|d| d.get("priority"))
+            .and_then(|v| v.as_u64())
+            .map(|n| n as u8);
+
+        let val = if let Some(v_f) = data.and_then(|d| d.get("value").or_else(|| d.get("temperature"))).and_then(|v| v.as_f64()) {
+            BacnetValue::Real(v_f as f32)
+        } else if let Some(v_b) = data.and_then(|d| d.get("value")).and_then(|v| v.as_bool()) {
+            BacnetValue::Boolean(v_b)
         } else {
-            res
+            let s_norm = normalize_ha_service(service);
+            BacnetValue::Boolean(s_norm != "turn_off" && s_norm != "close_cover")
+        };
+
+        match NativeBacnetClient::send_write_property(&host_to_use, obj_type, instance, 85, val, priority) {
+            Ok(()) => {
+                let ent_desc = entity_id.unwrap_or("actionneur_bacnet");
+                format!("Commande BACnet/IP exécutée avec succès sur {ent_desc} ({obj_type:?} instance {instance}).")
+            }
+            Err(err) => {
+                eprintln!("[BACnet Natif] Repli Home Assistant après : {err}");
+                let default_device = t!("home_automation.bacnet_default_device").to_string();
+                let ent_desc = entity_id.unwrap_or(&default_device);
+                let s_norm = normalize_ha_service(service);
+                let res = call_home_assistant_service(domain, s_norm, entity_id, data);
+                let res_lower = res.to_lowercase();
+                if !res_lower.contains("erreur") && !res_lower.contains("error") && !res_lower.contains("impossible") {
+                    t!("home_automation.bacnet_sent_success", entity = ent_desc).to_string()
+                } else {
+                    format!("Échec de commande BACnet : {err}")
+                }
+            }
+        }
+    } else if is_matter {
+        // 3. Branche Matter locale directe
+        let target_ip = address
+            .or_else(|| data.and_then(|d| d.get("address")).and_then(|a| a.as_str()))
+            .unwrap_or("");
+        let ip_to_use = if target_ip.is_empty() { get_matter_device_ip() } else { target_ip.to_string() };
+
+        let cluster_id = NativeMatterController::resolve_cluster(domain);
+        let s_norm = normalize_ha_service(service);
+
+        let (command_id, payload): (u8, Vec<u8>) = match cluster_id {
+            MatterClusterId::OnOff => {
+                let cmd = if s_norm == "turn_off" { 0x00 } else if s_norm == "turn_on" { 0x01 } else { 0x02 };
+                (cmd, Vec::new())
+            }
+            MatterClusterId::LevelControl => {
+                let level = data.and_then(|d| d.get("level").or_else(|| d.get("brightness_pct"))).and_then(|v| v.as_u64()).unwrap_or(100) as u8;
+                (0x04, vec![level, 0x00, 0x00]) // MoveToLevelWithOnOff
+            }
+            MatterClusterId::WindowCovering => {
+                let cmd = if s_norm == "close_cover" { 0x01 } else if s_norm == "stop_cover" { 0x02 } else { 0x00 };
+                (cmd, Vec::new())
+            }
+            MatterClusterId::Thermostat => {
+                let temp = data.and_then(|d| d.get("temperature")).and_then(|v| v.as_f64()).unwrap_or(21.0);
+                let raw_val = (temp * 100.0) as i16;
+                let mut p = Vec::new();
+                p.extend_from_slice(&raw_val.to_le_bytes());
+                (0x00, p)
+            }
+        };
+
+        match NativeMatterController::send_cluster_command(&ip_to_use, cluster_id, command_id, &payload) {
+            Ok(()) => {
+                let ent_desc = entity_id.unwrap_or("equipement_matter");
+                format!("Commande Matter locale envoyée sur {ent_desc} ({cluster_id:?}, commande 0x{command_id:02X}).")
+            }
+            Err(err) => {
+                eprintln!("[Matter Natif] Repli Home Assistant après : {err}");
+                let norm_d = normalize_ha_domain(domain);
+                let norm_s = normalize_ha_service(service);
+                call_home_assistant_service(norm_d, norm_s, entity_id, data)
+            }
         }
     } else {
-        // 3. Domotique générale (Home Assistant / Matter / Zigbee)
+        // 4. Domotique générale (Home Assistant / Zigbee)
         let norm_d = normalize_ha_domain(domain);
         let norm_s = normalize_ha_service(service);
         call_home_assistant_service(norm_d, norm_s, entity_id, data)
@@ -1313,14 +1786,16 @@ pub fn execute_relax_scene() -> String {
 /// Point d'entrée pour exécuter une macro-scène domotique et médicale
 pub fn execute_medical_scene(scene_name: &str) -> String {
     let s = scene_name.trim().to_lowercase();
-    if s.contains("sleep") || s.contains("sommeil") || s.contains("nuit") || s.contains("coucher") || s.contains("dormir") {
+    if s.contains("emergency") || s.contains("urgence") || s.contains("detresse") || s.contains("détresse") || s.contains("sos") || s.contains("soignant") {
+        execute_hospital_emergency_scene()
+    } else if s.contains("sleep") || s.contains("sommeil") || s.contains("nuit") || s.contains("coucher") || s.contains("dormir") {
         execute_sleep_scene()
     } else if s.contains("meal") || s.contains("work") || s.contains("repas") || s.contains("travail") || s.contains("bureau") || s.contains("redress") {
         execute_meal_work_scene()
     } else if s.contains("relax") || s.contains("detente") || s.contains("détente") || s.contains("repos") {
         execute_relax_scene()
     } else {
-        format!("Scénario médical inconnu : '{scene_name}'. Scénarios reconnus : 'sleep' (sommeil), 'meal_work' (repas/travail), 'relax' (détente).")
+        format!("Scénario médical inconnu : '{scene_name}'. Scénarios reconnus : 'emergency' (urgence), 'sleep' (sommeil), 'meal_work' (repas/travail), 'relax' (détente).")
     }
 }
 

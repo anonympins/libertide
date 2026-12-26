@@ -822,11 +822,19 @@ impl OverlayApp {
                 || crate::eyetracking::is_eye_tracking_enabled())
     }
 
+    pub fn request_close_floating_card(&mut self, id: &str) {
+        if let Some(card) = self.floating_cards.iter_mut().find(|c| c.id == id) {
+            card.request_close();
+        }
+    }
+
     pub fn open_instrument_card(&mut self) {
         let title = t!("instrument.title").to_string();
         let card = FloatingCard::new("instrument_toy", title, FloatingContentType::Instrument);
         crate::instrument::set_instrument_two_switch_mode(self.two_switch_mode);
         if let Some(existing) = self.floating_cards.iter_mut().find(|c| c.id == "instrument_toy") {
+            existing.closing = false;
+            existing.close_anim = 0.0;
             existing.open = true;
         } else {
             self.floating_cards.push(card);
@@ -836,7 +844,7 @@ impl OverlayApp {
     }
 
     pub fn is_instrument_open(&self) -> bool {
-        self.floating_cards.iter().any(|c| c.id == "instrument_toy" && c.open)
+        self.floating_cards.iter().any(|c| c.id == "instrument_toy" && c.open && !c.closing)
     }
 
     pub fn open_keyboard_card(&mut self) {
@@ -845,6 +853,8 @@ impl OverlayApp {
         crate::virtual_keyboard::reset_keyboard_scan();
         crate::virtual_keyboard::set_keyboard_two_switch_mode(self.two_switch_mode);
         if let Some(existing) = self.floating_cards.iter_mut().find(|c| c.id == "virtual_keyboard") {
+            existing.closing = false;
+            existing.close_anim = 0.0;
             existing.open = true;
         } else {
             self.floating_cards.push(card);
@@ -854,7 +864,7 @@ impl OverlayApp {
     }
 
     pub fn is_keyboard_open(&self) -> bool {
-        self.floating_cards.iter().any(|c| c.id == "virtual_keyboard" && c.open)
+        self.floating_cards.iter().any(|c| c.id == "virtual_keyboard" && c.open && !c.closing)
     }
 
     pub fn open_aac_card(&mut self) {
@@ -863,6 +873,8 @@ impl OverlayApp {
         crate::virtual_keyboard::set_aac_scanning_enabled(self.is_single_switch_mode());
         crate::virtual_keyboard::set_aac_two_switch_mode(self.two_switch_mode);
         if let Some(existing) = self.floating_cards.iter_mut().find(|c| c.id == "caa_board") {
+            existing.closing = false;
+            existing.close_anim = 0.0;
             existing.open = true;
         } else {
             self.floating_cards.push(card);
@@ -872,12 +884,12 @@ impl OverlayApp {
     }
 
     pub fn is_aac_open(&self) -> bool {
-        self.floating_cards.iter().any(|c| c.id == "caa_board" && c.open)
+        self.floating_cards.iter().any(|c| c.id == "caa_board" && c.open && !c.closing)
     }
 
     pub fn is_subtitles_open(&self) -> bool {
         crate::audio::is_live_subtitles_active()
-            && self.floating_cards.iter().any(|c| matches!(c.content, FloatingContentType::Subtitles { .. }) && c.open)
+            && self.floating_cards.iter().any(|c| matches!(c.content, FloatingContentType::Subtitles { .. }) && c.open && !c.closing)
     }
 
     fn draw_avatar(&self, ui: &mut egui::Ui, center: egui::Pos2, base_radius: f32, time: f64) {
@@ -1013,6 +1025,8 @@ impl OverlayApp {
         );
         if let Some(existing) = self.floating_cards.iter_mut().find(|c| c.id == "live_subtitles") {
             existing.open = true;
+            existing.closing = false;
+            existing.close_anim = 0.0;
             existing.title = title_name;
         } else {
             self.floating_cards.push(card);
@@ -1037,7 +1051,11 @@ impl OverlayApp {
     pub fn stop_live_subtitles(&mut self) {
         floating_window::stop_live_subtitles();
         crate::audio::stop_live_subtitles();
-        self.floating_cards.retain(|c| !matches!(c.content, FloatingContentType::Subtitles { .. }));
+        for card in self.floating_cards.iter_mut() {
+            if matches!(card.content, FloatingContentType::Subtitles { .. }) {
+                card.request_close();
+            }
+        }
         update_open_floating_cards(&self.floating_cards);
         play_earcon(Earcon::MicClose);
         let msg = t!("speech.subtitles_disabled").to_string();

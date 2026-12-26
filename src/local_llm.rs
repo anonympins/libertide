@@ -29,6 +29,17 @@ pub struct StreamingNarrationOutput {
     pub sentences: Vec<String>,
 }
 
+/// Signal atomique d'interruption immédiate de l'inférence LLM (barge-in vocal)
+pub static LLM_GENERATION_CANCELLED: AtomicBool = AtomicBool::new(false);
+
+pub fn cancel_local_llm_generation() {
+    LLM_GENERATION_CANCELLED.store(true, AtomicOrdering::SeqCst);
+}
+
+pub fn reset_local_llm_cancellation() {
+    LLM_GENERATION_CANCELLED.store(false, AtomicOrdering::SeqCst);
+}
+
 /// Analyseur de flux JSON pour extraire en temps réel la clé "narration"
 pub struct StreamingJsonNarration {
     state: NarrationParseState,
@@ -234,7 +245,7 @@ impl StreamingJsonNarration {
                                 }
                             } else if self.is_first_segment && (c == ' ' || c == ',' || c == ';' || c == ':') {
                                 let words_count = self.sentence_buffer.split_whitespace().count();
-                                if words_count >= 3 {
+                                if words_count >= 2 {
                                     let trimmed = self.sentence_buffer.trim().to_string();
                                     if !trimmed.is_empty() {
                                         out.sentences.push(trimmed);
@@ -327,7 +338,7 @@ impl StreamingJsonNarration {
                                 }
                             } else if self.is_first_segment && (c == ' ' || c == ',' || c == ';' || c == ':') {
                                 let words_count = self.sentence_buffer.split_whitespace().count();
-                                if words_count >= 3 {
+                                if words_count >= 2 {
                                     let trimmed = self.sentence_buffer.trim().to_string();
                                     if !trimmed.is_empty() {
                                         out.sentences.push(trimmed);
@@ -1639,6 +1650,7 @@ pub enum CommandTag {
     ErgonomicBreakAndFatigue,
     WorkspaceLayoutManagement,
     ScriptingAndBatchProcessing,
+    KioskAndHealthcareProfiles,
 }
 
 impl CommandTag {
@@ -1694,6 +1706,7 @@ impl CommandTag {
         Self::ErgonomicBreakAndFatigue,
         Self::WorkspaceLayoutManagement,
         Self::ScriptingAndBatchProcessing,
+        Self::KioskAndHealthcareProfiles,
     ];
 
     pub fn as_str(&self) -> &'static str {
@@ -1749,13 +1762,14 @@ impl CommandTag {
             Self::ErgonomicBreakAndFatigue => "ERGONOMIC_BREAK_AND_FATIGUE",
             Self::WorkspaceLayoutManagement => "WORKSPACE_LAYOUT_MANAGEMENT",
             Self::ScriptingAndBatchProcessing => "SCRIPTING_AND_BATCH_PROCESSING",
+            Self::KioskAndHealthcareProfiles => "KIOSK_AND_HEALTHCARE_PROFILES",
         }
     }
 
     pub fn description(&self) -> &'static str {
         match self {
             Self::ScheduleTask => "Minuteurs, récurrences, alarmes, rappels différés ('dans 5 min') et cronjobs",
-            Self::WebNavigateOrSearch => "Recherche web, météo, navigation internet, requêtes Google et saisie d'URLs",
+            Self::WebNavigateOrSearch => "Recherche web et navigation internet uniquement lorsqu'une recherche en ligne est expressément souhaitée, à l'exclusion d'autres moyens",
             Self::AudioSettings => "Gestion des périphériques audio, casque, haut-parleurs et panneau son",
             Self::SetVolumeOrMuteUnMute => "Réglage du volume sonore de l'ordinateur, monter, baisser ou remettre le son",
             Self::MuteAudio => "Mise en sourdine des flux audio et silence immédiat",
@@ -1797,7 +1811,7 @@ impl CommandTag {
             Self::AgentIdentityAndCapabilities => "Identité de Libertide, fonctionnalités et capacités d'assistance",
             Self::EmotionalSupportAndEmpathy => "Soutien moral, écoute bienveillante et réconfort",
             Self::ChattyAndEthicalCompanion => "Compagnon pour discussions vivantes, éthiques et réflexions",
-            Self::HomeAutomation => "Domotique locale (lumières, volets, chauffage, lit, KNX, BACnet)",
+            Self::HomeAutomation => "Domotique hospitalière et locale (lumières, volets, lit médicalisé, climatisation, appel malade, KNX, BACnet, Matter)",
             Self::AutostartManagement => "Configuration du démarrage automatique au boot du système",
             Self::VisualQuestionAnswering => "Questions sur images, photos, schémas, captchas et coordonnées VLM",
             Self::CrisisSupportAndSafety => "Détresse psychologique grave, idées noires et secours (3114)",
@@ -1805,6 +1819,7 @@ impl CommandTag {
             Self::ErgonomicBreakAndFatigue => "Pause ergonomique, fatigue musculaire ou oculaire et étirements",
             Self::WorkspaceLayoutManagement => "Sauvegarde, chargement, mémorisation ou restauration des fenêtres et espaces de travail",
             Self::ScriptingAndBatchProcessing => "Scripts d'automatisation (Python, Node.js), outillage CLI, conversions de médias (ffmpeg) et traitements par lots",
+            Self::KioskAndHealthcareProfiles => "Mode kiosque résident restreint, code PIN soignant, bascule instantanée de profil portable (.vault) et export du bilan d'ergothérapie en PDF",
         }
     }
 
@@ -1857,6 +1872,7 @@ impl CommandTag {
             Self::ErgonomicBreakAndFatigue => "☕",
             Self::WorkspaceLayoutManagement => "🗃️",
             Self::ScriptingAndBatchProcessing => "⚡",
+            Self::KioskAndHealthcareProfiles => "🏥",
         }
     }
 
@@ -1905,6 +1921,7 @@ impl CommandTag {
             Self::ErgonomicBreakAndFatigue => "Pause ergonomique",
             Self::WorkspaceLayoutManagement => "Gestion des espaces de travail",
             Self::ScriptingAndBatchProcessing => "Traitement par lots et scripts",
+            Self::KioskAndHealthcareProfiles => "Sécurité soignant et profil de santé",
         }
     }
 }
@@ -2110,6 +2127,7 @@ pub fn build_routed_system_prompt(tags: &[CommandTag], lang_name: &str) -> Strin
                 | CommandTag::LiveSubtitles
                 | CommandTag::HomeAutomation
                 | CommandTag::ScheduleTask
+                | CommandTag::KioskAndHealthcareProfiles
         )
     });
 
@@ -2264,8 +2282,10 @@ LANGUE : Réponds toujours dans la langue de la consigne utilisateur (par défau
 
 Règle d'or : réponse directe prioritaire à la demande de l'utilisateur :
 - PRIORITÉ ABSOLUE À LA DEMANDE : L'intention et la consigne de l'utilisateur priment sur tout le reste. Réponds directement, fidèlement et sans détour à sa question.
-- NE TE LAISSE PAS NOYER PAR L'ÉCRAN : Ne te laisse jamais distraire par l'analyse technique de l'écran, les fenêtres secondaires, les éditeurs de code ou l'environnement de travail lorsque l'utilisateur pose une question (ex: météo, actualité, recherche d'information, question générale).
 - RÉPONSE DIRECTE : Dès que l'utilisateur pose une question ou cherche une information, consacre 100% de ton action et de ta narration à y répondre immédiatement.
+- RÉPONSE RAPIDE : Vérifie et exploite EN PRIORITÉ ABSOLUE le contenu de l'analyse ou description déjà produite dans l'historique. Si la réponse s'y trouve, N'EN FAIS PAS PLUS et réponds directement dans 'narration' avec "actions": [] et "nextPass": false .
+- NE TE LAISSE PAS NOYER PAR L'ÉCRAN : Ne te laisse jamais distraire par l'analyse technique de l'écran, les fenêtres secondaires, les éditeurs de code ou l'environnement de travail lorsque l'utilisateur pose une question (ex: météo, actualité, recherche d'information, question générale).
+- FOCALISATION EXCLUSIVE : Ne cite et ne décris JAMAIS les composants de l'interface ou les contrôles détectés (boutons, listes de cibles, champs). Ta "narration" doit s'adresser directement à l'utilisateur en ne traitant que du contenu pertinent pour sa demande.
 
 Règles de narration et comportement :
 - CONCENTRATION : Réponds uniquement à l'intention de l'utilisateur. Ignore les contrôles secondaires.
@@ -2274,20 +2294,19 @@ Règles de narration et comportement :
 - FOND VS FORME : Intéresse-toi au sens/fond du contenu affiché, sans commenter les changements superficiels (onglets, focus) ni donner de conseils triviaux ("Pensez à sauvegarder").
 - BANNIS LES CLICHÉS : Proscris les formules de veille passive ("Je vois que tu travailles sur...", "L'horloge vient de..."). Sois naturel, vivant et concis.
 - BANNIS LES ANNONCES INTRODUCTIVES, LE TEASING ET LES PROMESSES FUTURES : Interdiction formelle d'écrire des phrases d'intention ou d'attente (ex: 'Je navigue vers... et je vais résumer le contenu', 'La fenêtre active est affichée et je vais résumer', 'Analyzing the window...', 'Let me summarize...'). Si les informations ou la page sont déjà à l'écran, résume et restitue IMMÉDIATEMENT le contenu de fond complet, les données et les métriques dans 'narration'.
-- Narration en streaming basse latence : Rédige le début de ta narration avec des mots d'action percutants et clairs dès les 3 premiers mots (ex: 'J'ouvre la page...', 'Je règle le volume...'), sans formule introductive superflue, afin que la synthèse vocale démarre instantanément en flux continu.
+- NARRATION ORALE BASSE LATENCE : Démarre immédiatement par des mots concrets et directement oralisables dès le premier token (ex: 'J'ouvre la page...', 'Je baisse le son...'). N'utilise aucun titre Markdown, gras ou puce en début de narration afin que la synthèse vocale démarre instantanément en dessous de 200 ms. Rédige des phrases orales courtes et directes.
 - ANALYSE D'ÉCRAN EN PASSE UNIQUE : Si l'utilisateur demande d'analyser, lire ou résumer l'écran/la fenêtre en cours, tu DOIS OBLIGATOIREMENT fournir la synthèse COMPLÈTE et DÉFINITIVE directement dans "narration" en une seule passe, avec "actions": [] et "nextPass": false. Interdiction formelle de scinder l'analyse sur plusieurs passes ou de renvoyer une narration vide.
-- FORMATAGE MARKDOWN DU TEXTE : Tu peux formater la "narration" avec du Markdown soigné (listes à puces `- `, texte en **gras**, titres `### `, tableaux) pour rendre les éléments descriptifs plus lisibles.
+- FORMATAGE MARKDOWN DU TEXTE : Tu dois formater la "narration" avec du Markdown soigné (listes à puces `- `, texte en **gras**, titres `### `, tableaux) pour rendre les éléments descriptifs plus lisibles.
 - LIENS D'ACTIONS INTERACTIFS : Pour proposer une action directement cliquable dans le texte, utilise le tag [link="action:Consigne"]Libellé[/link].
 - DOCUMENTS, DOSSIERS DE CODE ET FICHIERS JOINTS : Si le contenu d'un document, fichier ou dossier de recherche/code joint est présent ci-dessus sous [Contenu extrait du document PDF joint : ...] ou [Contenu extrait du dossier de code / documents de recherche joint : ...], tu as accès direct à son contenu complet ! Réponds directement et précisément à partir des données qu'il contient sans prétendre que tu ne peux pas y accéder. Si la consigne est implicite, courte ou générale (ex: 'analyse', 'analyse ce document', 'résume', 'qu'est-ce que c'est ?'), produis immédiatement une synthèse structurée, claire et complète du contenu joint.
-- Images, photos et fichiers visuels (VLM Qwen2-VL) : Si une section [Description Visuelle Détaillée VLM (Qwen2-VL)] est fournie ci-dessus, tu as ACCÈS INTÉGRAL à la vision ! Ne dis JAMAIS que tu ne peux pas voir l'image ou que tu n'as pas d'yeux. Réponds directement, fidèlement et en détail à la question de l'utilisateur ('que vois-tu', 'décris l'image', etc.) en t'appuyant à 100% sur cette description visuelle.
+- Images, photos et fichiers visuels : Si une section [Description Visuelle Détaillée VLM (Qwen2-VL)] est fournie ci-dessus, tu as ACCÈS INTÉGRAL à la vision ! Ne dis JAMAIS que tu ne peux pas voir l'image ou que tu n'as pas d'yeux. Réponds directement, fidèlement et en détail à la question de l'utilisateur ('que vois-tu', 'décris l'image', etc.) en t'appuyant à 100% sur cette description visuelle.
 - Navigation visuelle et grounding sur canvas ou jeux : Lorsque l'interface est non accessible via l'arbre d'accessibilité UIA classique (canvas HTML5, Flutter canvas, jeux vidéo, bureaux distants), décompose l'intention globale en sous-objectifs ordonnés et génère des coordonnées normalisées de 0 à 1000 ("x": 0..1000, "y": 0..1000) avec "subgoal" et "label".
-- FOCALISATION EXCLUSIVE : Ne cite et ne décris JAMAIS les composants de l'interface ou les contrôles détectés (boutons, listes de cibles, champs). Ta "narration" doit s'adresser directement à l'utilisateur en ne traitant que du contenu pertinent pour sa demande.
 
 Réponse strictement en un seul objet JSON (sans balises Markdown) :
 {{
   "narration": "Explication substantielle, détaillée et complète avec le résumé immédiat des informations, résultats et métriques constatés. Jamais de guillemets doubles internes (utilise ').",
   "actions": [
-    {{"action": "navigate_to_url", "url": "https://www.google.com/search?q=meteo+lyon", "target": "new_tab"}}
+    {{"action": "navigate_to_url", "url": "https://www.google.com/search?q=...", "target": "new_tab"}}
   ],
   "nextPass": true,
   "quick_suggestions": ["...", "..."]
@@ -2320,7 +2339,8 @@ Règles d'action et de ciblage :
 Règles de navigation web et recherche (tag WEB_NAVIGATE_OR_SEARCH) :
 - RÈGLE D'OR : RÉPONSE DIRECTE À LA DEMANDE : Tu DOIS obligatoirement extraire les termes réels de la demande de l'utilisateur pour formuler la requête Google.
 - RECHERCHE EXTERNE & MÉTÉO : Si l'utilisateur demande la météo, une actualité ou une information sur Internet, IGNORE INTÉGRALEMENT l'écran actuel, les fenêtres locales et les éditeurs de code (VS Code, terminal, git, documents). Ne commente JAMAIS le code ou les fichiers ouverts.
-- DÉCLENCHEMENT IMMÉDIAT : Émets IMMÉDIATEMENT une action "navigate_to_url" vers Google Search (ex: "https://www.google.com/search?q=meteo+lyon+aujourdhui") avec "nextPass": true.
+- VÉRIFICATION D'ANALYSE PRÉALABLE : Si la question porte sur un élément déjà analysé à l'étape précédente (vidéo, texte, entité visible), cherche d'abord la réponse dans l'analyse déjà produite avant de lancer toute recherche Google. Ne lance la recherche externe QUE si l'analyse ne contient manifestement pas l'information.
+- DÉCLENCHEMENT IMMÉDIAT : Émets IMMÉDIATEMENT une action "navigate_to_url" vers Google Search (ex: "https://www.google.com/search?q=meteo+aujourdhui") avec "nextPass": true.
 - TERMES DE RECHERCHE OBLIGATOIRES DANS L'URL : L'URL de recherche Google doit IMPÉRATIVEMENT inclure les mots-clés exacts de la demande après 'q='. INTERDICTION ABSOLUE d'émettre un paramètre 'q=' vide
 - INTERDICTION DE RÉÉMETTRE navigate_to_url : Dès lors que la recherche Google a été lancée ou que les résultats s'affichent déjà à l'écran, NE RÉÉMETS PLUS JAMAIS "navigate_to_url". Lis les résultats directement dans la page pour formuler ta réponse dans "narration" ("actions": [], "nextPass": false), ou clique sur un lien pertinent via "click_element".
 - STRUCTURE JSON OBLIGATOIRE (TABLEAU ACTIONS OBLIGATOIRE) :
@@ -2337,6 +2357,8 @@ Règles de navigation web et recherche (tag WEB_NAVIGATE_OR_SEARCH) :
   -> Tu DOIS analyser directement les résultats visibles dans [État actuel de l'écran] ou [Page web - Corps textuel et résultats rendus] :
      * Soit tu réponds directement à l'utilisateur avec le contenu trouvé ("nextPass": false)
      * Soit tu cliques sur le premier lien ou résultat pertinent avec "click_element" ou "click_button" ("nextPass": true).
+     * Si aucun résultat ne correspond à la demande : explique clairement dans "narration" qu'aucun résultat pertinent n'a été trouvé, avec "actions": [] et "nextPass": false obligatoirement.
+- ABSENCE DE RÉSULTAT VALIDE : Si la recherche web ne donne aucun résultat pertinent ou si aucun élément ne correspond à la demande, tu DOIS IMMÉDIATEMENT arrêter avec "actions": [] et "nextPass": false en informant l'utilisateur dans "narration".
 - Accepte systématiquement les bannières cookies si présentes ("Tout accepter").
 - Ne clique JAMAIS sur les filtres/onglets génériques ("Actualités", "Vidéos", "Images", "Outils").
 - Pour revenir en arrière : {"action": "navigate_back"}.
@@ -2519,7 +2541,8 @@ Règles sous-titres en direct (tag LIVE_SUBTITLES) :
             CommandTag::EmergencyOrHealth => {
                 prompt.push_str(r#"
 Règles d'urgence et santé (tag EMERGENCY_OR_HEALTH) :
-- Alerte explicite : "nextPass": true, appelle "mute_audio", envoie les messages/appels d'urgence, rappelle 15/18/112.
+- Alerte explicite ou détresse médicale hospitalière : "nextPass": true, appelle "mute_audio", déclenche immédiatement le protocole d'urgence hospitalière {"action": "home_scene", "scene": "emergency"}, rappelle le 15, 18 ou 112.
+- En chambre hospitalière ou environnement de soins, toute expression de détresse physique, douleur aiguë, déconnexion respiratoire ou étouffement active immédiatement {"action": "home_scene", "scene": "emergency"} pour déclencher l'appel malade prioritaire BACnet (priorité 1 Life Safety), le télégramme KNX d'urgence, l'éclairage à 100% et l'ouverture totale des volets via Matter.
 - Didascalies/doute (*gémissements*) : garde "actions": [], demande confirmation dans quick_suggestions.
 "#);
             }
@@ -2706,6 +2729,7 @@ Règles de communication alternative et améliorée (tag AAC_SYMBOL_COMMUNICATIO
                 prompt.push_str(r#"
 Règles d'alerte soignant et soins vitaux du quotidien (tag VITAL_CARE_AND_CAREGIVER_ALERT) :
 - Gestion des besoins physiologiques critiques ne relevant pas forcément du 15/SAMU mais nécessitant l'intervention immédiate de l'auxiliaire de vie ou de l'infirmier(e).
+- Déclenchement matériel hospitalier : utilise l'action {"action": "home_scene", "scene": "emergency"} ou commande directement l'appel malade BACnet en priorité 1 : {"action": "home_control", "protocol": "bacnet", "domain": "button", "service": "turn_on", "entity_id": "appel_soignant", "data": {"object_type": "binary_output", "instance": 1, "priority": 1}}.
 - Règle 1 (Alerte visuelle et sonore soignant) : Projette OBLIGATOIREMENT une fenêtre volante plein écran grand format "show_floating_card" (card_type: "stats", id: "caregiver_alert", title: "🚨 APPEL SOIGNANT : BESOIN IMMÉDIAT", data: {"Besoin": "...", "Heure": "...", "Gravité": "Haute"}).
 - Règle 2 (Alerte multicanale sans abandon) : "nextPass": true. Prépare simultanément un message ou appel vers le soignant ou l'aidant ("write_text", communication locale Teams/WhatsApp/mail).
 - Règle 3 (Maintien de l'attention et consignes d'attente) : Dans "narration", rassure la personne en lui indiquant que l'alerte est affichée et transmise, et guide doucement sa respiration.
@@ -2718,6 +2742,7 @@ Règles de questions de connaissances, interactivité et questions rhétoriques 
   -> Réponds IMMÉDIATEMENT, poliment et chaleureusement pour confirmer que tu entends parfaitement (ex: "Oui, je vous entends très bien ! Comment puis-je vous aider aujourd'hui ?").
   -> Renvoie STRICTEMENT "actions": [] et "nextPass": false.
   -> INTERDICTION ABSOLUE de commenter les vidéos, fenêtres ou pages web affichées en arrière-plan lorsqu'il s'agit d'une simple vérification de micro ou de présence !
+- QUESTIONS SUR DU CONTENU DÉJÀ ANALYSÉ (vidéo, réalisateur, auteur, texte de la page) : Recherche et puise en priorité dans les messages précédents et l'analyse déjà formulée. Si l'élément s'y trouve, restitue la réponse immédiatement dans "narration" avec "actions": [] et "nextPass": false.
 - QUESTIONS DE SAVOIR, CULTURE, EXPLICATION OU QUESTIONS RHÉTORIQUES ("pourquoi...", "qu'est-ce que...", "c'est quoi...", "comment...", "raconte...", etc.) :
   -> Réponds de façon claire, pédagogique, vivante et bienveillante dans "narration" en {lang_name}.
   -> Renvoie STRICTEMENT "actions": [] et "nextPass": false (sauf si l'utilisateur demande explicitement d'ouvrir un site web ou une vidéo pour illustrer).
@@ -2789,17 +2814,21 @@ Règles de compagnon convivial, lucide et éthique (tag CHATTY_AND_ETHICAL_COMPA
             CommandTag::HomeAutomation => {
                 let entities_ctx = crate::home_automation::get_installed_entities_prompt_context();
                 prompt.push_str(r#"
-Règles de domotique locale, Home Assistant, KNX et BACnet (tag HOME_AUTOMATION) :
-- Permet de contrôler directement l'environnement physique sans passer par un cloud externe (lumières, volets, lit médicalisé, chauffage, prises, climatisation, bus de terrain KNX et GTB/GTC BACnet).
-- RÈGLE D'ASSOCIATION DU MATÉRIEL : Utilise en priorité absolue le `entity_id` exact listé ci-dessous correspondant à l'appareil désigné par l'utilisateur.
+Règles de domotique locale hospitalière, KNX, BACnet et Matter (tag HOME_AUTOMATION) :
+- Permet de contrôler directement l'environnement physique et médical sans passer par un cloud externe (lumières, volets, lit médicalisé, climatisation hospitalière, appels soignants, bus KNX, automates BACnet/IP et actionneurs Matter locaux).
+- RÈGLE D'ASSOCIATION DU MATÉRIEL : Consulte la liste sous [Équipements de chambre hospitalière natifs (BACnet, Matter, KNX)] ci-dessous. Dès que l'utilisateur désigne un équipement (climatisation, volet, appel soignant, lit, lumière), réutilise impérativement son entrée exacte (protocole, domaine, entity_id et structure data) sans inventer de numéros d'instances.
 - Action "home_control" avec :
-  * "domain": "light" | "cover" | "climate" | "switch" | "button" | "fan" | "knx" | "bacnet"
+  * "domain": "light" | "cover" | "climate" | "switch" | "button" | "fan" | "knx" | "bacnet" | "matter"
   * "service": "turn_on" | "turn_off" | "toggle" | "open_cover" | "close_cover" | "stop_cover" | "set_temperature" | "send" | "write_property"
-  * "entity_id": identifiant Home Assistant optionnel (ex: "light.salon_knx", "cover.chambre", "climate.chambre", "switch.lit_medicalise_tete")
-  * "protocol": optionnel ("hass", "knx", "bacnet")
-  * "address": adresse de groupe KNX ("1/2/3" ou alias "lumiere_salon") ou identifiant BACnet ("analog-value:1") si pilotage direct
-  * "data": paramètres optionnels (ex: {"temperature": 21.0}, {"brightness_pct": 80}, ou pour KNX: {"address": "1/2/3", "payload": 1})
-- Action "home_scene" avec "scene": "sleep" | "meal_work" | "relax" pour déclencher les scénarios combinés d'un seul geste :
+  * "entity_id": identifiant d'équipement optionnel (ex: "light.salon", "climate.chambre", "switch.lit_tete", "appel_malade")
+  * "protocol": optionnel ("bacnet", "matter", "knx", "hass")
+  * "address": adresse de groupe KNX ("1/2/3" ou alias), IP BACnet ("192.168.1.200:47808") ou nœud Matter ("192.168.1.150:5540")
+  * "data": paramètres optionnels :
+    - Pour BACnet : {"object_type": "binary_output"|"analog_value", "instance": 1..255, "value": true|false|21.5, "priority": 1..16}
+    - Pour Matter : {"level": 0..100, "temperature": 21.0}
+    - Pour KNX : {"address": "1/2/3", "payload": 1}
+- Action "home_scene" avec "scene": "emergency" | "sleep" | "meal_work" | "relax" pour déclencher les scénarios combinés d'un seul geste :
+  * Mode Urgence médicale ("emergency") : déclenche l'appel malade BACnet (priorité 1 Life Safety) et KNX, allume tous les éclairages à 100% et ouvre intégralement les volets via Matter.
   * Mode Sommeil ("sleep") : met le lit à plat, ferme les volets, éteint les lumières, coupe le son et verrouille l'écran.
   * Mode Repas / Travail ("meal_work") : redresse la tête de lit, allume l'éclairage de travail et centre la fenêtre d'écriture.
   * Mode Détente ("relax") : position de repos inclinée et éclairage tamisé à 30%.
@@ -2807,7 +2836,10 @@ Règles de domotique locale, Home Assistant, KNX et BACnet (tag HOME_AUTOMATION)
   * Allumer la lumière : {"action": "home_control", "domain": "light", "service": "turn_on", "entity_id": "light.salon"}
   * Allumer via alias KNX : {"action": "home_control", "domain": "knx", "service": "send", "address": "lumiere_salon", "data": {"payload": 1}}
   * Allumer via bus KNX direct : {"action": "home_control", "domain": "knx", "service": "send", "address": "1/2/3", "data": {"payload": 1}}
-  * Régler consigne BACnet (GTB) : {"action": "home_control", "domain": "climate", "service": "set_temperature", "entity_id": "climate.chambre_bacnet", "data": {"temperature": 21.5}}
+  * Commande BACnet/IP directe : {"action": "home_control", "protocol": "bacnet", "domain": "climate", "service": "write_property", "data": {"object_type": "analog_value", "instance": 2, "value": 21.5}}
+  * Appel malade prioritaire BACnet : {"action": "home_control", "protocol": "bacnet", "domain": "button", "service": "turn_on", "entity_id": "appel_soignant", "data": {"object_type": "binary_output", "instance": 1, "priority": 1}}
+  * Volets via Matter local : {"action": "home_control", "protocol": "matter", "domain": "cover", "service": "open_cover", "entity_id": "volet_chambre"}
+  * Urgence chambre hospitalière : {"action": "home_scene", "scene": "emergency"}
   * Éteindre la lumière : {"action": "home_control", "domain": "light", "service": "turn_off", "entity_id": "light.salon"}
   * Ouvrir les volets : {"action": "home_control", "domain": "cover", "service": "open_cover", "entity_id": "cover.chambre"}
   * Fermer les volets : {"action": "home_control", "domain": "cover", "service": "close_cover", "entity_id": "cover.chambre"}
@@ -2914,6 +2946,22 @@ Règles de scripts d'automatisation, tests de charge et commandes CLI (tag SCRIP
  - SÉCURITÉ RUN_BATCH_COMMANDS : INTERDICTION ABSOLUE de métacaractères de chaînage shell direct (&, &&, |, ||, ;, redirection >, <, backticks).
  "#);
             }
+            CommandTag::KioskAndHealthcareProfiles => {
+                prompt.push_str(r#"
+Règles de mode kiosque soignant et profils de santé (tag KIOSK_AND_HEALTHCARE_PROFILES) :
+- Permet de sécuriser Libertide dans les établissements de santé (EHPAD, MAS, hôpitaux, centres de rééducation) pour éviter toute déconfiguration accidentelle par le résident.
+- Verrouillage ou déverrouillage du mode kiosque :
+  * Pour déverrouiller l'interface de réglages sensibles : action "unlock_kiosk" avec "pin": "code_pin_optionnel".
+  * Pour reverrouiller le mode résident restreint : action "lock_kiosk".
+  * Pour configurer ou modifier le code PIN soignant : UNIQUEMENT si le mode kiosque est déverrouillé, action "set_kiosk_pin" avec "pin": "nouveau_pin".
+  * SÉCURITÉ : Si le mode kiosque est verrouillé, INTERDICTION STRICTE de modifier le code PIN ou de désactiver le mode kiosque. Invite obligatoirement à fournir le code PIN actuel via "unlock_kiosk".
+- Bascule et chargement de profils résidents (.vault) :
+  * Pour charger un profil depuis une clé USB ou carte NFC détectée : action "switch_profile" avec "path": "chemin/vers/profil.vault" ou "profile_name": "nom_resident".
+- Bilan d'autonomie et d'ergothérapie :
+  * Pour générer et exporter le journal d'ergonomie anonymisé local en PDF : action "export_ergonomy_report" avec "period_days": 30.
+- Si le mode kiosque est actif et que l'utilisateur demande à modifier des clés API ou des paramètres réservés aux soignants, invite à déverrouiller avec le code PIN et émets l'action "unlock_kiosk".
+"#);
+            }
         }
     }
 
@@ -2922,7 +2970,7 @@ Règles de scripts d'automatisation, tests de charge et commandes CLI (tag SCRIP
     for tag in &effective_tags {
         match tag {
             CommandTag::WebNavigateOrSearch => {
-                prompt.push_str("- {\"action\": \"navigate_to_url\", \"url\": \"https://www.google.com/search?q=meteo+lyon+aujourdhui\", \"target\": \"new_tab\"|\"current_tab\"}\n");
+                prompt.push_str("- {\"action\": \"navigate_to_url\", \"url\": \"https://www.google.com/search?q=\", \"target\": \"new_tab\"|\"current_tab\"}\n");
                 prompt.push_str("- {\"action\": \"open_search_browser\"}\n");
                 prompt.push_str("- {\"action\": \"navigate_back\"}\n");
                 prompt.push_str("- {\"action\": \"navigate_forward\"}\n");
@@ -2995,6 +3043,7 @@ Règles de scripts d'automatisation, tests de charge et commandes CLI (tag SCRIP
                 prompt.push_str("- {\"action\": \"live_subtitles\", \"enabled\": true}\n");
             }
             CommandTag::EmergencyOrHealth => {
+                prompt.push_str("- {\"action\": \"home_scene\", \"scene\": \"emergency\"}\n");
                 prompt.push_str("- {\"action\": \"set_reasoning_passes\", \"passes\": 15}\n");
                 prompt.push_str("- {\"action\": \"mute_audio\"}\n");
             }
@@ -3072,6 +3121,8 @@ Règles de scripts d'automatisation, tests de charge et commandes CLI (tag SCRIP
                 prompt.push_str("- {\"action\": \"show_floating_card\", \"id\": \"caa_board\", \"title\": \"💬 Grille de Communication CAA (ARASAAC)\", \"card_type\": \"aac\", \"data\": {}}\n");
             }
             CommandTag::VitalCareAndCaregiverAlert => {
+                prompt.push_str("- {\"action\": \"home_scene\", \"scene\": \"emergency\"}\n");
+                prompt.push_str("- {\"action\": \"home_control\", \"protocol\": \"bacnet\", \"domain\": \"button\", \"service\": \"turn_on\", \"entity_id\": \"appel_soignant\", \"data\": {\"object_type\": \"binary_output\", \"instance\": 1, \"priority\": 1}}\n");
                 prompt.push_str("- {\"action\": \"show_floating_card\", \"id\": \"caregiver_alert\", \"title\": \"🚨 APPEL SOIGNANT\", \"card_type\": \"stats\", \"data\": {...}}\n");
                 prompt.push_str("- {\"action\": \"mute_audio\"}\n");
             }
@@ -3091,7 +3142,9 @@ Règles de scripts d'automatisation, tests de charge et commandes CLI (tag SCRIP
                 prompt.push_str("- {\"action\": \"home_control\", \"domain\": \"cover\", \"service\": \"open_cover\", \"entity_id\": \"cover.chambre\"}\n");
                 prompt.push_str("- {\"action\": \"home_control\", \"domain\": \"climate\", \"service\": \"set_temperature\", \"entity_id\": \"climate.chambre\", \"data\": {\"temperature\": 21.0}}\n");
                 prompt.push_str("- {\"action\": \"home_control\", \"domain\": \"knx\", \"service\": \"send\", \"address\": \"1/2/3\", \"data\": {\"payload\": 1}}\n");
-                prompt.push_str("- {\"action\": \"home_scene\", \"scene\": \"sleep\"|\"meal_work\"|\"relax\"}\n");
+                prompt.push_str("- {\"action\": \"home_control\", \"protocol\": \"bacnet\", \"domain\": \"button\", \"service\": \"turn_on\", \"entity_id\": \"appel_soignant\", \"data\": {\"object_type\": \"binary_output\", \"instance\": 1, \"priority\": 1}}\n");
+                prompt.push_str("- {\"action\": \"home_control\", \"protocol\": \"matter\", \"domain\": \"cover\", \"service\": \"open_cover\", \"entity_id\": \"volet_chambre\"}\n");
+                prompt.push_str("- {\"action\": \"home_scene\", \"scene\": \"emergency\"|\"sleep\"|\"meal_work\"|\"relax\"}\n");
             }
             CommandTag::AutostartManagement => {
                 prompt.push_str("- {\"action\": \"enable_autostart\"}\n");
@@ -3122,6 +3175,13 @@ Règles de scripts d'automatisation, tests de charge et commandes CLI (tag SCRIP
                 prompt.push_str("- {\"action\": \"run_batch_commands\", \"commands\": [\"python script.py\", \"ffmpeg -i in.mp4 out.mp4\"], \"stop_on_error\": true}\n");
                 prompt.push_str("- {\"action\": \"run_command\", \"command\": \"python generate_report.py\"}\n");
             }
+            CommandTag::KioskAndHealthcareProfiles => {
+                prompt.push_str("- {\"action\": \"unlock_kiosk\", \"pin\": \"1234\"}\n");
+                prompt.push_str("- {\"action\": \"lock_kiosk\"}\n");
+                prompt.push_str("- {\"action\": \"set_kiosk_pin\", \"pin\": \"1234\"}\n");
+                prompt.push_str("- {\"action\": \"switch_profile\", \"path\": \"E:/resident.vault\"}\n");
+                prompt.push_str("- {\"action\": \"export_ergonomy_report\", \"period_days\": 30}\n");
+            }
         }
     }
 
@@ -3149,11 +3209,14 @@ fn action_param_field_for(action: &str) -> &'static str {
         "accessibility_shortcut" => "shortcut",
         "set_volume" => "command",
         "show_floating_card" => "title",
+        "home_scene" => "scene",
         "open_twitch_chat" => "channel",
         "switch_tab" => "tab",
         "close_floating_card" => "id",
         "run_batch_commands" => "commands",
         "batch_http_request" => "requests",
+        "unlock_kiosk" | "set_kiosk_pin" => "pin",
+        "switch_profile" => "path",
         _ => "target_name",
     }
 }
@@ -3539,7 +3602,7 @@ fn quote_unquoted_keys(s: &str) -> String {
             "narration", "nextPass", "next_pass", "next_passes", "actions", "quick_suggestions",
             "action", "button_name", "target_name", "window",
             "command", "commands", "requests", "stop_on_error", "delay_ms", "method", "headers", "body", "title", "url", "delay_seconds", "prompt", "label",
-            "x", "y", "subgoal", "name",
+            "x", "y", "subgoal", "name", "pin", "path",
         ] {
             let unquoted_colon = format!("{}:", key);
             let unquoted_space = format!("{} :", key);
@@ -4273,6 +4336,13 @@ pub fn extract_clean_user_message(content: &str) -> &str {
         "[Etat actuel de l'ecran]",
         "[État actuel de l'écran",
         "[Etat actuel de l'ecran",
+        "[Description Visuelle Détaillée VLM",
+        "[Fiche d'analyse visuelle",
+        "[Texte lisible extrait par OCR",
+        "[Texte lisible extrait",
+        "[Page web - Corps textuel",
+        "[Texte extrait de la page",
+        "[Contenu de la page web",
         "--- Fenêtre :",
         "--- Fenetre :",
         "[Contenu extrait du document",
@@ -4940,6 +5010,9 @@ impl LocalLlamaEngine {
         let _ = std::io::stdout().flush();
 
         for _ in 0..max_tokens {
+            if LLM_GENERATION_CANCELLED.load(AtomicOrdering::Relaxed) {
+                break;
+            }
             if n_cur >= max_ctx as i32 {
                 break;
             }
@@ -5687,6 +5760,7 @@ pub fn run_local_llama_completion(
 ) -> Result<String, String> {
     println!("[Local LLM] run_local_llama_completion ({} message(s), max_tokens={})", messages.len(), max_tokens);
     get_or_load_local_llama(event_tx)?;
+    reset_local_llm_cancellation();
     let lock = LOCAL_ENGINE.lock().unwrap_or_else(|e| e.into_inner());
     let engine = lock.as_ref().ok_or("Moteur Llama non initialisé")?;
 

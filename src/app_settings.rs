@@ -615,6 +615,12 @@ impl OverlayApp {
                 ui.style_mut().visuals.widgets.inactive.bg_fill = theme.control_bg;
                 ui.style_mut().visuals.widgets.inactive.weak_bg_fill = theme.control_bg;
 
+                // Détection à chaud en arrière-plan d'une clé USB ou carte NFC insérée
+                if let Some(new_vault) = crate::fs_util::check_for_newly_inserted_vaults() {
+                    play_earcon(Earcon::Navigation);
+                    self.detected_usb_vaults = crate::fs_util::scan_removable_drives_for_vaults();
+                }
+
                 ui.horizontal(|ui| {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
                         let close_btn = ui.add(
@@ -875,6 +881,71 @@ impl OverlayApp {
                     .max_height(max_scroll_h)
                     .show(ui, |ui| {
                         match self.settings_tab {
+                            SettingsTab::LlmProvider if crate::fs_util::is_kiosk_locked() => {
+                                egui::Frame::new()
+                                    .fill(theme.control_bg)
+                                    .stroke(egui::Stroke::new(1.2, Color32::from_rgb(255, 180, 80)))
+                                    .corner_radius(egui::CornerRadius::same(8))
+                                    .inner_margin(egui::Margin::symmetric(14, 12))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.label(egui::RichText::new(t!("kiosk.llm_locked_title")).size(12.5).color(Color32::from_rgb(255, 180, 80)).strong());
+                                        });
+                                        ui.add_space(4.0);
+                                        ui.label(egui::RichText::new(t!("kiosk.llm_locked_desc")).size(11.0).color(theme.text_secondary));
+                                        ui.add_space(8.0);
+
+                                        let mut candidate_pin = ui.data_mut(|d| d.get_temp::<String>(egui::Id::NULL.with("kiosk_temp_pin"))).unwrap_or_default();
+                                        ui.horizontal(|ui| {
+                                            ui.label(egui::RichText::new(t!("kiosk.caregiver_pin_label")).size(11.0).color(Color32::WHITE).strong());
+                                            let pin_resp = render_accessible_input(
+                                                ui,
+                                                egui::Id::NULL.with("kiosk_unlock_pin_field"),
+                                                &mut candidate_pin,
+                                                "••••",
+                                                false,
+                                                Some(120.0),
+                                                None,
+                                                true,
+                                                theme,
+                                            );
+                                            ui.data_mut(|d| d.insert_temp(egui::Id::NULL.with("kiosk_temp_pin"), candidate_pin.clone()));
+
+                                            let unlock_btn = ui.button(egui::RichText::new(t!("kiosk.unlock_btn")).strong().color(theme.accent));
+                                            let unlock_id = ui.make_persistent_id("dwell_unlock_kiosk_btn");
+                                            if unlock_btn.clicked()
+                                                || make_widget_accessible_and_activated(ui, &unlock_btn, theme.accent)
+                                                || apply_dwell_to_response(ui, &mut self.dwell_state, unlock_id, &unlock_btn)
+                                            {
+                                                if crate::fs_util::unlock_kiosk(&candidate_pin) {
+                                                    play_earcon(Earcon::Success);
+                                                    ui.data_mut(|d| d.remove::<String>(egui::Id::NULL.with("kiosk_temp_pin")));
+                                                } else {
+                                                    play_earcon(Earcon::Error);
+                                                }
+                                            }
+                                        });
+                                        ui.add_space(6.0);
+
+                                        // Pavé numérique virtuel pour commande oculaire et contacteur
+                                        ui.horizontal_wrapped(|ui| {
+                                            ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
+                                            for digit in ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"] {
+                                                let b = ui.small_button(egui::RichText::new(digit).size(12.0).strong());
+                                                if b.clicked() {
+                                                    candidate_pin.push_str(digit);
+                                                    ui.data_mut(|d| d.insert_temp(egui::Id::NULL.with("kiosk_temp_pin"), candidate_pin.clone()));
+                                                }
+                                            }
+                                            let clr = ui.small_button(t!("kiosk.clear_btn"));
+                                            if clr.clicked() {
+                                                candidate_pin.clear();
+                                                ui.data_mut(|d| d.insert_temp(egui::Id::NULL.with("kiosk_temp_pin"), candidate_pin.clone()));
+                                            }
+                                        });
+                                    });
+                            }
+
                             SettingsTab::LlmProvider => {
                                 let env_var_target = self.selected_provider_modal.env_key_name();
                                 let env_model_target = self.selected_provider_modal.env_model_name();
@@ -4109,6 +4180,42 @@ impl OverlayApp {
                                             theme,
                                         ).on_hover_text(t!("home_automation.knx_tooltip"));
 
+                                        ui.add_space(6.0);
+                                        ui.label(egui::RichText::new("Automate BACnet/IP de chambre hospitalière").size(11.0).color(Color32::WHITE).strong());
+                                        ui.add_space(2.0);
+                                        let mut bacnet_ip = ui.data_mut(|d| d.get_temp::<String>(egui::Id::NULL.with("temp_bacnet_ip")))
+                                            .unwrap_or_else(crate::home_automation::get_bacnet_gateway_ip);
+                                        render_accessible_input(
+                                            ui,
+                                            egui::Id::NULL.with("bacnet_gateway_input_field"),
+                                            &mut bacnet_ip,
+                                            "192.168.1.200:47808",
+                                            false,
+                                            Some(ui.available_width().max(240.0)),
+                                            None,
+                                            false,
+                                            theme,
+                                        );
+                                        ui.data_mut(|d| d.insert_temp(egui::Id::NULL.with("temp_bacnet_ip"), bacnet_ip.clone()));
+
+                                        ui.add_space(6.0);
+                                        ui.label(egui::RichText::new("Nœud Matter / Thread local").size(11.0).color(Color32::WHITE).strong());
+                                        ui.add_space(2.0);
+                                        let mut matter_ip = ui.data_mut(|d| d.get_temp::<String>(egui::Id::NULL.with("temp_matter_ip")))
+                                            .unwrap_or_else(crate::home_automation::get_matter_device_ip);
+                                        render_accessible_input(
+                                            ui,
+                                            egui::Id::NULL.with("matter_device_input_field"),
+                                            &mut matter_ip,
+                                            "192.168.1.150:5540",
+                                            false,
+                                            Some(ui.available_width().max(240.0)),
+                                            None,
+                                            false,
+                                            theme,
+                                        );
+                                        ui.data_mut(|d| d.insert_temp(egui::Id::NULL.with("temp_matter_ip"), matter_ip.clone()));
+
                                         if let Some(ref feedback) = self.hass_status_feedback {
                                             ui.add_space(4.0);
                                             let fb_low = feedback.to_lowercase();
@@ -4147,6 +4254,8 @@ impl OverlayApp {
                                                 let url = self.hass_url_input.trim();
                                                 let token = self.hass_token_input.trim();
                                                 let knx_ip = self.knx_gateway_input.trim();
+                                                let _ = crate::home_automation::set_bacnet_gateway_ip(&bacnet_ip);
+                                                let _ = crate::home_automation::set_matter_device_ip(&matter_ip);
                                                 let _ = crate::home_automation::set_knx_gateway_ip(knx_ip);
                                                 match crate::home_automation::set_home_assistant_config(url, token) {
                                                     Ok(()) => {
@@ -4566,6 +4675,158 @@ impl OverlayApp {
                                         .size(10.5)
                                         .color(theme.text_secondary),
                                 );
+                                ui.add_space(6.0);
+
+                                // Section Mode kiosque résident & Bilan d'ergothérapie pour établissements de santé
+                                egui::Frame::new()
+                                    .fill(theme.control_bg)
+                                    .stroke(egui::Stroke::new(1.0, Color32::from_rgb(0, 230, 118)))
+                                    .corner_radius(egui::CornerRadius::same(8))
+                                    .inner_margin(egui::Margin::symmetric(10, 8))
+                                    .show(ui, |ui| {
+                                        ui.horizontal(|ui| {
+                                            ui.label(egui::RichText::new(t!("kiosk.section_title")).size(11.5).color(Color32::from_rgb(0, 230, 118)).strong());
+                                        });
+                                        ui.add_space(3.0);
+                                        ui.label(egui::RichText::new(t!("kiosk.section_desc")).size(10.5).color(theme.text_secondary));
+                                        ui.add_space(6.0);
+
+                                        let mut is_kiosk_on = crate::fs_util::is_kiosk_mode_configured();
+                                        let is_locked = crate::fs_util::is_kiosk_locked();
+                                        ui.horizontal(|ui| {
+                                            if is_locked {
+                                                let mut dummy = true;
+                                                ui.add_enabled(false, egui::Checkbox::new(&mut dummy, t!("kiosk.restricted_checkbox")));
+                                                ui.label(egui::RichText::new(t!("kiosk.locked_badge")).size(10.5).color(Color32::from_rgb(255, 180, 80)).strong());
+                                            } else {
+                                                if ui.checkbox(&mut is_kiosk_on, t!("kiosk.enable_checkbox")).changed() {
+                                                    let _ = crate::fs_util::set_kiosk_mode_configured(is_kiosk_on);
+                                                    play_earcon(Earcon::Success);
+                                                }
+                                                if is_kiosk_on {
+                                                    ui.label(egui::RichText::new(t!("kiosk.unlocked_badge")).size(10.5).color(Color32::from_rgb(0, 230, 118)).strong());
+                                                    let relock_btn = ui.small_button(t!("kiosk.relock_btn"));
+                                                    if relock_btn.clicked() {
+                                                        crate::fs_util::lock_kiosk();
+                                                        play_earcon(Earcon::Success);
+                                                    }
+                                                }
+                                            }
+                                        });
+                                        ui.add_space(4.0);
+
+                                        if is_locked {
+                                            // Déverrouillage soignant préalable obligatoire
+                                            let mut candidate_pin = ui.data_mut(|d| d.get_temp::<String>(egui::Id::NULL.with("kiosk_temp_pin_prof"))).unwrap_or_default();
+                                            ui.horizontal(|ui| {
+                                                ui.label(egui::RichText::new(t!("kiosk.caregiver_pin_label")).size(11.0).color(Color32::WHITE).strong());
+                                                render_accessible_input(
+                                                    ui,
+                                                    egui::Id::NULL.with("kiosk_unlock_pin_profiles"),
+                                                    &mut candidate_pin,
+                                                    "••••",
+                                                    false,
+                                                    Some(110.0),
+                                                    None,
+                                                    true,
+                                                    theme,
+                                                );
+                                                ui.data_mut(|d| d.insert_temp(egui::Id::NULL.with("kiosk_temp_pin_prof"), candidate_pin.clone()));
+
+                                                let unlock_btn = ui.button(egui::RichText::new(t!("kiosk.unlock_btn")).strong().color(theme.accent));
+                                                let unlock_id = ui.make_persistent_id("dwell_unlock_kiosk_profiles_btn");
+                                                if unlock_btn.clicked()
+                                                    || make_widget_accessible_and_activated(ui, &unlock_btn, theme.accent)
+                                                    || apply_dwell_to_response(ui, &mut self.dwell_state, unlock_id, &unlock_btn)
+                                                {
+                                                    if crate::fs_util::unlock_kiosk(&candidate_pin) {
+                                                        play_earcon(Earcon::Success);
+                                                        ui.data_mut(|d| d.remove::<String>(egui::Id::NULL.with("kiosk_temp_pin_prof")));
+                                                    } else {
+                                                        play_earcon(Earcon::Error);
+                                                    }
+                                                }
+                                            });
+                                            ui.add_space(3.0);
+                                            ui.horizontal_wrapped(|ui| {
+                                                ui.spacing_mut().item_spacing = egui::vec2(6.0, 4.0);
+                                                for digit in ["1", "2", "3", "4", "5", "6", "7", "8", "9", "0"] {
+                                                    let b = ui.small_button(egui::RichText::new(digit).size(12.0).strong());
+                                                    if b.clicked() {
+                                                        candidate_pin.push_str(digit);
+                                                        ui.data_mut(|d| d.insert_temp(egui::Id::NULL.with("kiosk_temp_pin_prof"), candidate_pin.clone()));
+                                                    }
+                                                }
+                                                let clr = ui.small_button(t!("kiosk.clear_btn"));
+                                                if clr.clicked() {
+                                                    candidate_pin.clear();
+                                                    ui.data_mut(|d| d.insert_temp(egui::Id::NULL.with("kiosk_temp_pin_prof"), candidate_pin.clone()));
+                                                }
+                                            });
+                                        } else {
+                                            // Configuration du code PIN soignant (accessible uniquement après déverrouillage)
+                                            let mut new_pin_val = ui.data_mut(|d| d.get_temp::<String>(egui::Id::NULL.with("kiosk_config_pin"))).unwrap_or_default();
+                                            ui.horizontal(|ui| {
+                                                ui.label(egui::RichText::new(t!("kiosk.set_pin_label")).size(11.0).color(Color32::WHITE));
+                                                render_accessible_input(
+                                                    ui,
+                                                    egui::Id::NULL.with("kiosk_set_pin_field"),
+                                                    &mut new_pin_val,
+                                                    &t!("kiosk.set_pin_placeholder"),
+                                                    false,
+                                                    Some(110.0),
+                                                    None,
+                                                    true,
+                                                    theme,
+                                                );
+                                                ui.data_mut(|d| d.insert_temp(egui::Id::NULL.with("kiosk_config_pin"), new_pin_val.clone()));
+
+                                                let save_pin_btn = ui.small_button(t!("kiosk.save_pin_btn"));
+                                                if save_pin_btn.clicked() && !new_pin_val.trim().is_empty() {
+                                                    match crate::fs_util::set_kiosk_pin(&new_pin_val) {
+                                                        Ok(()) => {
+                                                            self.vault_status_message = Some((t!("kiosk.pin_updated").to_string(), false));
+                                                            play_earcon(Earcon::Success);
+                                                            ui.data_mut(|d| d.remove::<String>(egui::Id::NULL.with("kiosk_config_pin")));
+                                                        }
+                                                        Err(e) => {
+                                                            self.vault_status_message = Some((e, true));
+                                                            play_earcon(Earcon::Error);
+                                                        }
+                                                    }
+                                                }
+                                            });
+                                        }
+                                        ui.add_space(6.0);
+
+                                        // Export du bilan d'autonomie et d'ergothérapie (PDF)
+                                        ui.horizontal(|ui| {
+                                            let export_pdf_btn = ui.button(egui::RichText::new(t!("kiosk.export_report_btn")).strong().color(theme.accent));
+                                            let export_pdf_id = ui.make_persistent_id("dwell_export_ergonomy_pdf");
+                                            if export_pdf_btn.clicked()
+                                                || make_widget_accessible_and_activated(ui, &export_pdf_btn, theme.accent)
+                                                || apply_dwell_to_response(ui, &mut self.dwell_state, export_pdf_id, &export_pdf_btn)
+                                            {
+                                                let export_dir = std::env::var("USERPROFILE").or_else(|_| std::env::var("HOME"))
+                                                    .map(|h| std::path::PathBuf::from(h).join("Downloads"))
+                                                    .unwrap_or_else(|_| std::path::PathBuf::from("."));
+                                                let dest = export_dir.join("bilan_ergotherapie_libertide.pdf");
+                                                match crate::fs_util::export_ergonomy_report_pdf(&dest, 30) {
+                                                    Ok(()) => {
+                                                        self.vault_status_message = Some((t!("kiosk.report_generated", path = dest.display().to_string()).to_string(), false));
+                                                        let _ = crate::fs_util::open_path_with_default_app(&dest.to_string_lossy());
+                                                        play_earcon(Earcon::Success);
+                                                    }
+                                                    Err(e) => {
+                                                        self.vault_status_message = Some((t!("kiosk.pdf_error", err = e).to_string(), true));
+                                                        play_earcon(Earcon::Error);
+                                                    }
+                                                }
+                                            }
+                                        });
+                                    });
+                                ui.add_space(6.0);
+                                ui.separator();
                                 ui.add_space(6.0);
 
                                 // 0. Espaces de travail et dispositions sauvegardées

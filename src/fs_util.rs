@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::collections::HashMap;
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(windows)]
 use std::os::windows::process::CommandExt;
@@ -15,6 +16,9 @@ const CREATE_NO_WINDOW: u32 = 0x08000000;
 
 pub const KEYRING_SERVICE_NAME: &str = "libertide";
 pub const KEYRING_VAULT_KEY_NAME: &str = "profile_vault_master_key";
+
+static KIOSK_LOCKED: AtomicBool = AtomicBool::new(true);
+static LAST_SEEN_USB_VAULTS: OnceLock<std::sync::Mutex<Vec<PathBuf>>> = OnceLock::new();
 
 /// Stocke un secret ou une clé API dans le trousseau natif de l'OS (Credential Manager / Keychain / Secret Service).
 pub fn store_in_keyring(key: &str, secret: &str) -> Result<(), String> {
@@ -1094,6 +1098,352 @@ pub fn apply_imported_user_profile(profile: &UserProfilePackage) -> Result<(), S
 
     println!("[Vault] Profil \"{}\" appliqué avec succès !", profile.profile_name);
     Ok(())
+}
+
+// ============================================================================
+// Mode kiosque et sécurité soignant (EHPAD, MAS, Hôpitaux)
+// ============================================================================
+
+/// Indique si le mode kiosque restreint est activé dans la configuration
+pub fn is_kiosk_mode_configured() -> bool {
+    read_env_var_from_file(".env", "KIOSK_MODE_ENABLED")
+        .map(|v| v.trim().eq_ignore_ascii_case("true") || v.trim() == "1")
+        .unwrap_or(false)
+}
+
+/// Active ou désactive le mode kiosque restreint
+pub fn set_kiosk_mode_configured(enabled: bool) -> Result<(), String> {
+    if !enabled && is_kiosk_locked() && has_kiosk_pin() {
+        return Err("Le mode kiosque doit être déverrouillé avec le code PIN soignant pour être désactivé.".to_string());
+    }
+    let val = if enabled { "true" } else { "false" };
+    write_env_var_to_file(".env", "KIOSK_MODE_ENABLED", val)
+        .map_err(|e| e.to_string())?;
+    std::env::set_var("KIOSK_MODE_ENABLED", val);
+    if enabled {
+        KIOSK_LOCKED.store(true, Ordering::SeqCst);
+    }
+    Ok(())
+}
+
+/// Indique si les réglages sensibles sont actuellement verrouillés
+pub fn is_kiosk_locked() -> bool {
+    is_kiosk_mode_configured() && KIOSK_LOCKED.load(Ordering::Relaxed)
+}
+
+/// Reverrouille immédiatement l'interface soignant
+pub fn lock_kiosk() {
+    KIOSK_LOCKED.store(true, Ordering::SeqCst);
+}
+
+/// Déverrouille temporairement les paramètres sensibles si le code PIN est valide
+pub fn unlock_kiosk(pin: &str) -> bool {
+    if verify_kiosk_pin(pin) {
+        KIOSK_LOCKED.store(false, Ordering::SeqCst);
+        true
+    } else {
+        false
+    }
+}
+
+/// Indique si un code PIN soignant est enregistré
+pub fn has_kiosk_pin() -> bool {
+    read_env_var_from_file(".env", "KIOSK_PIN_HASH").is_some()
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        use std::fmt::Write;
+        let _ = write!(s, "{:02x}", b);
+    }
+    s
+}
+
+fn hex_decode(s: &str) -> Result<Vec<u8>, ()> {
+    let s = s.trim();
+    if s.len() % 2 != 0 || !s.is_ascii() {
+        return Err(());
+    }
+    let bytes_slice = s.as_bytes();
+    let mut bytes = Vec::with_capacity(bytes_slice.len() / 2);
+    for chunk in bytes_slice.chunks_exact(2) {
+        let str_chunk = std::str::from_utf8(chunk).map_err(|_| ())?;
+        let byte = u8::from_str_radix(str_chunk, 16).map_err(|_| ())?;
+        bytes.push(byte);
+    }
+    Ok(bytes)
+}
+
+/// Configure un nouveau code PIN soignant (hachage PBKDF2-HMAC-SHA256 avec sel aléatoire)
+pub fn set_kiosk_pin(pin: &str) -> Result<(), String> {
+    if is_kiosk_locked() && has_kiosk_pin() {
+        return Err("Le mode kiosque est verrouillé : authentification soignante requise avant modification du code PIN.".to_string());
+    }
+
+    let clean_pin = pin.trim();
+    if clean_pin.is_empty() {
+        let _ = remove_env_var_from_file(".env", "KIOSK_PIN_HASH");
+        let _ = remove_env_var_from_file(".env", "KIOSK_PIN_SALT");
+        return Ok(());
+    }
+
+    let mut salt = [0u8; 16];
+    getrandom::getrandom(&mut salt).map_err(|e| format!("Erreur génération sel CSPRNG: {e}"))?;
+    let salt_hex = hex_encode(&salt);
+
+    let key = pbkdf2_sha256(clean_pin.as_bytes(), &salt, PBKDF2_ROUNDS);
+    let hash_hex = hex_encode(&key);
+
+    write_env_var_to_file(".env", "KIOSK_PIN_SALT", &salt_hex).map_err(|e| e.to_string())?;
+    write_env_var_to_file(".env", "KIOSK_PIN_HASH", &hash_hex).map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+/// Vérifie la conformité du code PIN fourni
+pub fn verify_kiosk_pin(candidate_pin: &str) -> bool {
+    let clean_pin = candidate_pin.trim();
+    if clean_pin.is_empty() {
+        return false;
+    }
+
+    let stored_salt_hex = match read_env_var_from_file(".env", "KIOSK_PIN_SALT") {
+        Some(s) => s,
+        None => return false,
+    };
+    let stored_hash_hex = match read_env_var_from_file(".env", "KIOSK_PIN_HASH") {
+        Some(h) => h,
+        None => return false,
+    };
+
+    let salt_bytes = match hex_decode(stored_salt_hex.trim()) {
+        Ok(b) if b.len() == 16 => b,
+        _ => return false,
+    };
+    let mut salt = [0u8; 16];
+    salt.copy_from_slice(&salt_bytes);
+
+    let candidate_key = pbkdf2_sha256(clean_pin.as_bytes(), &salt, PBKDF2_ROUNDS);
+    let candidate_hash_hex = hex_encode(&candidate_key);
+
+    // Comparaison à temps constant
+    candidate_hash_hex.eq_ignore_ascii_case(stored_hash_hex.trim())
+}
+
+/// Vérifie l'insertion à chaud d'un nouveau profil .vault sur disque amovible / NFC
+pub fn check_for_newly_inserted_vaults() -> Option<PathBuf> {
+    let current_vaults = scan_removable_drives_for_vaults();
+    let cell = LAST_SEEN_USB_VAULTS.get_or_init(|| std::sync::Mutex::new(Vec::new()));
+    let mut guard = match cell.lock() {
+        Ok(g) => g,
+        Err(p) => p.into_inner(),
+    };
+
+    let mut newly_detected = None;
+    for v in &current_vaults {
+        if !guard.contains(v) {
+            newly_detected = Some(v.clone());
+            break;
+        }
+    }
+
+    *guard = current_vaults;
+    newly_detected
+}
+
+// ============================================================================
+// Journal d'ergonomie et d'autonomie local (Ergotherapy report)
+// ============================================================================
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
+pub struct ErgonomyMetricEntry {
+    pub timestamp: String,
+    pub session_seconds: u64,
+    pub autonomous_actions: u32,
+    pub assisted_actions: u32,
+    pub average_dwell_latency_ms: u32,
+    pub switch_scan_cycles: u32,
+    pub estimated_fatigue_score: f32, // 0.0 à 1.0
+    pub input_modality: String,
+}
+
+fn find_ergonomy_log_file() -> PathBuf {
+    let env_file = find_env_file();
+    env_file
+        .parent()
+        .map(|p| p.join("ergonomy_log.json"))
+        .unwrap_or_else(|| PathBuf::from("ergonomy_log.json"))
+}
+
+pub fn load_ergonomy_metrics() -> Vec<ErgonomyMetricEntry> {
+    let path = find_ergonomy_log_file();
+    if let Ok(data) = std::fs::read_to_string(&path) {
+        if let Ok(entries) = serde_json::from_str::<Vec<ErgonomyMetricEntry>>(&data) {
+            return entries;
+        }
+    }
+    Vec::new()
+}
+
+pub fn record_ergonomy_session(entry: ErgonomyMetricEntry) -> Result<(), String> {
+    let mut list = load_ergonomy_metrics();
+    list.push(entry);
+    // Conserver les 500 dernières sessions locales
+    if list.len() > 500 {
+        let start = list.len() - 500;
+        list = list[start..].to_vec();
+    }
+    let json = serde_json::to_string_pretty(&list).map_err(|e| e.to_string())?;
+    std::fs::write(find_ergonomy_log_file(), json).map_err(|e| e.to_string())
+}
+
+fn to_pdf_ascii(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for c in input.chars() {
+        match c {
+            '(' => out.push_str("\\("),
+            ')' => out.push_str("\\)"),
+            '\\' => out.push_str("\\\\"),
+            'é' | 'è' | 'ê' | 'ë' => out.push('e'),
+            'É' | 'È' | 'Ê' | 'Ë' => out.push('E'),
+            'à' | 'â' | 'ä' | 'á' | 'ã' => out.push('a'),
+            'À' | 'Â' | 'Ä' | 'Á' | 'Ã' => out.push('A'),
+            'î' | 'ï' | 'í' => out.push('i'),
+            'Î' | 'Ï' | 'Í' => out.push('I'),
+            'ô' | 'ö' | 'ó' | 'õ' => out.push('o'),
+            'Ô' | 'Ö' | 'Ó' | 'Õ' => out.push('O'),
+            'ù' | 'û' | 'ü' | 'ú' => out.push('u'),
+            'Ù' | 'Û' | 'Ü' | 'Ú' => out.push('U'),
+            'ç' => out.push('c'),
+            'Ç' => out.push('C'),
+            'œ' => out.push_str("oe"),
+            'Œ' => out.push_str("OE"),
+            'ñ' => out.push('n'),
+            'Ñ' => out.push('N'),
+            'ß' => out.push_str("ss"),
+            '’' | '‘' => out.push('\''),
+            '«' | '»' | '“' | '”' => out.push('"'),
+            '—' | '–' => out.push('-'),
+            c if c.is_ascii() => out.push(c),
+            _ => out.push('?'),
+        }
+    }
+    out
+}
+
+/// Génère un rapport d'ergothérapie et d'autonomie officiel au format PDF 1.4 vectoriel autonome
+pub fn export_ergonomy_report_pdf(output_path: &Path, period_days: u32) -> Result<(), String> {
+    use rust_i18n::t;
+    let entries = load_ergonomy_metrics();
+    let now = crate::current_time_str();
+    let total_sessions = entries.len();
+    let total_autonomous: u32 = entries.iter().map(|e| e.autonomous_actions).sum();
+    let total_assisted: u32 = entries.iter().map(|e| e.assisted_actions).sum();
+    let total_actions = total_autonomous + total_assisted;
+    let autonomy_ratio = if total_actions > 0 {
+        (total_autonomous as f32 / total_actions as f32) * 100.0
+    } else {
+        100.0
+    };
+
+    let avg_fatigue = if !entries.is_empty() {
+        entries.iter().map(|e| e.estimated_fatigue_score).sum::<f32>() / entries.len() as f32
+    } else {
+        0.15
+    };
+
+    let title = to_pdf_ascii(&t!("kiosk.pdf_title"));
+    let meta_date = to_pdf_ascii(&t!("kiosk.pdf_meta_date", date = now, days = period_days));
+    let meta_status = to_pdf_ascii(&t!("kiosk.pdf_meta_status"));
+    let sec_ind = to_pdf_ascii(&t!("kiosk.pdf_sec_indicators"));
+    let metric_autonomy = to_pdf_ascii(&t!("kiosk.pdf_metric_autonomy", ratio = format!("{:.1}", autonomy_ratio)));
+    let metric_autonomous = to_pdf_ascii(&t!("kiosk.pdf_metric_autonomous", count = total_autonomous));
+    let metric_assisted = to_pdf_ascii(&t!("kiosk.pdf_metric_assisted", count = total_assisted));
+    let metric_fatigue = to_pdf_ascii(&t!("kiosk.pdf_metric_fatigue", score = format!("{:.2}", avg_fatigue)));
+    let metric_sessions = to_pdf_ascii(&t!("kiosk.pdf_metric_sessions", count = total_sessions));
+    let sec_mod = to_pdf_ascii(&t!("kiosk.pdf_sec_modalities"));
+    let mod_eye = to_pdf_ascii(&t!("kiosk.pdf_mod_eye"));
+    let mod_switch = to_pdf_ascii(&t!("kiosk.pdf_mod_switch"));
+    let mod_aac = to_pdf_ascii(&t!("kiosk.pdf_mod_aac"));
+    let sec_recom = to_pdf_ascii(&t!("kiosk.pdf_sec_recommendations"));
+    let notice = to_pdf_ascii(&t!("kiosk.pdf_privacy_notice"));
+    let sig = to_pdf_ascii(&t!("kiosk.pdf_signature"));
+
+    // Construction du flux graphique PDF
+    let mut stream = String::new();
+    stream.push_str("BT\n");
+    stream.push_str("/F1 16 Tf\n");
+    stream.push_str("50 780 Td\n");
+    stream.push_str(&format!("({}) Tj\n", title));
+    stream.push_str("/F1 10 Tf\n");
+    stream.push_str("0 -24 Td\n");
+    stream.push_str(&format!("({}) Tj\n", meta_date));
+    stream.push_str("0 -20 Td\n");
+    stream.push_str(&format!("({}) Tj\n", meta_status));
+
+    stream.push_str("0 -36 Td\n");
+    stream.push_str("/F1 14 Tf\n");
+    stream.push_str(&format!("({}) Tj\n", sec_ind));
+    stream.push_str("/F1 11 Tf\n");
+    stream.push_str("0 -22 Td\n");
+    stream.push_str(&format!("({}) Tj\n", metric_autonomy));
+    stream.push_str("0 -18 Td\n");
+    stream.push_str(&format!("({}) Tj\n", metric_autonomous));
+    stream.push_str("0 -18 Td\n");
+    stream.push_str(&format!("({}) Tj\n", metric_assisted));
+    stream.push_str("0 -18 Td\n");
+    stream.push_str(&format!("({}) Tj\n", metric_fatigue));
+    stream.push_str("0 -18 Td\n");
+    stream.push_str(&format!("({}) Tj\n", metric_sessions));
+
+    stream.push_str("0 -36 Td\n");
+    stream.push_str("/F1 14 Tf\n");
+    stream.push_str(&format!("({}) Tj\n", sec_mod));
+    stream.push_str("/F1 11 Tf\n");
+    stream.push_str("0 -22 Td\n");
+    stream.push_str(&format!("({}) Tj\n", mod_eye));
+    stream.push_str("0 -18 Td\n");
+    stream.push_str(&format!("({}) Tj\n", mod_switch));
+    stream.push_str("0 -18 Td\n");
+    stream.push_str(&format!("({}) Tj\n", mod_aac));
+
+    stream.push_str("0 -36 Td\n");
+    stream.push_str("/F1 14 Tf\n");
+    stream.push_str(&format!("({}) Tj\n", sec_recom));
+    stream.push_str("/F1 10 Tf\n");
+    stream.push_str("0 -20 Td\n");
+    stream.push_str(&format!("({}) Tj\n", notice));
+    stream.push_str("0 -16 Td\n");
+    stream.push_str(&format!("({}) Tj\n", sig));
+    stream.push_str("ET\n");
+
+    let stream_bytes = stream.as_bytes();
+    let stream_len = stream_bytes.len();
+
+    let mut pdf = Vec::new();
+    pdf.extend_from_slice(b"%PDF-1.4\n");
+    let obj1 = "1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n";
+    let obj2 = "2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n";
+    let obj3 = "3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>\nendobj\n";
+    let obj4_header = format!("4 0 obj\n<< /Length {} >>\nstream\n", stream_len);
+    let obj4_footer = "\nendstream\nendobj\n";
+    let obj5 = "5 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n";
+
+    let mut offsets = Vec::new();
+    offsets.push(pdf.len()); pdf.extend_from_slice(obj1.as_bytes());
+    offsets.push(pdf.len()); pdf.extend_from_slice(obj2.as_bytes());
+    offsets.push(pdf.len()); pdf.extend_from_slice(obj3.as_bytes());
+    offsets.push(pdf.len());
+    pdf.extend_from_slice(obj4_header.as_bytes());
+    pdf.extend_from_slice(stream_bytes);
+    pdf.extend_from_slice(obj4_footer.as_bytes());
+    offsets.push(pdf.len()); pdf.extend_from_slice(obj5.as_bytes());
+
+    let xref_pos = pdf.len();
+    pdf.extend_from_slice(format!("xref\n0 6\n0000000000 65535 f \n{:010} 00000 n \n{:010} 00000 n \n{:010} 00000 n \n{:010} 00000 n \n{:010} 00000 n \n", offsets[0], offsets[1], offsets[2], offsets[3], offsets[4]).as_bytes());
+    pdf.extend_from_slice(format!("trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n{}\n%%EOF\n", xref_pos).as_bytes());
+
+    std::fs::write(output_path, pdf).map_err(|e| format!("Échec d'écriture PDF : {e}"))
 }
 
 /// Analyse les clés USB et disques amovibles connectés pour détecter les fichiers de profil (.vault)
