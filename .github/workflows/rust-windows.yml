@@ -160,10 +160,21 @@ jobs:
             }
           }
 
-          # 3. Embarquer le loader Vulkan (vulkan-1.dll) depuis le SDK installé si nécessaire
-          $vulkanDll = if ($env:VK_SDK_PATH) { "$env:VK_SDK_PATH\Bin\vulkan-1.dll" } else { (Get-ChildItem -Path "C:\VulkanSDK" -Filter "vulkan-1.dll" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1).FullName }
-          if ($vulkanDll -and (Test-Path $vulkanDll)) {
-            Copy-Item $vulkanDll dist/ -Force -ErrorAction SilentlyContinue
+          # 3. Embarquer le loader Vulkan (vulkan-1.dll) aux côtés de l'exécutable
+          $vulkanCandidates = @(
+            "C:\Windows\System32\vulkan-1.dll",
+            "$env:VK_SDK_PATH\Bin\vulkan-1.dll",
+            "$env:VULKAN_SDK\Bin\vulkan-1.dll"
+          )
+          $vulkanDll = $vulkanCandidates | Where-Object { Test-Path $_ } | Select-Object -First 1
+          if (-not $vulkanDll) {
+            $vulkanDll = (Get-ChildItem -Path "C:\VulkanSDK", "C:\Windows\System32" -Filter "vulkan-1.dll" -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1).FullName
+          }
+          if ($vulkanDll) {
+            Write-Host "Inclusion du loader Vulkan depuis: $vulkanDll"
+            Copy-Item $vulkanDll "dist\vulkan-1.dll" -Force
+          } else {
+            Write-Warning "vulkan-1.dll introuvable sur le runner !"
           }
 
           # 4. Copier les bibliothèques Sherpa
