@@ -600,6 +600,7 @@
     "motor_switch": "interruttore,modalita cursore,badge,numero,successivo,precedente",
     "visual_accessibility": "zoom,lente,piu grande,più grande,carattere,contrasto,alto contrasto",
     "text_input": "scrivi,scrivere,digita,compila,modulo,campo",
+    "dictation": "detta,dettatura,modalità dettatura,a capo,nuova riga,nuovo paragrafo,cursore,inizio riga,fine riga,cancella parola,cancella riga",
     "scroll": "scorri,scorrere,giu,su",
     "app_management": "apri,avvia,chiudi,termina",
     "window_management": "finestra,finestre,affianca,schermo intero",

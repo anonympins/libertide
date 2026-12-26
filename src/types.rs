@@ -850,6 +850,7 @@ pub enum AgentAction {
         #[serde(default)]
         layout: Option<String>,
     },
+    #[serde(alias = "dicter", alias = "dictation", alias = "voice_typing")]
     Dictate {
         text: String,
         #[serde(default)]
@@ -869,7 +870,7 @@ pub enum AgentAction {
         #[serde(default)]
         window: Option<String>,
     },
-    #[serde(alias = "move_cursor", alias = "cursor_action")]
+    #[serde(alias = "move_cursor", alias = "cursor_action", alias = "curseur", alias = "deplacer_curseur")]
     CursorMove {
         #[serde(alias = "direction", alias = "type", alias = "movement")]
         command: String,

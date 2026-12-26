@@ -600,6 +600,7 @@
     "motor_switch": "switch,switch access,hover mode,badge,number,next,previous,scroll",
     "visual_accessibility": "zoom,magnifier,larger text,font size,contrast,theme,high contrast,read screen",
     "text_input": "write,type,fill,form,input,field,text",
+    "dictation": "dictate,dictation,voice typing,newline,new line,new paragraph,line start,line end,cursor,backspace,delete word,delete line",
     "scroll": "scroll,scroll down,scroll up,page down,page up",
     "app_management": "open,launch,close,quit,notepad,calc",
     "window_management": "window,windows,tile,side by side,fullscreen,immersion",

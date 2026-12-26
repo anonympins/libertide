@@ -2415,10 +2415,19 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
                         // Pause de sécurité avant le premier caractère
                         std::thread::sleep(Duration::from_millis(40));
 
-                        let text_to_paste = if !text.ends_with(' ') && !text.ends_with('\n') {
-                            format!("{text} ")
+                        let normalized_text = if text.contains('\n') && !text.contains("\r\n") {
+                            text.replace('\n', "\r\n")
                         } else {
                             text.to_string()
+                        };
+
+                        let text_to_paste = if !normalized_text.ends_with(' ')
+                            && !normalized_text.ends_with('\n')
+                            && !normalized_text.ends_with('\r')
+                        {
+                            format!("{normalized_text} ")
+                        } else {
+                            normalized_text
                         };
 
                         set_clipboard_text(&text_to_paste);
@@ -3095,7 +3104,8 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
                 const VK_RETURN: VIRTUAL_KEY = VIRTUAL_KEY(0x0D);
                 send_hotkey(&[VK_CONTROL], VK_A);
                 std::thread::sleep(Duration::from_millis(30));
-                for c in text.chars() {
+                let normalized = text.replace("\r\n", "\n").replace('\r', "\n");
+                for c in normalized.chars() {
                     send_char_unicode(c);
                 }
                 if press_enter.unwrap_or(false) {
@@ -3398,7 +3408,16 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
                 }
             }
             AgentAction::Dictate { text, press_enter, .. } => {
-                set_clipboard_text(text);
+                let normalized_text = text.replace("\r\n", "\n").replace('\r', "\n");
+                let text_to_paste = if !normalized_text.ends_with(' ')
+                    && !normalized_text.ends_with('\n')
+                {
+                    format!("{normalized_text} ")
+                } else {
+                    normalized_text
+                };
+
+                set_clipboard_text(&text_to_paste);
                 std::thread::sleep(Duration::from_millis(15));
                 send_paste();
                 if press_enter.unwrap_or(false) {

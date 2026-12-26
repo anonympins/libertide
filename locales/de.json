@@ -600,6 +600,7 @@
     "motor_switch": "schalter,schaltermodus,hover,badge,nummer,weiter,zurück",
     "visual_accessibility": "zoom,lupe,größer,schriftart,kontrast,hoher kontrast",
     "text_input": "schreibe,tippe,eingeben,formular,feld",
+    "dictation": "diktat,diktieren,diktatmodus,neue zeile,zeilenumbruch,neuer absatz,absatz,cursor,zeilenanfang,zeilenende,wort löschen,zeile löschen",
     "scroll": "scrollen,nach unten,nach oben",
     "app_management": "öffne,starten,schließen,beenden",
     "window_management": "fenster,kacheln,nebeneinander,vollbild",
