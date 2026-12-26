@@ -1018,13 +1018,6 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
                                 break;
                             }
                         }
-                        Err(err) => {
-                            feedback.push(format!("[{}/{total}] Refusé pour raisons de sécurité : '{}' ({err})", cmd_idx + 1, cmd_str));
-                            if stop_on_err {
-                                feedback.push(format!("Interruption du lot suite au refus de sécurité de l'étape {}/{}", cmd_idx + 1, total));
-                                break;
-                            }
-                        }
                     }
 
                     if let Some(d) = delay {

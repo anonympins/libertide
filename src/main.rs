@@ -188,7 +188,7 @@ pub struct OverlayApp {
     selected_provider_modal: LlmProvider,
     api_key_error: Option<String>,
 
-    active_download: Option<ActiveDownloadState>,
+    active_downloads: Vec<ActiveDownloadState>,
 
     // Suggestions d'applications en direct (PATH & Levenshtein)
     input_suggestions: Vec<String>,
@@ -616,7 +616,7 @@ impl OverlayApp {
             selected_provider_modal: llm_config.provider,
             show_api_key_plain: false,
             api_key_error: None,
-            active_download: None,
+            active_downloads: Vec::new(),
             input_suggestions: Vec::new(),
             last_suggestion_query: String::new(),
             attached_file_path: None,
@@ -1534,7 +1534,7 @@ impl eframe::App for OverlayApp {
             || self.smoothed_audio_level > 0.01
             || self.is_recording
             || self.voice_is_recording_sample
-            || self.active_download.is_some()
+            || !self.active_downloads.is_empty()
             || self.is_subtitles_open()
             || self.is_instrument_open()
             || self.eye_tracker.calibration.is_active

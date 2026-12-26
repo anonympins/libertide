@@ -1124,7 +1124,7 @@ impl OverlayApp {
 
                                             ui.add_space(6.0);
                                             let active_installed = local_llm::is_preset_downloaded(active_preset);
-                                            if let Some(ref dl) = self.active_download {
+                                            if let Some(dl) = self.active_downloads.iter().find(|d| d.label.contains(active_preset.name) || (!d.label.contains("VL") && !d.label.contains("Grounding") && !d.label.contains("Eye-Tracking") && !d.label.contains("Iris") && !d.label.contains("Whisper"))) {
                                                 ui.add(egui::ProgressBar::new(dl.percent / 100.0).text(format!("{} - {:.1} % ({:.1} / {:.1} Mo - {:.1} Mo/s)", dl.label, dl.percent, dl.downloaded_mb, dl.total_mb, dl.speed_mb_s)).animate(true));
                                             } else if !active_installed {
                                                 let event_tx_clone = self.event_sender.clone();
@@ -1241,14 +1241,12 @@ impl OverlayApp {
 
                                             ui.add_space(6.0);
                                             let active_vlm_installed = local_llm::is_preset_downloaded(active_vlm);
-                                            if let Some(ref dl) = self.active_download {
-                                                if dl.label.contains("VL") || dl.label.contains("Grounding") {
-                                                    ui.add(
-                                                        egui::ProgressBar::new(dl.percent / 100.0)
-                                                            .text(format!("{:.1}% ({:.1}/{:.1} Mo - {:.1} Mo/s)", dl.percent, dl.downloaded_mb, dl.total_mb, dl.speed_mb_s))
-                                                            .animate(true),
-                                                    );
-                                                }
+                                            if let Some(dl) = self.active_downloads.iter().find(|d| d.label.contains("VL") || d.label.contains("Grounding") || d.label.contains(active_vlm.name)) {
+                                                ui.add(
+                                                    egui::ProgressBar::new(dl.percent / 100.0)
+                                                        .text(format!("{:.1}% ({:.1}/{:.1} Mo - {:.1} Mo/s)", dl.percent, dl.downloaded_mb, dl.total_mb, dl.speed_mb_s))
+                                                        .animate(true),
+                                                );
                                             } else if !active_vlm_installed {
                                                 let event_tx_clone = self.event_sender.clone();
                                                 let p = *active_vlm;
@@ -3330,19 +3328,17 @@ impl OverlayApp {
                                         ui.add_space(6.0);
 
                                         let is_installed = crate::eyetracking::is_eyetracking_model_installed();
-                                        let is_downloading = self.active_download.as_ref().map_or(false, |dl| dl.label.contains("Eye-Tracking") || dl.label.contains("Iris"));
+                                        let eye_dl = self.active_downloads.iter().find(|dl| dl.label.contains("Eye-Tracking") || dl.label.contains("Iris"));
 
-                                        if is_downloading {
-                                            if let Some(ref dl) = self.active_download {
-                                                let prog_str = t!(
-                                                    "eyetracking.model_downloading",
-                                                    percent = format!("{:.1}", dl.percent),
-                                                    downloaded = format!("{:.1}", dl.downloaded_mb),
-                                                    total = format!("{:.1}", dl.total_mb),
-                                                    speed = format!("{:.1}", dl.speed_mb_s)
-                                                ).to_string();
-                                                ui.add(egui::ProgressBar::new(dl.percent / 100.0).text(prog_str).animate(true));
-                                            }
+                                        if let Some(dl) = eye_dl {
+                                            let prog_str = t!(
+                                                "eyetracking.model_downloading",
+                                                percent = format!("{:.1}", dl.percent),
+                                                downloaded = format!("{:.1}", dl.downloaded_mb),
+                                                total = format!("{:.1}", dl.total_mb),
+                                                speed = format!("{:.1}", dl.speed_mb_s)
+                                            ).to_string();
+                                            ui.add(egui::ProgressBar::new(dl.percent / 100.0).text(prog_str).animate(true));
                                         } else if is_installed {
                                             ui.horizontal(|ui| {
                                                 ui.label(egui::RichText::new(t!("eyetracking.model_installed")).size(11.0).color(egui::Color32::from_rgb(100, 225, 130)).strong());

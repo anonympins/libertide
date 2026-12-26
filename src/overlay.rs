@@ -395,59 +395,89 @@ pub fn draw_active_download_box(
     total_mb: f32,
     speed_mb_s: f32,
 ) {
+    let dl = ActiveDownloadState {
+        label: label.to_string(),
+        percent,
+        downloaded_mb,
+        total_mb,
+        speed_mb_s,
+    };
+    draw_active_downloads_box(ui, theme, &[dl]);
+}
+
+/// Affiche un encadré accessible avec jauges multiples pour tous les téléchargements actifs
+pub fn draw_active_downloads_box(
+    ui: &mut egui::Ui,
+    theme: &ThemeColors,
+    downloads: &[ActiveDownloadState],
+) {
+    if downloads.is_empty() {
+        return;
+    }
+
     egui::Frame::new()
         .fill(theme.control_bg)
         .stroke(egui::Stroke::new(1.2, theme.accent))
         .corner_radius(egui::CornerRadius::same(8))
         .inner_margin(egui::Margin::symmetric(10, 8))
         .show(ui, |ui| {
-            ui.horizontal(|ui| {
-                ui.label(
-                    egui::RichText::new("📥 Téléchargement en cours")
-                        .size(11.5)
-                        .color(theme.accent)
-                        .strong(),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    if speed_mb_s > 0.0 {
-                        ui.label(
-                            egui::RichText::new(format!("{speed_mb_s:.1} Mo/s"))
-                                .size(11.0)
-                                .color(theme.text_secondary),
-                        );
-                    }
-                });
-            });
+            let header_title = if downloads.len() > 1 {
+                "📥 Téléchargements en cours"
+            } else {
+                "📥 Téléchargement en cours"
+            };
 
-            ui.add_space(2.0);
+            ui.label(
+                egui::RichText::new(header_title)
+                    .size(11.5)
+                    .color(theme.accent)
+                    .strong(),
+            );
 
-            ui.horizontal(|ui| {
-                ui.label(
-                    egui::RichText::new(label)
-                        .size(12.0)
-                        .color(theme.text_primary)
-                        .strong(),
-                );
-                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                    let progress_text = if total_mb > 0.0 {
-                        format!("{downloaded_mb:.1} / {total_mb:.1} Mo ({percent:.0}%)")
-                    } else {
-                        format!("{downloaded_mb:.1} Mo")
-                    };
+            for (idx, dl) in downloads.iter().enumerate() {
+                if idx > 0 {
+                    ui.add_space(6.0);
+                    ui.separator();
+                    ui.add_space(3.0);
+                } else {
+                    ui.add_space(3.0);
+                }
+
+                ui.horizontal(|ui| {
                     ui.label(
-                        egui::RichText::new(progress_text)
-                            .size(11.0)
-                            .color(theme.text_user)
+                        egui::RichText::new(&dl.label)
+                            .size(12.0)
+                            .color(theme.text_primary)
                             .strong(),
                     );
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if dl.speed_mb_s > 0.0 {
+                            ui.label(
+                                egui::RichText::new(format!("{:.1} Mo/s", dl.speed_mb_s))
+                                    .size(10.5)
+                                    .color(theme.text_secondary),
+                            );
+                        }
+                        let progress_text = if dl.total_mb > 0.0 {
+                            format!("{:.1} / {:.1} Mo ({:.0}%)", dl.downloaded_mb, dl.total_mb, dl.percent)
+                        } else {
+                            format!("{:.1} Mo ({:.0}%)", dl.downloaded_mb, dl.percent)
+                        };
+                        ui.label(
+                            egui::RichText::new(progress_text)
+                                .size(11.0)
+                                .color(theme.text_user)
+                                .strong(),
+                        );
+                    });
                 });
-            });
 
-            ui.add_space(4.0);
-            let bar = egui::ProgressBar::new((percent / 100.0).clamp(0.0, 1.0))
-                .desired_height(14.0)
-                .animate(true);
-            ui.add(bar);
+                ui.add_space(3.0);
+                let bar = egui::ProgressBar::new((dl.percent / 100.0).clamp(0.0, 1.0))
+                    .desired_height(14.0)
+                    .animate(true);
+                ui.add(bar);
+            }
         });
 }
 
