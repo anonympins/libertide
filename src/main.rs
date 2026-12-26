@@ -647,7 +647,7 @@ impl OverlayApp {
                     crate::overlay::set_download_paused("Whisper", true);
                 }
                 if !virtual_keyboard::is_keyboard_model_installed() {
-                    let kb_label = "Modèle prédictif clavier GGUF (Qwen 0.5B)".to_string();
+                    let kb_label = "Modèle de langage local (Qwen 0.5B)".to_string();
                     initial_downloads.push(ActiveDownloadState {
                         label: kb_label.clone(),
                         percent: 0.0,
