@@ -595,6 +595,7 @@
     "motor_switch": "interruptor,modo sobrevoo,distintivo,numero,número,proximo,anterior",
     "visual_accessibility": "zoom,lupa,maior,fonte,contraste,alto contraste",
     "text_input": "escreve,escrever,digita,preenche,formulario,campo",
+    "dictation": "ditar,ditado,modo ditado,salto de linha,nova linha,novo parágrafo,novo paragrafo,cursor,início da linha,fim da linha,apagar palavra,apagar linha",
     "scroll": "rola,rolar,desce,sobe",
     "app_management": "abre,abrir,fecha,fechar,iniciar",
     "window_management": "janela,janelas,lado a lado,tela cheia",

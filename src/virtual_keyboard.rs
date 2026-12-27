@@ -950,47 +950,136 @@ pub fn ensure_keyboard_model_downloaded(event_tx: &StdSender<AgentEvent>) -> Res
         return Ok(path);
     }
 
+    let full_label = "Modèle de langage local (Qwen 0.5B)".to_string();
+    crate::overlay::register_download_running(&full_label);
+    crate::overlay::register_download_running("Clavier");
+    crate::overlay::register_download_running("Qwen 0.5B");
+    crate::overlay::reset_download_cancel(&full_label);
+    crate::overlay::reset_download_cancel("Clavier");
+    crate::overlay::reset_download_cancel("Qwen 0.5B");
+
     let target_dir = path.parent().unwrap_or_else(|| Path::new("models")).to_path_buf();
     let _ = std::fs::create_dir_all(&target_dir);
     let temp_path = target_dir.join(format!("{}.tmp", KEYBOARD_MODEL_FILENAME));
 
-    let candidate_urls = [
-        KEYBOARD_MODEL_HF_URL,
-        "https://github.com/anonympins/libertide/releases/latest/download/text_prediction.onnx",
-    ];
+    let candidate_urls = [KEYBOARD_MODEL_HF_URL];
 
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
-        .map_err(|e| format!("Runtime Tokio: {e}"))?;
+        .map_err(|e| {
+            KEYBOARD_MODEL_DOWNLOADING.store(false, Ordering::SeqCst);
+            crate::overlay::unregister_download_running(&full_label);
+            crate::overlay::unregister_download_running("Clavier");
+            crate::overlay::unregister_download_running("Qwen 0.5B");
+            format!("Runtime Tokio: {e}")
+        })?;
 
     let client = reqwest::Client::builder()
+        .user_agent("libertide/1.0 (https://github.com/libertide)")
         .timeout(Duration::from_secs(300))
         .build()
-        .map_err(|e| format!("Client HTTP: {e}"))?;
+        .map_err(|e| {
+            KEYBOARD_MODEL_DOWNLOADING.store(false, Ordering::SeqCst);
+            crate::overlay::unregister_download_running(&full_label);
+            crate::overlay::unregister_download_running("Clavier");
+            crate::overlay::unregister_download_running("Qwen 0.5B");
+            format!("Client HTTP: {e}")
+        })?;
 
     let mut downloaded = false;
     for url in &candidate_urls {
         println!("[Keyboard Model] Téléchargement de Qwen 2.5 0.5B ({url}) ...");
         let event_tx_clone = event_tx.clone();
         let temp_path_thread = temp_path.clone();
+        let full_label_thread = full_label.clone();
         let req_url = url.to_string();
 
         let res = rt.block_on(async {
             use tokio::io::AsyncWriteExt;
-            let res = client.get(&req_url).send().await.map_err(|e| e.to_string())?;
-            if !res.status().is_success() {
+            let mut existing_bytes = 0u64;
+            if let Ok(meta) = tokio::fs::metadata(&temp_path_thread).await {
+                existing_bytes = meta.len();
+            }
+
+            let mut req = client.get(&req_url);
+            if existing_bytes > 0 {
+                req = req.header("Range", format!("bytes={existing_bytes}-"));
+            }
+
+            let hf_token = crate::fs_util::get_secret("HF_TOKEN")
+                .or_else(|| crate::fs_util::get_secret("HUGGING_FACE_HUB_TOKEN"));
+            if let Some(token) = hf_token {
+                let t = token.trim();
+                if !t.is_empty() {
+                    req = req.bearer_auth(t);
+                }
+            }
+
+            let mut res = req.send().await.map_err(|e| e.to_string())?;
+            if !res.status().is_success() && res.status() != reqwest::StatusCode::PARTIAL_CONTENT {
                 return Err(format!("Statut HTTP {}", res.status()));
             }
 
-            let total_bytes = res.content_length().unwrap_or(398_000_000);
-            let mut file = tokio::fs::File::create(&temp_path_thread).await.map_err(|e| e.to_string())?;
-            let mut count: u64 = 0;
+            let is_partial = res.status() == reqwest::StatusCode::PARTIAL_CONTENT;
+            let total_bytes = if is_partial {
+                existing_bytes + res.content_length().unwrap_or(0)
+            } else {
+                existing_bytes = 0;
+                res.content_length().unwrap_or(398_000_000)
+            };
+
+            let mut file = if is_partial && existing_bytes > 0 {
+                tokio::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&temp_path_thread)
+                    .await
+                    .map_err(|e| e.to_string())?
+            } else {
+                tokio::fs::File::create(&temp_path_thread).await.map_err(|e| e.to_string())?
+            };
+            let mut count: u64 = existing_bytes;
             let start_time = Instant::now();
             let mut last_update = Instant::now();
-            let mut stream = res;
 
-            while let Some(chunk) = stream.chunk().await.map_err(|e| e.to_string())? {
+            while let Some(chunk) = res.chunk().await.map_err(|e| e.to_string())? {
+                if crate::overlay::is_download_cancelled(&full_label_thread)
+                    || crate::overlay::is_download_cancelled("Clavier")
+                    || crate::overlay::is_download_cancelled("Qwen 0.5B")
+                {
+                    drop(file);
+                    let _ = tokio::fs::remove_file(&temp_path_thread).await;
+                    crate::overlay::reset_download_cancel(&full_label_thread);
+                    crate::overlay::reset_download_cancel("Clavier");
+                    crate::overlay::reset_download_cancel("Qwen 0.5B");
+                    crate::overlay::unregister_download_running(&full_label_thread);
+                    crate::overlay::unregister_download_running("Clavier");
+                    crate::overlay::unregister_download_running("Qwen 0.5B");
+                    return Err("Téléchargement annulé par l'utilisateur".to_string());
+                }
+
+                while crate::overlay::is_download_paused(&full_label_thread)
+                    || crate::overlay::is_download_paused("Clavier")
+                    || crate::overlay::is_download_paused("Qwen 0.5B")
+                {
+                    if crate::overlay::is_download_cancelled(&full_label_thread)
+                        || crate::overlay::is_download_cancelled("Clavier")
+                        || crate::overlay::is_download_cancelled("Qwen 0.5B")
+                    {
+                        drop(file);
+                        let _ = tokio::fs::remove_file(&temp_path_thread).await;
+                        crate::overlay::reset_download_cancel(&full_label_thread);
+                        crate::overlay::reset_download_cancel("Clavier");
+                        crate::overlay::reset_download_cancel("Qwen 0.5B");
+                        crate::overlay::unregister_download_running(&full_label_thread);
+                        crate::overlay::unregister_download_running("Clavier");
+                        crate::overlay::unregister_download_running("Qwen 0.5B");
+                        return Err("Téléchargement annulé par l'utilisateur".to_string());
+                    }
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+
                 file.write_all(&chunk).await.map_err(|e| e.to_string())?;
                 count += chunk.len() as u64;
 
@@ -1000,10 +1089,14 @@ pub fn ensure_keyboard_model_downloaded(event_tx: &StdSender<AgentEvent>) -> Res
                     let downloaded_mb = count as f32 / (1024.0 * 1024.0);
                     let elapsed = start_time.elapsed().as_secs_f32().max(0.001);
                     let speed_mb_s = downloaded_mb / elapsed;
-                    let percent = (count as f32 / total_bytes as f32) * 100.0;
+                    let percent = if total_bytes > 0 {
+                        (count as f32 / total_bytes as f32) * 100.0
+                    } else {
+                        0.0
+                    };
 
                     let _ = event_tx_clone.send(AgentEvent::DownloadProgress {
-                        label: "Modèle Prédictif Qwen 2.5 0.5B (GGUF)".to_string(),
+                        label: full_label_thread.clone(),
                         percent,
                         downloaded_mb,
                         total_mb,
@@ -1012,6 +1105,18 @@ pub fn ensure_keyboard_model_downloaded(event_tx: &StdSender<AgentEvent>) -> Res
                 }
             }
             file.flush().await.map_err(|e| e.to_string())?;
+            crate::overlay::unregister_download_running(&full_label_thread);
+            crate::overlay::unregister_download_running("Clavier");
+            crate::overlay::unregister_download_running("Qwen 0.5B");
+            let total_mb = total_bytes as f32 / (1024.0 * 1024.0);
+            let downloaded_mb = count as f32 / (1024.0 * 1024.0);
+            let _ = event_tx_clone.send(AgentEvent::DownloadProgress {
+                label: full_label_thread.clone(),
+                percent: 100.0,
+                downloaded_mb,
+                total_mb,
+                speed_mb_s: 0.0,
+            });
             Ok::<(), String>(())
         });
 
@@ -1026,6 +1131,9 @@ pub fn ensure_keyboard_model_downloaded(event_tx: &StdSender<AgentEvent>) -> Res
     }
 
     KEYBOARD_MODEL_DOWNLOADING.store(false, Ordering::SeqCst);
+    crate::overlay::unregister_download_running(&full_label);
+    crate::overlay::unregister_download_running("Clavier");
+    crate::overlay::unregister_download_running("Qwen 0.5B");
 
     if downloaded || is_keyboard_model_installed() {
         KEYBOARD_MODEL_LOADED.store(true, Ordering::Relaxed);
@@ -1134,11 +1242,13 @@ fn spawn_llm_prediction_worker() {
         .ok();
 }
 
-pub fn init_keyboard_model_async(event_tx: StdSender<AgentEvent>) {
+pub fn init_keyboard_model_async(_event_tx: StdSender<AgentEvent>) {
     std::thread::Builder::new()
         .name("keyboard_model_loader".to_string())
         .spawn(move || {
-            let _ = ensure_keyboard_model_downloaded(&event_tx);
+            if is_keyboard_model_installed() {
+                init_llm_predictor_engine();
+            }
         })
         .ok();
 }

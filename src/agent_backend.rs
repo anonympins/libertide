@@ -1503,24 +1503,6 @@ pub fn spawn_agent_backend(
                                     quick_suggestions: Vec::new(),
                                 });
                                 let _ = event_tx.send(AgentEvent::StatusChanged(AgentStatus::Idle));
-                            } else if IS_DICTATION_ACTIVE.load(Ordering::SeqCst) {
-                                println!("[Backend Tokio] Mode dictée actif, prompt dédié envoyé");
-                                if is_request_cancelled(request_id) { return; }
-                                let _ = event_tx.send(AgentEvent::ScreenPayloadSize(0.0));
-                                let final_prompt = format!(
-                                    "[MODE DICTÉE ACTIF] : L'utilisateur est en mode dictée vocale. Analyse sa voix : s'il s'agit d'une consigne pour arrêter/quitter la dictée, appelle 'deactivate_dictation'. S'il s'agit de texte à insérer, retranscris-le avec ponctuation soignée via 'dictate' (target: null) et valide oralement le contenu dans narration sous la forme : \"Écrit : <texte>\".\n\n[Demande utilisateur]\n{prompt}"
-                                );
-                                call_llm_prompt(
-                                    current_llm_config,
-                                    prompt.clone(),
-                                    final_prompt,
-                                    history,
-                                    event_tx,
-                                    task_tts_tx.clone(),
-                                    last_call_time,
-                                    PromptTrigger::User,
-                                    request_id,
-                                ).await;
                             } else {
                                 println!("[Backend Tokio] Collecte de l'état de l'écran et préparation de l'appel LLM...");
                                 let clean_prompt = local_llm::extract_clean_user_message(&prompt);

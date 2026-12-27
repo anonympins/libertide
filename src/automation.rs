@@ -6,8 +6,6 @@ use std::time::{Duration, Instant};
 pub use crate::scheduler::*;
 pub use crate::autostart::*;
 pub use crate::clipboard::*;
-#[cfg(windows)]
-use crate::overlay::get_window_title;
 
 pub use crate::action_history::*;
 use crate::fs_util::{
@@ -39,8 +37,7 @@ use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CLSCTX_INPRO
 use windows::Win32::UI::Accessibility::{
     CUIAutomation, IUIAutomation, IUIAutomationElement,
     IUIAutomationTextPattern,
-    IUIAutomationValuePattern, TreeScope_Descendants, UIA_DocumentControlTypeId,
-    UIA_EditControlTypeId,
+    IUIAutomationValuePattern, TreeScope_Descendants,
     UIA_TextPatternId,
     UIA_ValuePatternId,
 };
