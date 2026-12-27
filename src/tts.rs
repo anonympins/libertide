@@ -1164,7 +1164,13 @@ impl NativeVoiceCloneBackend {
     }
 
     pub fn new_with_gender(gender: &str) -> Option<Self> {
-        let player = AudioPlayer::new_with_ducking(true).ok()?;
+        let player = match AudioPlayer::new_with_ducking(true) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("[TTS Native] AudioPlayer indisponible : {e}");
+                return None;
+            }
+        };
         let clean_gender = match gender.to_lowercase().as_str() {
             "ru" | "russian" | "russe" => "ru".to_string(),
             "zh" | "chinese" | "chinois" => "zh".to_string(),
@@ -1174,8 +1180,11 @@ impl NativeVoiceCloneBackend {
         };
         let model_dir = PathBuf::from("models").join("voice-clone").join(&clean_gender);
 
-        // Téléchargement automatique si aucun modèle ONNX n'est présent
-        let _ = ensure_voice_clone_model_for_gender(&model_dir, &clean_gender);
+        // Ne pas bloquer le démarrage : initialiser le moteur uniquement si les fichiers sont déjà présents
+        #[cfg(feature = "sherpa")]
+        let tts_engine = Self::create_engine(&model_dir);
+        #[cfg(not(feature = "sherpa"))]
+        let tts_engine = None;
 
         let reference_wav_path = std::env::var("VOICE_REFERENCE_WAV")
             .ok()
@@ -1190,11 +1199,6 @@ impl NativeVoiceCloneBackend {
                 }
                 None
             });
-
-        #[cfg(feature = "sherpa")]
-        let tts_engine = Self::create_engine(&model_dir);
-        #[cfg(not(feature = "sherpa"))]
-        let tts_engine = None;
 
         Some(Self {
             player,
@@ -1219,7 +1223,6 @@ impl NativeVoiceCloneBackend {
         if self.gender != clean {
             self.gender = clean;
             self.model_dir = PathBuf::from("models").join("voice-clone").join(&self.gender);
-            let _ = ensure_voice_clone_model_for_gender(&self.model_dir, &self.gender);
             #[cfg(feature = "sherpa")]
             {
                 self.tts_engine = Self::create_engine(&self.model_dir);
@@ -2198,9 +2201,6 @@ impl SystemTtsBackend for CompositeTtsBackend {
         if gender == VoiceGender::Clone && self.clone_backend.is_none() {
             self.clone_backend = HttpVoiceCloneBackend::new();
         }
-        if self.native_clone_backend.is_none() {
-            self.native_clone_backend = NativeVoiceCloneBackend::new_with_gender(target_gender);
-        }
         if let Some(ref mut nat) = self.native_clone_backend {
             nat.set_gender_str(target_gender);
         }
@@ -2318,7 +2318,7 @@ pub fn spawn_tts_worker(event_tx: StdSender<AgentEvent>, initial_voice: VoiceGen
         #[cfg(not(windows))]
         let system_backend = UnixTtsBackend::new(current_gender);
 
-        let init_native_backend = true;
+        let init_native_backend = false;
 
         let initial_gender_str = match current_gender {
             VoiceGender::Russian => "ru",
