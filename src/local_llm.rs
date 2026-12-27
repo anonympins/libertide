@@ -408,9 +408,19 @@ pub struct ModelPreset {
     pub hf_url: &'static str,
     pub size_desc: &'static str,
     pub family: ModelFamily,
+    pub supports_complex_commands: bool,
 }
 
 pub const MODEL_PRESETS: &[ModelPreset] = &[
+    ModelPreset {
+        id: "qwen-0.5b",
+        name: "Qwen 2.5 0.5B Instruct",
+        filename: "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+        hf_url: "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf",
+        size_desc: "~398 Mo",
+        family: ModelFamily::ChatML,
+        supports_complex_commands: false,
+    },
     ModelPreset {
         id: "qwen-1.5b",
         name: "Qwen 2.5 1.5B Instruct",
@@ -418,6 +428,7 @@ pub const MODEL_PRESETS: &[ModelPreset] = &[
         hf_url: "https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q4_k_m.gguf",
         size_desc: "~986 Mo",
         family: ModelFamily::ChatML,
+        supports_complex_commands: true,
     },
     ModelPreset {
         id: "llama-1b",
@@ -426,6 +437,7 @@ pub const MODEL_PRESETS: &[ModelPreset] = &[
         hf_url: "https://huggingface.co/bartowski/Llama-3.2-1B-Instruct-GGUF/resolve/main/Llama-3.2-1B-Instruct-Q4_K_M.gguf",
         size_desc: "~770 Mo",
         family: ModelFamily::Llama3,
+        supports_complex_commands: true,
     },
     ModelPreset {
         id: "qwen-3b",
@@ -434,6 +446,7 @@ pub const MODEL_PRESETS: &[ModelPreset] = &[
         hf_url: "https://huggingface.co/Qwen/Qwen2.5-3B-Instruct-GGUF/resolve/main/qwen2.5-3b-instruct-q4_k_m.gguf",
         size_desc: "~1.9 Go",
         family: ModelFamily::ChatML,
+        supports_complex_commands: true,
     },
     ModelPreset {
         id: "llama-3b",
@@ -442,6 +455,7 @@ pub const MODEL_PRESETS: &[ModelPreset] = &[
         hf_url: "https://huggingface.co/bartowski/Llama-3.2-3B-Instruct-GGUF/resolve/main/Llama-3.2-3B-Instruct-Q4_K_M.gguf",
         size_desc: "~2.0 Go",
         family: ModelFamily::Llama3,
+        supports_complex_commands: true,
     },
     ModelPreset {
         id: "qwen-7b",
@@ -450,6 +464,7 @@ pub const MODEL_PRESETS: &[ModelPreset] = &[
         hf_url: "https://huggingface.co/bartowski/Qwen2.5-7B-Instruct-GGUF/resolve/main/Qwen2.5-7B-Instruct-Q4_K_M.gguf",
         size_desc: "~4.7 Go",
         family: ModelFamily::ChatML,
+        supports_complex_commands: true,
     },
     ModelPreset {
         id: "llama-8b",
@@ -458,6 +473,7 @@ pub const MODEL_PRESETS: &[ModelPreset] = &[
         hf_url: "https://huggingface.co/bartowski/Meta-Llama-3.1-8B-Instruct-GGUF/resolve/main/Meta-Llama-3.1-8B-Instruct-Q4_K_M.gguf",
         size_desc: "~4.9 Go",
         family: ModelFamily::Llama3,
+        supports_complex_commands: true,
     },
     ModelPreset {
         id: "qwen2.5-vl-3b",
@@ -466,6 +482,7 @@ pub const MODEL_PRESETS: &[ModelPreset] = &[
         hf_url: "https://huggingface.co/bartowski/Qwen2-VL-2B-Instruct-GGUF/resolve/main/Qwen2-VL-2B-Instruct-Q4_K_M.gguf",
         size_desc: "~1.5 Go",
         family: ModelFamily::ChatML,
+        supports_complex_commands: true,
     },
     ModelPreset {
         id: "qwen2.5-vl-7b",
@@ -474,12 +491,13 @@ pub const MODEL_PRESETS: &[ModelPreset] = &[
         hf_url: "https://huggingface.co/bartowski/Qwen_Qwen2.5-VL-7B-Instruct-GGUF/resolve/main/Qwen_Qwen2.5-VL-7B-Instruct-Q4_K_M.gguf",
         size_desc: "~4.7 Go",
         family: ModelFamily::ChatML,
+        supports_complex_commands: true,
     },
 ];
 
 pub const VLM_PRESETS: &[ModelPreset] = &[
-    MODEL_PRESETS[6],
     MODEL_PRESETS[7],
+    MODEL_PRESETS[8],
 ];
 
 pub const TEXT_PRESETS: &[ModelPreset] = &[
@@ -489,6 +507,7 @@ pub const TEXT_PRESETS: &[ModelPreset] = &[
     MODEL_PRESETS[3],
     MODEL_PRESETS[4],
     MODEL_PRESETS[5],
+    MODEL_PRESETS[6],
 ];
 
 pub fn is_vlm_preset(preset: &ModelPreset) -> bool {
@@ -496,7 +515,7 @@ pub fn is_vlm_preset(preset: &ModelPreset) -> bool {
 }
 
 pub fn is_small_model(preset: &ModelPreset) -> bool {
-    preset.id == "qwen-1.5b" || preset.id == "llama-1b"
+    preset.id == "qwen-0.5b" || preset.id == "qwen-1.5b" || preset.id == "llama-1b"
 }
 
 pub fn get_active_preset() -> &'static ModelPreset {
@@ -510,7 +529,10 @@ pub fn get_active_preset() -> &'static ModelPreset {
         }
     }
     // Par défaut : Qwen 2.5 3B (seuil idéal pour un JSON fiable et réactif)
-    &TEXT_PRESETS[2]
+    TEXT_PRESETS
+        .iter()
+        .find(|p| p.id == "qwen-3b")
+        .unwrap_or(&TEXT_PRESETS[0])
 }
 
 pub fn tags_require_screen(tags: &[CommandTag]) -> bool {
@@ -750,17 +772,11 @@ pub fn ensure_vlm_loaded_sync(event_tx: Option<&Sender<AgentEvent>>) -> Result<(
         p
     } else {
         let preset = get_active_vlm_preset();
-        println!("[Local VLM] Modèle non trouvé sur le disque. Téléchargement automatique de {}...", preset.name);
-        if let Some(etx) = event_tx {
-            let _ = etx.send(AgentEvent::SilentNarration(format!(
-                "📥 Modèle visuel {} manquant : téléchargement en cours...",
-                preset.name
-            )));
-            ensure_llama_model_downloaded_for_preset(preset, etx)?
-        } else {
-        let (tx, _rx) = std::sync::mpsc::channel();
-        ensure_llama_model_downloaded_for_preset(preset, &tx)?
-        }
+        println!("[Local VLM] Modèle visuel '{}' non présent sur le disque.", preset.name);
+        return Err(format!(
+            "Modèle visuel GGUF '{}' non installé. Vous pouvez le télécharger manuellement dans les réglages.",
+            preset.name
+        ));
     };
 
     // Vérification supplémentaire sous verrou si un autre thread a terminé le chargement entre-temps
@@ -803,6 +819,11 @@ pub fn ensure_vlm_loaded_sync(event_tx: Option<&Sender<AgentEvent>>) -> Result<(
 /// Initialise et précharge le modèle Qwen-VL de manière totalement asynchrone en arrière-plan
 pub fn init_vlm_async(event_tx: Sender<AgentEvent>) {
     if !is_vlm_grounding_enabled() {
+        return;
+    }
+    let preset = get_active_vlm_preset();
+    if !is_preset_downloaded(preset) && find_local_vlm_model_file().is_none() {
+        println!("[Qwen-VL Async] Le modèle VLM '{}' n'est pas encore téléchargé, préchargement ignoré.", preset.name);
         return;
     }
     if is_vlm_ready() || VLM_LOADING.swap(true, AtomicOrdering::SeqCst) {
@@ -978,7 +999,7 @@ pub async fn query_vlm_multimodal(
     }
 
     // 2.b : Tentative directe via le moteur Qwen-VL local (LocalLlamaEngine chargé en mémoire vive)
-    if is_vlm_ready() || find_local_vlm_model_file().is_some() || is_vlm_grounding_enabled() {
+    if is_vlm_ready() || find_local_vlm_model_file().is_some() {
         println!("[VLM] Exécution sur le modèle Qwen-VL local...");
         let prompt_owned = prompt.to_string();
         let uris_cloned = unique_uris.clone();
@@ -1774,7 +1795,7 @@ impl CommandTag {
             Self::SetVolumeOrMuteUnMute => "Réglage du volume sonore de l'ordinateur, monter, baisser ou remettre le son",
             Self::MuteAudio => "Mise en sourdine des flux audio et silence immédiat",
             Self::ClickElementOrButton => "Clics sur boutons, liens, menus, cases ou badges #N à l'écran",
-            Self::TextInputOrDictation => "Saisie de texte au clavier, dictée, formulaires et champs de recherche",
+            Self::TextInputOrDictation => "Saisie de texte, dictée continue et activation de la dictée uniquement. À n'utiliser qu'à l'activation ou pendant la dictée active. Ne JAMAIS utiliser pour désactiver ou arrêter la dictée.",
             Self::AppManagement => "Lancer, ouvrir ou fermer des applications et logiciels locaux",
             Self::DocumentAndFileAnalysis => "Analyse, résumé et explication de documents, PDFs, code ou fichiers joints",
             Self::FocusWindow => "Changer de fenêtre active, mettre au premier plan ou donner le focus",
@@ -2007,6 +2028,16 @@ pub fn fast_classify_intent(query: &str, screen_hint: Option<&str>) -> Vec<Comma
         return vec![CommandTag::ScriptingAndBatchProcessing, CommandTag::FloatingCardOrForm];
     }
 
+    let is_dictation_active = crate::automation::IS_DICTATION_ACTIVE.load(std::sync::atomic::Ordering::Relaxed);
+    let is_deactivation_intent = crate::overlay::is_stop_dictation_command(&lower);
+
+    if !is_deactivation_intent && (is_dictation_active
+        || crate::intent::match_intent_category(&lower, "dictation")
+        || crate::intent::match_intent_category(&lower, "text_input"))
+    {
+        return vec![CommandTag::TextInputOrDictation];
+    }
+
     // Résolution instantanée via le dictionnaire localisé d'intentions
     let dict_tags = crate::intent::classify_fast_intent_tags(query, screen_hint);
     if !dict_tags.is_empty() {
@@ -2108,6 +2139,65 @@ pub fn build_routed_system_prompt(tags: &[CommandTag], lang_name: &str) -> Strin
     let mut effective_tags: Vec<CommandTag> = tags.to_vec();
     let preset = get_active_preset();
     let is_small = is_small_model(preset);
+
+    if !preset.supports_complex_commands {
+        return format!(
+r#"Tu es l'agent conversationnel et routeur Libertide ({lang_name}).
+LANGUE : Réponds toujours dans la langue de la consigne utilisateur (par défaut : {lang_name}).
+
+Commandes de routeur autorisées :
+- Régler ou couper le son : {{"action": "set_volume", "command": "up"|"down"|"mute"|"unmute"}} ou {{"action": "mute_audio"}}
+- Activer la dictée vocale : {{"action": "activate_dictation"}},
+- Désactiver la dictée vocale : {{"action": "deactivate_dictation"}}
+- Ouvre une application : {{"action": "open_app", "name": "nom"}}
+- Ferme une application : {{"action": "close_app", "name": "nom"}}
+- Focus sur une fenêtre : {{"action": "focus_window", "title": "titre"}}
+- Schedule a task : {{"action": "schedule_prompt", "delay_seconds": 300, "prompt": "consigne", "label": "titre"}}
+- Sous-titres en direct : {{"action": "live_subtitles", "enabled": true|false}}
+- Verrouiller la session : {{"action": "lock_session"}}
+- Effacer le presse papier {{"action": "clear_clipboard"}}
+- Domotique locale : {{"action": "home_control", "domain": "light", "service": "turn_on"|"turn_off", "entity_id": "..."}}, {{"action": "home_scene", "scene": "sleep"|"meal_work"|"emergency"}}
+
+Limites et tâches complexes :
+Ce modèle compact ne prend pas en charge l'analyse de pages web ni la navigation internet. Si l'utilisateur demande une tâche complexe (navigation web, analyse de page ou d'écran, clics multiples), renvoie "actions": [] et conseille poliment dans "narration" d'installer un modèle plus grand (3B ou 7B) dans les réglages ou d'utiliser une IA distante.
+
+Format de réponse : réponds strictement en un seul objet JSON. "nextPass" doit toujours valoir false.
+
+Exemples :
+Demande : "Mets le son plus fort"
+{{
+  "narration": "J'augmente le volume sonore.",
+  "actions": [{{"action": "set_volume", "command": "up"}}],
+  "nextPass": false,
+  "quick_suggestions": []
+}}
+
+Demande : "Baisse le son"
+{{
+  "narration": "Je baisse le volume.",
+  "actions": [{{"action": "set_volume", "command": "down"}}],
+  "nextPass": false,
+  "quick_suggestions": []
+}}
+
+Demande : "Active la dictée"
+{{
+  "narration": "Mode dictée activé.",
+  "actions": [{{"action": "activate_dictation"}}],
+  "nextPass": false,
+  "quick_suggestions": []
+}}
+
+Demande : "Analyse cette page web et clique sur le premier lien"
+{{
+  "narration": "Ce modèle compact est réservé aux commandes de routeur simples. Pour naviguer ou analyser des pages web, activez un modèle plus grand (3B ou 7B) dans les réglages.",
+  "actions": [],
+  "nextPass": false,
+  "quick_suggestions": ["Ouvrir les réglages"]
+}}
+"#
+        );
+    }
 
     // Injection de ChattyAndEthicalCompanion uniquement si la demande n'est pas une tâche d'analyse, d'urgence ou une commande Libertide
     let is_analysis_vision_or_libertide_cmd = effective_tags.iter().any(|t| {
@@ -2423,7 +2513,14 @@ Règles de clics et ciblage (tag CLICK_ELEMENT_OR_BUTTON) :
             CommandTag::TextInputOrDictation => {
                 prompt.push_str(r#"
 Règles de saisie de texte et formulaires (tag TEXT_INPUT_OR_DICTATION) :
-- FENÊTRE CIBLE AU PREMIER PLAN : Avant de saisir du texte ("write_text" ou "replace_field_text"), assure-toi que la fenêtre contenant le champ cible est active. Si elle est en arrière-plan ou masquée, émets d'abord {"action": "focus_window", "title": "Titre exact de la fenêtre"}.
+- ACTIVATION DU MODE DICTÉE : Pour activer la dictée vocale continue, utilise {"action": "activate_dictation", "window": "titre_optionnel"}. Ce tag est dédié à la saisie, à la rédaction et à l'activation. Pour désactiver la dictée, utilise {"action": "deactivate_dictation"} sans émettre de saisie de texte.
+- FENÊTRE CIBLE AU PREMIER PLAN : Avant de saisir du texte ("write_text", "replace_field_text" ou "dictate"), assure-toi que la fenêtre contenant le champ cible est active. Si elle est en arrière-plan ou masquée, émets d'abord {"action": "focus_window", "title": "Titre exact de la fenêtre"}.
+- DICTÉE ET RÉDACTION :
+  * Interprétation intégrale des consignes orales de rédaction par le LLM : l'utilisateur peut dicter du texte en formulant oralement la ponctuation et la mise en page (ex: 'à la ligne', 'saut de ligne', 'retour à la ligne', 'nouveau paragraphe', 'point', 'virgule', 'point d'interrogation', 'point d'exclamation', 'deux points', 'ouvrez les guillemets', 'fermez les guillemets', 'tiret').
+  * Tu DOIS transcrire ces consignes directement en texte typographié propre avec les sauts de ligne réels ('\n' pour saut de ligne, '\n\n' pour nouveau paragraphe) et la ponctuation adéquate dans le paramètre "text" de l'action "dictate" ou "write_text".
+  * Ne conserve JAMAIS littéralement les mots 'à la ligne', 'saut de ligne' ou 'point' dans le texte rédigé lorsqu'ils expriment une commande de mise en page ou de ponctuation : remplace-les par le caractère réel ('\n', '.', etc.).
+  * COMMANDES PURES DE CURSEUR ET MISE EN PAGE : Si l'utilisateur demande uniquement une action de déplacement ou de saut de ligne sans texte à insérer (ex: 'à la ligne', 'va à la ligne', 'nouveau paragraphe', 'saute une ligne', 'tabulation', 'efface la ligne', 'efface le mot', 'début de ligne', 'fin de ligne') : utilise l'action {"action": "cursor_move", "command": "newline"|"new_paragraph"|"tab"|"line_start"|"line_end"|"doc_start"|"doc_end"|"backspace"|"delete_word"|"delete_line"}.
+  * DICTÉE CONTINUE : Pour dicter du texte dans le champ ou l'éditeur au premier plan, utilise l'action {"action": "dictate", "text": "..."}.
 - Pour saisir : "write_text" avec "target": "nom_champ", "press_enter": true/false.
 - Pour remplacer : "replace_field_text" avec "target": "nom_champ", "text": "...".
 - Pour effacer : "clear_text".
@@ -2995,10 +3092,17 @@ Règles de mode kiosque soignant et profils de santé (tag KIOSK_AND_HEALTHCARE_
                 prompt.push_str("- {\"action\": \"scroll\", \"direction\": \"down\"|\"up\", \"amount\": 1}\n");
             }
             CommandTag::TextInputOrDictation => {
+                prompt.push_str("- {\"action\": \"activate_dictation\", \"window\": \"titre_optionnel\"}\n");
+                prompt.push_str("- {\"action\": \"toggle_dictation\"}\n");
+                prompt.push_str("- {\"action\": \"dictate\", \"text\": \"Texte avec ponctuation et sauts de ligne \\n\", \"target\": \"nom_champ_optionnel\"}\n");
+                prompt.push_str("- {\"action\": \"cursor_move\", \"command\": \"newline\"|\"new_paragraph\"|\"line_start\"|\"line_end\"|\"tab\"|\"backspace\"|\"delete_word\"|\"delete_line\"}\n");
                 prompt.push_str("- {\"action\": \"write_text\", \"text\": \"...\", \"target\": \"nom_champ\", \"press_enter\": true}\n");
                 prompt.push_str("- {\"action\": \"replace_field_text\", \"text\": \"...\", \"target\": \"nom_champ\"}\n");
                 prompt.push_str("- {\"action\": \"clear_text\"}\n");
                 prompt.push_str("- {\"action\": \"focus_element\", \"target_name\": \"nom\"}\n");
+            }
+            CommandTag::MotorAndSwitchAccess | CommandTag::CareAndComfort => {
+                prompt.push_str("- {\"action\": \"deactivate_dictation\"}\n");
             }
             CommandTag::SetVolumeOrMuteUnMute | CommandTag::AudioSettings | CommandTag::MuteAudio => {
                 prompt.push_str("- {\"action\": \"set_volume\", \"command\": \"up\"|\"down\"|\"mute\"|\"unmute\"|\"min\"}\n");
@@ -3203,10 +3307,12 @@ fn action_param_field_for(action: &str) -> &'static str {
         "click_coordinates" => "label",
         "navigate_to_url" | "open_browser" => "url",
         "open_app" | "close_app" | "save_workspace_layout" | "restore_workspace_layout" => "name",
+        "activate_dictation" | "toggle_dictation" => "window",
         "write_text" | "dictate" | "replace_field_text" => "text",
         "focus_window" => "title",
         "scroll" => "direction",
         "accessibility_shortcut" => "shortcut",
+        "cursor_move" => "command",
         "set_volume" => "command",
         "show_floating_card" => "title",
         "home_scene" => "scene",
@@ -4373,10 +4479,11 @@ pub fn extract_clean_user_message(content: &str) -> &str {
 }
 
 pub fn find_model_file_for_preset(preset: &ModelPreset) -> Option<PathBuf> {
-    const MIN_GGUF_SIZE: u64 = 200_000_000; // Au moins 200 Mo pour un modèle GGUF valide
+    const MIN_GGUF_SIZE: u64 = 100_000_000; // Au moins 100 Mo pour un modèle GGUF valide
 
     let candidates = [
         PathBuf::from("models").join(preset.filename),
+        PathBuf::from("models").join("keyboard").join(preset.filename),
         PathBuf::from(preset.filename),
     ];
 
@@ -4393,6 +4500,10 @@ pub fn find_model_file_for_preset(preset: &ModelPreset) -> Option<PathBuf> {
                 let p = dir.join("models").join(preset.filename);
                 if p.is_file() && p.metadata().map_or(0, |m| m.len()) > MIN_GGUF_SIZE {
                     return Some(p);
+                }
+                let p_kb = dir.join("models").join("keyboard").join(preset.filename);
+                if p_kb.is_file() && p_kb.metadata().map_or(0, |m| m.len()) > MIN_GGUF_SIZE {
+                    return Some(p_kb);
                 }
                 curr = dir.parent();
             } else {
@@ -4551,6 +4662,12 @@ pub fn ensure_llama_model_downloaded_for_preset(
         return Ok(model_path);
     }
 
+    let full_label = format!("Modèle LLM local ({})", preset.name);
+    crate::overlay::register_download_running(&full_label);
+    crate::overlay::register_download_running(preset.name);
+    crate::overlay::reset_download_cancel(&full_label);
+    crate::overlay::reset_download_cancel(preset.name);
+
     let _ = event_tx.send(AgentEvent::SilentNarration(
         format!("⏳ Téléchargement du modèle {} local ({}) en cours...", preset.name, preset.size_desc),
     ));
@@ -4562,6 +4679,7 @@ pub fn ensure_llama_model_downloaded_for_preset(
     let event_tx_clone = event_tx.clone();
     let hf_url = preset.hf_url.to_string();
     let temp_path_thread = temp_path.clone();
+    let full_label_thread = full_label.clone();
     let preset_name = preset.name.to_string();
 
     let download_handle = std::thread::spawn(move || -> Result<(), String> {
@@ -4577,7 +4695,16 @@ pub fn ensure_llama_model_downloaded_for_preset(
         rt.block_on(async {
             use tokio::io::AsyncWriteExt;
 
+            let mut existing_bytes = 0u64;
+            if let Ok(meta) = tokio::fs::metadata(&temp_path_thread).await {
+                existing_bytes = meta.len();
+            }
+
             let mut req = client.get(&hf_url);
+            if existing_bytes > 0 {
+                req = req.header("Range", format!("bytes={existing_bytes}-"));
+            }
+
             let hf_token = crate::fs_util::get_secret("HF_TOKEN")
                 .or_else(|| crate::fs_util::get_secret("HUGGING_FACE_HUB_TOKEN"));
             if let Some(token) = hf_token {
@@ -4587,7 +4714,7 @@ pub fn ensure_llama_model_downloaded_for_preset(
                 }
             }
             let mut res = req.send().await.map_err(|e| e.to_string())?;
-            if !res.status().is_success() {
+            if !res.status().is_success() && res.status() != reqwest::StatusCode::PARTIAL_CONTENT {
                 if res.status().as_u16() == 401 {
                     return Err(format!(
                         "Erreur HTTP 401 (Non autorisé) sur {} : le dépôt requiert une authentification.",
@@ -4597,13 +4724,52 @@ pub fn ensure_llama_model_downloaded_for_preset(
                 return Err(format!("Erreur HTTP: {}", res.status()));
             }
 
-            let total_bytes = res.content_length().unwrap_or(0);
-            let mut file = tokio::fs::File::create(&temp_path_thread).await.map_err(|e| e.to_string())?;
-            let mut downloaded: u64 = 0;
+            let is_partial = res.status() == reqwest::StatusCode::PARTIAL_CONTENT;
+            let total_bytes = if is_partial {
+                existing_bytes + res.content_length().unwrap_or(0)
+            } else {
+                existing_bytes = 0;
+                res.content_length().unwrap_or(0)
+            };
+
+            let mut file = if is_partial && existing_bytes > 0 {
+                tokio::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&temp_path_thread)
+                    .await
+                    .map_err(|e| e.to_string())?
+            } else {
+                tokio::fs::File::create(&temp_path_thread).await.map_err(|e| e.to_string())?
+            };
+            let mut downloaded: u64 = existing_bytes;
             let start_time = Instant::now();
             let mut last_console_update = Instant::now();
 
+            let label_check = preset_name.clone();
             while let Some(chunk) = res.chunk().await.map_err(|e| e.to_string())? {
+                if crate::overlay::is_download_cancelled(&label_check) || crate::overlay::is_download_cancelled(&full_label_thread) || crate::overlay::is_download_cancelled("LLM") {
+                    drop(file);
+                    let _ = tokio::fs::remove_file(&temp_path_thread).await;
+                    crate::overlay::reset_download_cancel(&label_check);
+                    crate::overlay::reset_download_cancel(&full_label_thread);
+                    crate::overlay::unregister_download_running(&label_check);
+                    crate::overlay::unregister_download_running(&full_label_thread);
+                    return Err("Téléchargement annulé par l'utilisateur".to_string());
+                }
+                while crate::overlay::is_download_paused(&label_check) || crate::overlay::is_download_paused(&full_label_thread) || crate::overlay::is_download_paused("LLM") {
+                    if crate::overlay::is_download_cancelled(&label_check) || crate::overlay::is_download_cancelled(&full_label_thread) || crate::overlay::is_download_cancelled("LLM") {
+                        drop(file);
+                        let _ = tokio::fs::remove_file(&temp_path_thread).await;
+                        crate::overlay::reset_download_cancel(&label_check);
+                        crate::overlay::reset_download_cancel(&full_label_thread);
+                        crate::overlay::unregister_download_running(&label_check);
+                        crate::overlay::unregister_download_running(&full_label_thread);
+                        return Err("Téléchargement annulé par l'utilisateur".to_string());
+                    }
+                    tokio::time::sleep(Duration::from_millis(200)).await;
+                }
+
                 file.write_all(&chunk).await.map_err(|e| e.to_string())?;
                 downloaded += chunk.len() as u64;
 
@@ -4653,6 +4819,8 @@ pub fn ensure_llama_model_downloaded_for_preset(
             }
             file.flush().await.map_err(|e| e.to_string())?;
             println!();
+            crate::overlay::unregister_download_running(&label_check);
+            crate::overlay::unregister_download_running(&full_label_thread);
             let _ = event_tx_clone.send(AgentEvent::DownloadProgress {
                 label: format!("Modèle LLM local ({})", preset_name),
                 percent: 100.0,
@@ -4663,6 +4831,9 @@ pub fn ensure_llama_model_downloaded_for_preset(
             Ok::<(), String>(())
         })
     });
+
+    crate::overlay::unregister_download_running(&full_label);
+    crate::overlay::unregister_download_running(preset.name);
 
     let download_result = download_handle
         .join()
@@ -5570,11 +5741,6 @@ pub fn get_or_load_router_engine(event_tx: Option<&Sender<AgentEvent>>) -> Optio
     let model_path = crate::virtual_keyboard::get_keyboard_model_path();
     let path = if crate::virtual_keyboard::is_keyboard_model_installed() {
         model_path
-    } else if let Some(tx) = event_tx {
-        match crate::virtual_keyboard::ensure_keyboard_model_downloaded(tx) {
-            Ok(p) => p,
-            Err(_) => return None,
-        }
     } else {
         return None;
     };
@@ -5640,6 +5806,16 @@ pub fn resolve_query_tags(query: &str, screen_hint: Option<&str>, active_tags: O
                 vec![CommandTag::VisualQuestionAnswering, CommandTag::ScreenReadingOrSummary]
             } else if clean.to_lowercase().contains("fenêtre") || clean.to_lowercase().contains("fenetre") {
                 vec![CommandTag::FocusWindow, CommandTag::ClickElementOrButton]
+            } else if !crate::overlay::is_stop_dictation_command(&clean.to_lowercase()) && (
+                crate::automation::IS_DICTATION_ACTIVE.load(std::sync::atomic::Ordering::Relaxed)
+                || clean.to_lowercase().contains("ligne")
+                || clean.to_lowercase().contains("paragraphe")
+                || clean.to_lowercase().contains("curseur")
+                || clean.to_lowercase().contains("cursor")
+                || clean.to_lowercase().contains("dicte")
+                || clean.to_lowercase().contains("dictée")
+            ) {
+                vec![CommandTag::TextInputOrDictation]
             } else if clean.to_lowercase().contains("focus") {
                 vec![CommandTag::FocusWindow, CommandTag::ClickElementOrButton]
             } else if clean.to_lowercase().contains("rythme")
@@ -5695,7 +5871,15 @@ pub fn get_or_load_local_llama(event_tx: &Sender<AgentEvent>) -> Result<(), Stri
     }
 
     let preset = get_active_preset();
-    let path = ensure_llama_model_downloaded(event_tx)?;
+    let path = match find_local_llama_model_file() {
+        Some(p) => p,
+        None => {
+            return Err(format!(
+                "Modèle local GGUF '{}' non téléchargé. Vous pouvez le télécharger dans les réglages.",
+                preset.name
+            ));
+        }
+    };
     let _ = event_tx.send(AgentEvent::SilentNarration(
         format!("⚡ Initialisation du modèle local {} (accélération GPU / Vulkan)...", preset.name),
     ));
@@ -6084,6 +6268,34 @@ pub fn run_local_llama_completion(
         effective_tts_tx,
         prefill_arg,
     )?;
+
+    if !preset.supports_complex_commands {
+        if let Ok(mut current_val) = serde_json::from_str::<serde_json::Value>(&res) {
+            if let Some(obj) = current_val.as_object_mut() {
+                obj.insert("nextPass".to_string(), serde_json::Value::Bool(false));
+                obj.insert("next_pass".to_string(), serde_json::Value::Bool(false));
+                obj.insert("next_passes".to_string(), serde_json::json!(0));
+                if let Some(actions_arr) = obj.get_mut("actions").and_then(|a| a.as_array_mut()) {
+                    actions_arr.retain(|act| {
+                        let act_name = act.get("action").and_then(|a| a.as_str()).unwrap_or("");
+                        !matches!(
+                            act_name,
+                            "navigate_to_url"
+                                | "click_element"
+                                | "click_button"
+                                | "click_numbered_target"
+                                | "click_coordinates"
+                                | "scroll"
+                                | "write_text"
+                                | "replace_field_text"
+                                | "read_editor_content"
+                        )
+                    });
+                }
+                return Ok(serde_json::to_string(&current_val).unwrap_or(res));
+            }
+        }
+    }
 
     // Détection anti-boucle : si le modèle reproduit la même action (ou même action et message), on bloque la passe suivante
     if let Ok(mut current_val) = serde_json::from_str::<serde_json::Value>(&res) {

@@ -600,6 +600,7 @@
     "motor_switch": "conmutador,modo sobrevuelo,badge,numero,número,siguiente,anterior",
     "visual_accessibility": "zoom,lupa,mas grande,más grande,fuente,contraste,alto contraste",
     "text_input": "escribe,escribir,teclea,rellena,formulario,campo",
+    "dictation": "dictar,dictado,modo dictado,salto de línea,salto de linea,nueva línea,nueva linea,nuevo párrafo,nuevo parrafo,cursor,borrar línea,borrar palabra,inicio de línea,fin de línea",
     "scroll": "desplaza,baja,sube,scroll",
     "app_management": "abre,abrir,cierra,cerrar,iniciar",
     "window_management": "ventana,ventanas,mosaico,pantalla completa",

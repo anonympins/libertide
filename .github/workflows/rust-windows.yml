@@ -119,41 +119,192 @@ jobs:
       - name: Build optimized release executable
         run: cargo build --release --target x86_64-pc-windows-msvc --features vulkan
 
+      - name: Sign Windows binary (Authenticode)
+        if: env.WINDOWS_CERTIFICATE_BASE64 != ''
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE_BASE64: ${{ secrets.WINDOWS_CERTIFICATE_BASE64 }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          Write-Host "Exportation temporaire du certificat de signature..."
+          $certPath = "$env:TEMP\signing_cert.pfx"
+          [IO.File]::WriteAllBytes($certPath, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE_BASE64))
+
+          $exePath = "C:/t/x86_64-pc-windows-msvc/release/libertide.exe"
+          Write-Host "Signature de $exePath avec SignTool..."
+          & signtool.exe sign /f $certPath `
+            /p $env:WINDOWS_CERTIFICATE_PASSWORD `
+            /tr "http://timestamp.digicert.com" `
+            /td sha256 `
+            /fd sha256 `
+            $exePath
+
+          Remove-Item -Force $certPath
+          Write-Host "Signature Authenticode terminee avec succes."
+
       - name: Prepare distribution package
         shell: pwsh
         run: |
+          $ErrorActionPreference = "Continue"
+          if (Test-Path dist) { Remove-Item -Recurse -Force dist }
           New-Item -ItemType Directory -Force -Path dist
           Copy-Item "C:/t/x86_64-pc-windows-msvc/release/libertide.exe" dist/
 
-          # 1. Copier toutes les DLLs présentes dans le répertoire release (ort, DirectML, ggml/llama, etc.)
-          Get-ChildItem -Path "C:/t/x86_64-pc-windows-msvc/release" -Filter "*.dll" -File -ErrorAction SilentlyContinue | ForEach-Object {
-            Copy-Item $_.FullName dist/ -Force
+          # 0. Embarquer les redistribuables MSVC CRT et OpenMP directement (App-local deployment)
+          $redistSearch = @($env:VCToolsRedistDir, "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Redist\MSVC") | Where-Object { $_ -and (Test-Path $_) }
+          if ($redistSearch) {
+            $crtDlls = Get-ChildItem -Path $redistSearch[0] -Recurse -Filter "*.dll" -File -ErrorAction SilentlyContinue | Where-Object {
+              $_.FullName -match "x64.*Microsoft\.VC.*\.(CRT|OpenMP)"
+            }
+            foreach ($dll in $crtDlls) {
+              Write-Host "Inclusion redist VC++: $($dll.Name)"
+              Copy-Item $dll.FullName dist/ -Force
+            }
           }
 
-          # 2. Récupérer DirectML.dll et onnxruntime*.dll s'ils ont été déposés dans l'arbre de build
-          Get-ChildItem -Path "C:\t" -Include "DirectML.dll","onnxruntime*.dll" -Recurse -File -ErrorAction SilentlyContinue | ForEach-Object {
+          # 0. Ajouter un script de lancement robuste avec diagnostic en cas d'erreur
+          $debloquerBat = @(
+            '@echo off',
+            'setlocal enabledelayedexpansion',
+            'cd /d "%~dp0"',
+            'title Libertide Launcher',
+            'echo Deblocage des fichiers telecharges (libertide.exe et DLLs)...',
+            'powershell.exe -NoProfile -ExecutionPolicy Bypass -Command "Get-ChildItem -Path ''%~dp0'' -Recurse | Unblock-File" >nul 2>&1',
+            'echo Lancement de libertide...',
+            '"%~dp0libertide.exe" %*',
+            'set EXIT_CODE=%ERRORLEVEL%',
+            'if not "%EXIT_CODE%"=="0" (',
+            '  echo.',
+            '  echo [ERREUR] Libertide s''est arrete avec le code d''erreur: %EXIT_CODE%',
+            '  echo Verifiez que les redistribuables Visual C++ 2015-2022 (x64) sont bien installes.',
+            '  pause',
+            ')',
+            'exit /b 0'
+          )
+          Set-Content -Path "dist/run-libertide.bat" -Value $debloquerBat -Encoding ascii
+
+          # 1. Copier TOUTES les DLLs produites dans l'arbre de build (llama, ggml, DirectML, ort, etc.)
+          Get-ChildItem -Path "C:\t" -Recurse -File -ErrorAction SilentlyContinue | Where-Object {
+            $_.Extension -eq ".dll" -and $_.FullName -notmatch "\\incremental\\"
+          } | ForEach-Object {
             if (-not (Test-Path "dist/$($_.Name)")) {
+              Write-Host "Inclusion DLL: $($_.Name) (depuis $($_.FullName))"
               Copy-Item $_.FullName dist/ -Force
             }
           }
 
-          # 3. Embarquer le loader Vulkan (vulkan-1.dll) depuis le SDK installé si nécessaire
-          $vulkanDll = if ($env:VK_SDK_PATH) { "$env:VK_SDK_PATH\Bin\vulkan-1.dll" } else { (Get-ChildItem -Path "C:\VulkanSDK" -Filter "vulkan-1.dll" -Recurse -ErrorAction SilentlyContinue | Select-Object -First 1).FullName }
-          if ($vulkanDll -and (Test-Path $vulkanDll)) {
-            Copy-Item $vulkanDll dist/ -Force -ErrorAction SilentlyContinue
+          # 3. Embarquer le loader Vulkan (vulkan-1.dll) aux côtés de l'exécutable
+          $vulkanDll = $null
+          $vulkanSearchDirs = @($env:VK_SDK_PATH, $env:VULKAN_SDK, "C:\VulkanSDK", "C:\Windows\System32") | Where-Object { $_ -and (Test-Path $_) }
+          foreach ($dir in $vulkanSearchDirs) {
+            $candidate = Get-ChildItem -Path $dir -Filter "vulkan-1.dll" -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($candidate) {
+              $vulkanDll = $candidate.FullName
+              break
+            }
+          }
+
+          if ($vulkanDll) {
+            Write-Host "Inclusion du loader Vulkan depuis: $vulkanDll"
+            Copy-Item $vulkanDll "dist/vulkan-1.dll" -Force
+          } else {
+            Write-Warning "vulkan-1.dll introuvable sur le runner !"
           }
 
           # 4. Copier les bibliothèques Sherpa
           $sherpaLib = Get-ChildItem -Path "$env:LOCALAPPDATA\sherpa-rs" -Recurse -Directory -Filter "lib" -ErrorAction SilentlyContinue | Select-Object -First 1
-          if ($sherpaLib) {
+          if ($sherpaLib -and (Test-Path $sherpaLib.FullName)) {
             Copy-Item "$($sherpaLib.FullName)\*.dll" dist/ -ErrorAction SilentlyContinue
           }
+
           if (Test-Path README.md) { Copy-Item README.md dist/ }
           if (Test-Path LICENSE) { Copy-Item LICENSE dist/ }
           # Exclusion stricte des modèles neuronaux volumineux
           if (Test-Path dist/models) { Remove-Item -Recurse -Force dist/models }
           Get-ChildItem -Path dist -Include "*.onnx","*.bin","*.gguf","*.tflite","*.tar.bz2","*.tmp" -Recurse -ErrorAction SilentlyContinue | Remove-Item -Force
-          Compress-Archive -Path dist/* -DestinationPath "libertide-windows-x64.zip"
+
+          Write-Host "Contenu final du paquet dist :"
+          Get-ChildItem -Path dist | Select-Object Name, Length
+          Compress-Archive -Path dist/* -DestinationPath "libertide-windows-x64.zip" -Force
+
+      - name: Build MSI installer with WiX Toolset
+        shell: pwsh
+        run: |
+          $wixDir = "C:\Program Files (x86)\WiX Toolset v3.11\bin"
+          if (-not (Test-Path "$wixDir\candle.exe")) {
+            Write-Warning "WiX Toolset v3 non detecte dans le chemin standard."
+            exit 0
+          }
+          $env:PATH = "$wixDir;$env:PATH"
+
+          # Generer le descripteur de fichiers WiX
+          & heat.exe dir "dist" -cg AppComponents -dr INSTALLFOLDER -gg -scom -sfrag -srd -var "var.SourceDir" -out "dist_files.wxs"
+
+          # Creer le fichier Product.wxs principal
+          $productWxs = @'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+            <Product Id="*" Name="Libertide" Language="1036" Version="1.0.0.0" Manufacturer="Libertide" UpgradeCode="e71b2d35-3b9e-4c74-9844-48f5e71412d0">
+              <Package InstallerVersion="301" Compressed="yes" InstallScope="perMachine" Platform="x64" />
+              <MajorUpgrade DowngradeErrorMessage="Une version plus recente de Libertide est deja installee." />
+              <MediaTemplate EmbedCab="yes" />
+
+              <Directory Id="TARGETDIR" Name="SourceDir">
+                <Directory Id="ProgramFiles64Folder">
+                  <Directory Id="INSTALLFOLDER" Name="Libertide" />
+                </Directory>
+                <Directory Id="ProgramMenuFolder">
+                  <Directory Id="ApplicationProgramsFolder" Name="Libertide" />
+                </Directory>
+              </Directory>
+
+              <DirectoryRef Id="ApplicationProgramsFolder">
+                <Component Id="ApplicationShortcut" Guid="b483c66f-4a0b-4813-94c0-43513a89e927">
+                  <Shortcut Id="ApplicationStartMenuShortcut"
+                            Name="Libertide"
+                            Description="Libertide AI Assistant"
+                            Target="[INSTALLFOLDER]libertide.exe"
+                            WorkingDirectory="INSTALLFOLDER" />
+                  <RemoveFolder Id="CleanUpShortCut" Directory="ApplicationProgramsFolder" On="uninstall" />
+                  <RegistryValue Root="HKCU" Key="Software\Libertide" Name="installed" Type="integer" Value="1" KeyPath="yes" />
+                </Component>
+              </DirectoryRef>
+
+              <Feature Id="ProductFeature" Title="Libertide" Level="1">
+                <ComponentGroupRef Id="AppComponents" />
+                <ComponentRef Id="ApplicationShortcut" />
+              </Feature>
+            </Product>
+          </Wix>
+          '@
+          Set-Content -Path "Product.wxs" -Value $productWxs -Encoding utf8
+
+          # Preparation et compilation WiX
+          if (Test-Path obj) { Remove-Item -Recurse -Force obj }
+          New-Item -ItemType Directory -Force -Path obj | Out-Null
+          & candle.exe -arch x64 -dSourceDir="dist" Product.wxs -out obj\Product.wixobj
+          & candle.exe -arch x64 -dSourceDir="dist" dist_files.wxs -out obj\dist_files.wixobj
+          & light.exe -sval -ext WixUIExtension obj\Product.wixobj obj\dist_files.wixobj -out "libertide-x64-installer.msi"
+
+          Write-Host "Installeur MSI genere avec succes : libertide-x64-installer.msi"
+
+      - name: Sign MSI installer (Authenticode)
+        if: env.WINDOWS_CERTIFICATE_BASE64 != '' && hashFiles('libertide-x64-installer.msi') != ''
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE_BASE64: ${{ secrets.WINDOWS_CERTIFICATE_BASE64 }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          $certPath = "$env:TEMP\signing_cert.pfx"
+          [IO.File]::WriteAllBytes($certPath, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE_BASE64))
+          & signtool.exe sign /f $certPath `
+            /p $env:WINDOWS_CERTIFICATE_PASSWORD `
+            /tr "http://timestamp.digicert.com" `
+            /td sha256 `
+            /fd sha256 `
+            "libertide-x64-installer.msi"
+          Remove-Item -Force $certPath
+          Write-Host "Signature du fichier MSI effectuee."
 
       - name: Prune target directory before caching
         shell: pwsh
@@ -166,17 +317,21 @@ jobs:
           Get-ChildItem -Path "C:\t" -Directory -Filter "incremental" -Recurse -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force
           Write-Host "Nettoyage terminé."
 
-      - name: Upload build artifact
+      - name: Upload build artifacts (ZIP & MSI)
         uses: actions/upload-artifact@v4
         with:
           name: libertide-windows-x64
-          path: libertide-windows-x64.zip
+          path: |
+            libertide-windows-x64.zip
+            libertide-x64-installer.msi
           if-no-files-found: error
 
       - name: Create GitHub Release
         if: startsWith(github.ref, 'refs/tags/') && github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
-          files: libertide-windows-x64.zip
+          files: |
+            libertide-windows-x64.zip
+            libertide-x64-installer.msi
           fail_on_unmatched_files: false
           token: ${{ secrets.GITHUB_TOKEN }}

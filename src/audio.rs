@@ -1271,6 +1271,8 @@ fn ensure_model_downloaded(event_tx: &Sender<AgentEvent>) -> Result<PathBuf, Str
     }
 
     let url = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin";
+    crate::overlay::register_download_running("Whisper");
+    crate::overlay::reset_download_cancel("Whisper");
     let _ = event_tx.send(AgentEvent::SilentNarration(
         "⏳ Téléchargement du modèle vocal Whisper (148 Mo) en arrière-plan...".into(),
     ));
@@ -1282,18 +1284,62 @@ fn ensure_model_downloaded(event_tx: &Sender<AgentEvent>) -> Result<PathBuf, Str
 
     rt.block_on(async {
         use tokio::io::AsyncWriteExt;
+        let mut existing_bytes = 0u64;
+        if let Ok(meta) = tokio::fs::metadata(&temp_path_clone).await {
+            existing_bytes = meta.len();
+        }
+
         let client = reqwest::Client::new();
-        let mut res = client.get(url).send().await.map_err(|e| e.to_string())?;
-        if !res.status().is_success() {
+        let mut req = client.get(url);
+        if existing_bytes > 0 {
+            req = req.header("Range", format!("bytes={existing_bytes}-"));
+        }
+        let mut res = req.send().await.map_err(|e| e.to_string())?;
+        if !res.status().is_success() && res.status() != reqwest::StatusCode::PARTIAL_CONTENT {
             return Err(format!("Erreur HTTP: {}", res.status()));
         }
-        let total_bytes = res.content_length().unwrap_or(0);
-        let mut file = tokio::fs::File::create(&temp_path_clone).await.map_err(|e| e.to_string())?;
-        let mut downloaded: u64 = 0;
+
+        let is_partial = res.status() == reqwest::StatusCode::PARTIAL_CONTENT;
+        let total_bytes = if is_partial {
+            existing_bytes + res.content_length().unwrap_or(0)
+        } else {
+            existing_bytes = 0;
+            res.content_length().unwrap_or(0)
+        };
+
+        let mut file = if is_partial && existing_bytes > 0 {
+            tokio::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&temp_path_clone)
+                .await
+                .map_err(|e| e.to_string())?
+        } else {
+            tokio::fs::File::create(&temp_path_clone).await.map_err(|e| e.to_string())?
+        };
+        let mut downloaded: u64 = existing_bytes;
         let start_time = Instant::now();
         let mut last_update = Instant::now();
 
         while let Some(chunk) = res.chunk().await.map_err(|e| e.to_string())? {
+            if crate::overlay::is_download_cancelled("Whisper") {
+                drop(file);
+                let _ = tokio::fs::remove_file(&temp_path_clone).await;
+                crate::overlay::reset_download_cancel("Whisper");
+                crate::overlay::unregister_download_running("Whisper");
+                return Err("Téléchargement annulé par l'utilisateur".to_string());
+            }
+            while crate::overlay::is_download_paused("Whisper") {
+                if crate::overlay::is_download_cancelled("Whisper") {
+                    drop(file);
+                    let _ = tokio::fs::remove_file(&temp_path_clone).await;
+                    crate::overlay::reset_download_cancel("Whisper");
+                    crate::overlay::unregister_download_running("Whisper");
+                    return Err("Téléchargement annulé par l'utilisateur".to_string());
+                }
+                tokio::time::sleep(Duration::from_millis(200)).await;
+            }
+
             file.write_all(&chunk).await.map_err(|e| e.to_string())?;
             downloaded += chunk.len() as u64;
 
@@ -1319,6 +1365,7 @@ fn ensure_model_downloaded(event_tx: &Sender<AgentEvent>) -> Result<PathBuf, Str
             }
         }
         file.flush().await.map_err(|e| e.to_string())?;
+        crate::overlay::unregister_download_running("Whisper");
         let total_mb = total_bytes as f32 / (1024.0 * 1024.0);
         let downloaded_mb = downloaded as f32 / (1024.0 * 1024.0);
         let _ = event_tx_clone.send(AgentEvent::DownloadProgress {
@@ -1331,6 +1378,7 @@ fn ensure_model_downloaded(event_tx: &Sender<AgentEvent>) -> Result<PathBuf, Str
         Ok::<(), String>(())
     })?;
 
+    crate::overlay::unregister_download_running("Whisper");
     std::fs::rename(&temp_path, &model_path).map_err(|e| format!("Échec renommage modèle GGML: {e}"))?;
     Ok(model_path)
 }
@@ -1399,7 +1447,68 @@ fn build_input_stream(
 // 5. Worker Audio : chargement asynchrone et boucle de traitement VAD
 // ============================================================================
 
+pub const WHISPER_HF_URL: &str = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin";
 static SHARED_WHISPER: Mutex<Option<Arc<Mutex<Option<WhisperEngine>>>>> = Mutex::new(None);
+static SHARED_IS_MODEL_READY: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
+
+pub fn is_whisper_model_installed() -> bool {
+    find_whisper_model_file().is_some()
+}
+
+pub fn delete_whisper_model() -> Result<(), String> {
+    if let Ok(g) = SHARED_WHISPER.lock() {
+        if let Some(arc) = g.as_ref() {
+            *arc.lock().unwrap() = None;
+        }
+    }
+    if let Ok(g) = SHARED_IS_MODEL_READY.lock() {
+        if let Some(arc) = g.as_ref() {
+            arc.store(false, Ordering::SeqCst);
+        }
+    }
+    if let Some(p) = find_whisper_model_file() {
+        std::fs::remove_file(&p).map_err(|e| format!("Erreur suppression Whisper: {e}"))?;
+        Ok(())
+    } else {
+        Err("Fichier modèle Whisper introuvable.".to_string())
+    }
+}
+
+pub fn load_whisper_model_sync(event_tx: &Sender<AgentEvent>) -> Result<(), String> {
+    if let Some(path) = find_whisper_model_file() {
+        match WhisperEngine::load(&path) {
+            Ok(m) => {
+                println!("[Whisper] Modèle Whisper chargé avec succès depuis {}", path.display());
+                if let Ok(g) = SHARED_WHISPER.lock() {
+                    if let Some(arc) = g.as_ref() {
+                        *arc.lock().unwrap() = Some(m);
+                    }
+                }
+                if let Ok(g) = SHARED_IS_MODEL_READY.lock() {
+                    if let Some(arc) = g.as_ref() {
+                        arc.store(true, Ordering::SeqCst);
+                    }
+                }
+                let _ = event_tx.send(AgentEvent::WhisperReady);
+                let _ = event_tx.send(AgentEvent::SilentNarration(
+                    "✅ Modèle Whisper prêt. Reconnaissance vocale disponible.".into(),
+                ));
+                Ok(())
+            }
+            Err(e) => Err(e.to_string()),
+        }
+    } else {
+        Err("Fichier modèle Whisper introuvable.".to_string())
+    }
+}
+
+pub fn trigger_whisper_download_and_init(event_tx: Sender<AgentEvent>) {
+    std::thread::spawn(move || {
+        if ensure_model_downloaded(&event_tx).is_ok() {
+            let _ = load_whisper_model_sync(&event_tx);
+        }
+    });
+}
 
 /// Transcrit directement un tampon d'échantillons audio PCM 16 kHz via l'instance Whisper locale
 pub fn transcribe_audio_samples(samples: &[f32]) -> Option<String> {
@@ -1486,6 +1595,9 @@ pub fn spawn_audio_worker(event_tx: Sender<AgentEvent>, _api_key: String) -> Sen
     if let Ok(mut g) = SHARED_WHISPER.lock() {
         *g = Some(Arc::clone(&whisper_instance));
     }
+    if let Ok(mut g) = SHARED_IS_MODEL_READY.lock() {
+        *g = Some(Arc::clone(&is_model_ready));
+    }
 
     // 1. Thread de chargement asynchrone : ne bloque pas l'affichage de l'interface
     {
@@ -1494,15 +1606,8 @@ pub fn spawn_audio_worker(event_tx: Sender<AgentEvent>, _api_key: String) -> Sen
         let is_model_ready = Arc::clone(&is_model_ready);
         let model_load_failed = Arc::clone(&model_load_failed);
         std::thread::spawn(move || {
-            let is_download_needed = find_whisper_model_file().is_none();
-            if is_download_needed {
-                let _ = event_tx.send(AgentEvent::SilentNarration(
-                    "⏳ Modèle vocal Whisper introuvable localement : initialisation du téléchargement...".into(),
-                ));
-            }
-
-            match ensure_model_downloaded(&event_tx) {
-                Ok(path) => match WhisperEngine::load(&path) {
+            if let Some(path) = find_whisper_model_file() {
+                match WhisperEngine::load(&path) {
                     Ok(m) => {
                         println!("[Whisper] Modèle Whisper chargé avec succès depuis {}", path.display());
                         *whisper_instance.lock().unwrap() = Some(m);
@@ -1519,14 +1624,9 @@ pub fn spawn_audio_worker(event_tx: Sender<AgentEvent>, _api_key: String) -> Sen
                             format!("❌ Erreur chargement Whisper : {err}"),
                         ));
                     }
-                },
-                Err(err) => {
-                    model_load_failed.store(true, Ordering::SeqCst);
-                    eprintln!("[Whisper] Modèle introuvable et échec de téléchargement: {err}");
-                    let _ = event_tx.send(AgentEvent::SilentNarration(
-                        format!("❌ Modèle Whisper indisponible : {err}"),
-                    ));
                 }
+            } else {
+                println!("[Whisper] Modèle vocal Whisper non présent sur le disque. Téléchargement manuel disponible dans les réglages.");
             }
         });
     }
