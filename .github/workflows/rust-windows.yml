@@ -151,14 +151,54 @@ jobs:
           Copy-Item "C:/t/x86_64-pc-windows-msvc/release/libertide.exe" dist/
 
           # 0. Embarquer les redistribuables MSVC CRT et OpenMP directement (App-local deployment)
-          $redistSearch = @($env:VCToolsRedistDir, "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Redist\MSVC") | Where-Object { $_ -and (Test-Path $_) }
-          if ($redistSearch) {
-            $crtDlls = Get-ChildItem -Path $redistSearch[0] -Recurse -Filter "*.dll" -File -ErrorAction SilentlyContinue | Where-Object {
-              $_.FullName -match "x64.*Microsoft\.VC.*\.(CRT|OpenMP)"
+          $vswhere = "${env:ProgramFiles(x86)}\Microsoft Visual Studio\Installer\vswhere.exe"
+          $vsPath = if (Test-Path $vswhere) {
+            & $vswhere -latest -products * -property installationPath
+          } else { $null }
+
+          $redistDirs = @(
+            $env:VCToolsRedistDir,
+            $(if ($vsPath) { "$vsPath\VC\Redist\MSVC" }),
+            "C:\Program Files\Microsoft Visual Studio\2022\Enterprise\VC\Redist\MSVC",
+            "C:\Program Files\Microsoft Visual Studio\2022\Community\VC\Redist\MSVC",
+            "C:\Program Files\Microsoft Visual Studio\2022\Professional\VC\Redist\MSVC",
+            "C:\Program Files\Microsoft Visual Studio\2022\BuildTools\VC\Redist\MSVC"
+          ) | Where-Object { $_ -and (Test-Path $_) }
+
+          $msvcDllNames = @(
+            "vcruntime140.dll",
+            "vcruntime140_1.dll",
+            "msvcp140.dll",
+            "msvcp140_1.dll",
+            "msvcp140_2.dll",
+            "msvcp140_atomic_wait.dll",
+            "msvcp140_codecvt_ids.dll",
+            "vcomp140.dll",
+            "concrt140.dll"
+          )
+
+          foreach ($dir in $redistDirs) {
+            $foundDlls = Get-ChildItem -Path $dir -Recurse -Filter "*.dll" -File -ErrorAction SilentlyContinue | Where-Object {
+              $_.FullName -match "x64" -and $_.FullName -match "Microsoft\.VC.*\.(CRT|OpenMP)" -and $_.FullName -notmatch "onecore" -and $_.FullName -notmatch "debug"
             }
-            foreach ($dll in $crtDlls) {
-              Write-Host "Inclusion redist VC++: $($dll.Name)"
-              Copy-Item $dll.FullName dist/ -Force
+            foreach ($dll in $foundDlls) {
+              if (-not (Test-Path "dist/$($dll.Name)")) {
+                Write-Host "Inclusion redist VC++ (depuis $($dll.FullName)): $($dll.Name)"
+                Copy-Item $dll.FullName dist/ -Force
+              }
+            }
+          }
+
+          $system32 = "$env:SystemRoot\System32"
+          foreach ($dllName in $msvcDllNames) {
+            if (-not (Test-Path "dist/$dllName")) {
+              $sysDll = Join-Path $system32 $dllName
+              if (Test-Path $sysDll) {
+                Write-Host "Inclusion redist VC++ (repli System32): $dllName"
+                Copy-Item $sysDll dist/ -Force
+              } else {
+                Write-Warning "Impossible de localiser $dllName dans les répertoires redist ou System32 !"
+              }
             }
           }
 

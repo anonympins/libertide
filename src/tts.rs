@@ -18,6 +18,206 @@ pub fn is_narration_allowed() -> bool {
     crate::automation::has_visual_disability()
 }
 
+/// Convertit les caractères non latins (cyrillique, grec, arabe, hébreu, kana japonais) en leur équivalent phonétique
+fn transliterate_non_latin(c: char) -> Option<&'static str> {
+    match c {
+        // Cyrillique
+        'а' | 'А' => Some("a"),
+        'б' | 'Б' => Some("b"),
+        'в' | 'В' => Some("v"),
+        'г' | 'Г' => Some("g"),
+        'д' | 'Д' => Some("d"),
+        'е' | 'Е' | 'э' | 'Э' => Some("e"),
+        'ё' | 'Ё' => Some("yo"),
+        'ж' | 'Ж' => Some("j"),
+        'з' | 'З' => Some("z"),
+        'и' | 'И' => Some("i"),
+        'й' | 'Й' => Some("y"),
+        'к' | 'К' => Some("k"),
+        'л' | 'Л' => Some("l"),
+        'м' | 'М' => Some("m"),
+        'н' | 'Н' => Some("n"),
+        'о' | 'О' => Some("o"),
+        'п' | 'П' => Some("p"),
+        'р' | 'Р' => Some("r"),
+        'с' | 'С' => Some("s"),
+        'т' | 'Т' => Some("t"),
+        'у' | 'У' => Some("ou"),
+        'ф' | 'Ф' => Some("f"),
+        'х' | 'Х' => Some("kh"),
+        'ц' | 'Ц' => Some("ts"),
+        'ч' | 'Ч' => Some("tch"),
+        'ш' | 'Ш' => Some("ch"),
+        'щ' | 'Щ' => Some("chtch"),
+        'ъ' | 'Ъ' | 'ь' | 'Ь' => Some(""),
+        'ы' | 'Ы' => Some("y"),
+        'ю' | 'Ю' => Some("you"),
+        'я' | 'Я' => Some("ya"),
+        // Cyrillique étendu (ukrainien, biélorusse, serbe, macédonien)
+        'і' | 'І' => Some("i"),
+        'ї' | 'Ї' => Some("yi"),
+        'є' | 'Є' => Some("ye"),
+        'ґ' | 'Ґ' => Some("g"),
+        'ў' | 'Ў' => Some("ou"),
+        'ј' | 'Ј' => Some("y"),
+        'љ' | 'Љ' => Some("ly"),
+        'њ' | 'Њ' => Some("ny"),
+        'ћ' | 'Ћ' => Some("tch"),
+        'џ' | 'Џ' => Some("dj"),
+        // Grec
+        'α' | 'Α' => Some("a"),
+        'β' | 'Β' => Some("v"),
+        'γ' | 'Γ' => Some("g"),
+        'δ' | 'Δ' => Some("d"),
+        'ε' | 'Ε' => Some("e"),
+        'ζ' | 'Ζ' => Some("z"),
+        'η' | 'Η' => Some("i"),
+        'θ' | 'Θ' => Some("th"),
+        'ι' | 'Ι' => Some("i"),
+        'κ' | 'Κ' => Some("k"),
+        'λ' | 'Λ' => Some("l"),
+        'μ' | 'Μ' => Some("m"),
+        'ν' | 'Ν' => Some("n"),
+        'ξ' | 'Ξ' => Some("x"),
+        'ο' | 'Ο' => Some("o"),
+        'π' | 'Π' => Some("p"),
+        'ρ' | 'Ρ' => Some("r"),
+        'σ' | 'Σ' | 'ς' => Some("s"),
+        'τ' | 'Τ' => Some("t"),
+        'υ' | 'Υ' => Some("y"),
+        'φ' | 'Φ' => Some("ph"),
+        'χ' | 'Χ' => Some("kh"),
+        'ψ' | 'Ψ' => Some("ps"),
+        'ω' | 'Ω' => Some("o"),
+        // Hébreu
+        'א' => Some("a"),
+        'ב' => Some("b"),
+        'ג' => Some("g"),
+        'ד' => Some("d"),
+        'ה' => Some("h"),
+        'ו' => Some("v"),
+        'ז' => Some("z"),
+        'ח' => Some("kh"),
+        'ט' => Some("t"),
+        'י' => Some("y"),
+        'כ' | 'ך' => Some("kh"),
+        'ל' => Some("l"),
+        'מ' | 'ם' => Some("m"),
+        'נ' | 'ן' => Some("n"),
+        'ס' => Some("s"),
+        'ע' => Some("a"),
+        'פ' | 'ף' => Some("f"),
+        'צ' | 'ץ' => Some("ts"),
+        'ק' => Some("k"),
+        'ר' => Some("r"),
+        'ש' => Some("ch"),
+        'ת' => Some("t"),
+        // Arabe
+        'ا' | 'أ' | 'إ' | 'آ' => Some("a"),
+        'ب' => Some("b"),
+        'ت' | 'ة' => Some("t"),
+        'ث' => Some("th"),
+        'ج' => Some("dj"),
+        'ح' => Some("h"),
+        'خ' => Some("kh"),
+        'د' => Some("d"),
+        'ذ' => Some("dh"),
+        'ر' => Some("r"),
+        'ز' => Some("z"),
+        'س' => Some("s"),
+        'ش' => Some("ch"),
+        'ص' => Some("s"),
+        'ض' => Some("d"),
+        'ط' => Some("t"),
+        'ظ' => Some("dh"),
+        'ع' => Some("a"),
+        'غ' => Some("gh"),
+        'ف' => Some("f"),
+        'ق' => Some("q"),
+        'ك' => Some("k"),
+        'ل' => Some("l"),
+        'م' => Some("m"),
+        'ن' => Some("n"),
+        'ه' => Some("h"),
+        'و' | 'ؤ' => Some("ou"),
+        'ي' | 'ى' | 'ئ' => Some("y"),
+        'ء' => Some(""),
+        // Syllabaire japonais (hiragana et katakana)
+        'あ' | 'ア' => Some("a"),
+        'い' | 'イ' => Some("i"),
+        'う' | 'ウ' => Some("ou"),
+        'え' | 'エ' => Some("e"),
+        'お' | 'オ' => Some("o"),
+        'か' | 'カ' => Some("ka"),
+        'き' | 'キ' => Some("ki"),
+        'く' | 'ク' => Some("kou"),
+        'け' | 'ケ' => Some("ke"),
+        'こ' | 'コ' => Some("ko"),
+        'さ' | 'サ' => Some("sa"),
+        'し' | 'シ' => Some("chi"),
+        'す' | 'ス' => Some("sou"),
+        'せ' | 'セ' => Some("se"),
+        'そ' | 'ソ' => Some("so"),
+        'た' | 'タ' => Some("ta"),
+        'ち' | 'チ' => Some("tchi"),
+        'つ' | 'ツ' => Some("tsou"),
+        'て' | 'テ' => Some("te"),
+        'と' | 'ト' => Some("to"),
+        'な' | 'ナ' => Some("na"),
+        'に' | 'ニ' => Some("ni"),
+        'ぬ' | 'ヌ' => Some("nou"),
+        'ね' | 'ネ' => Some("ne"),
+        'の' | 'ノ' => Some("no"),
+        'は' | 'ハ' => Some("ha"),
+        'ひ' | 'ヒ' => Some("hi"),
+        'ふ' | 'フ' => Some("fou"),
+        'へ' | 'ヘ' => Some("he"),
+        'ほ' | 'ホ' => Some("ho"),
+        'ま' | 'マ' => Some("ma"),
+        'み' | 'ミ' => Some("mi"),
+        'む' | 'ム' => Some("mou"),
+        'め' | 'メ' => Some("me"),
+        'も' | 'モ' => Some("mo"),
+        'や' | 'ヤ' => Some("ya"),
+        'ゆ' | 'ユ' => Some("you"),
+        'よ' | 'ヨ' => Some("yo"),
+        'ら' | 'ラ' => Some("ra"),
+        'り' | 'リ' => Some("ri"),
+        'る' | 'ル' => Some("rou"),
+        'れ' | 'レ' => Some("re"),
+        'ろ' | 'ロ' => Some("ro"),
+        'わ' | 'ワ' => Some("wa"),
+        'を' | 'ヲ' => Some("wo"),
+        'ん' | 'ン' => Some("n"),
+        'が' | 'ガ' => Some("ga"),
+        'ぎ' | 'ギ' => Some("gi"),
+        'ぐ' | 'グ' => Some("gou"),
+        'げ' | 'ゲ' => Some("ge"),
+        'ご' | 'ゴ' => Some("go"),
+        'ざ' | 'ザ' => Some("za"),
+        'じ' | 'ジ' => Some("ji"),
+        'ず' | 'ズ' => Some("zou"),
+        'ぜ' | 'ゼ' => Some("ze"),
+        'ぞ' | 'ゾ' => Some("zo"),
+        'だ' | 'ダ' => Some("da"),
+        'ぢ' | 'ヂ' => Some("dji"),
+        'づ' | 'ヅ' => Some("dzou"),
+        'で' | 'デ' => Some("de"),
+        'ど' | 'ド' => Some("do"),
+        'ば' | 'バ' => Some("ba"),
+        'び' | 'ビ' => Some("bi"),
+        'ぶ' | 'ブ' => Some("bou"),
+        'べ' | 'ベ' => Some("be"),
+        'ぼ' | 'ボ' => Some("bo"),
+        'ぱ' | 'パ' => Some("pa"),
+        'ぴ' | 'ピ' => Some("pi"),
+        'ぷ' | 'プ' => Some("pou"),
+        'ぺ' | 'ペ' => Some("pe"),
+        'ぽ' | 'ポ' => Some("po"),
+        _ => None,
+    }
+}
+
 /// Nettoie le texte Markdown/HTML et convertit les symboles en texte parlé naturel
 pub fn sanitize_for_tts(text: &str) -> String {
     // Normalisation préalable des caractères typographiques français et Unicode
@@ -123,6 +323,12 @@ pub fn sanitize_for_tts(text: &str) -> String {
             || ('\u{FE00}'..='\u{FE0F}').contains(&c)
         {
             result.push(' ');
+            i += 1;
+            continue;
+        }
+        // Translittération phonétique des alphabets non latins (cyrillique, grec)
+        if let Some(equiv) = transliterate_non_latin(c) {
+            result.push_str(equiv);
             i += 1;
             continue;
         }
@@ -1164,7 +1370,13 @@ impl NativeVoiceCloneBackend {
     }
 
     pub fn new_with_gender(gender: &str) -> Option<Self> {
-        let player = AudioPlayer::new_with_ducking(true).ok()?;
+        let player = match AudioPlayer::new_with_ducking(true) {
+            Ok(p) => p,
+            Err(e) => {
+                eprintln!("[TTS Native] AudioPlayer indisponible : {e}");
+                return None;
+            }
+        };
         let clean_gender = match gender.to_lowercase().as_str() {
             "ru" | "russian" | "russe" => "ru".to_string(),
             "zh" | "chinese" | "chinois" => "zh".to_string(),
@@ -1174,8 +1386,11 @@ impl NativeVoiceCloneBackend {
         };
         let model_dir = PathBuf::from("models").join("voice-clone").join(&clean_gender);
 
-        // Téléchargement automatique si aucun modèle ONNX n'est présent
-        let _ = ensure_voice_clone_model_for_gender(&model_dir, &clean_gender);
+        // Ne pas bloquer le démarrage : initialiser le moteur uniquement si les fichiers sont déjà présents
+        #[cfg(feature = "sherpa")]
+        let tts_engine = Self::create_engine(&model_dir);
+        #[cfg(not(feature = "sherpa"))]
+        let tts_engine = None;
 
         let reference_wav_path = std::env::var("VOICE_REFERENCE_WAV")
             .ok()
@@ -1190,11 +1405,6 @@ impl NativeVoiceCloneBackend {
                 }
                 None
             });
-
-        #[cfg(feature = "sherpa")]
-        let tts_engine = Self::create_engine(&model_dir);
-        #[cfg(not(feature = "sherpa"))]
-        let tts_engine = None;
 
         Some(Self {
             player,
@@ -1219,7 +1429,6 @@ impl NativeVoiceCloneBackend {
         if self.gender != clean {
             self.gender = clean;
             self.model_dir = PathBuf::from("models").join("voice-clone").join(&self.gender);
-            let _ = ensure_voice_clone_model_for_gender(&self.model_dir, &self.gender);
             #[cfg(feature = "sherpa")]
             {
                 self.tts_engine = Self::create_engine(&self.model_dir);
@@ -2198,9 +2407,6 @@ impl SystemTtsBackend for CompositeTtsBackend {
         if gender == VoiceGender::Clone && self.clone_backend.is_none() {
             self.clone_backend = HttpVoiceCloneBackend::new();
         }
-        if self.native_clone_backend.is_none() {
-            self.native_clone_backend = NativeVoiceCloneBackend::new_with_gender(target_gender);
-        }
         if let Some(ref mut nat) = self.native_clone_backend {
             nat.set_gender_str(target_gender);
         }
@@ -2318,7 +2524,7 @@ pub fn spawn_tts_worker(event_tx: StdSender<AgentEvent>, initial_voice: VoiceGen
         #[cfg(not(windows))]
         let system_backend = UnixTtsBackend::new(current_gender);
 
-        let init_native_backend = true;
+        let init_native_backend = false;
 
         let initial_gender_str = match current_gender {
             VoiceGender::Russian => "ru",
