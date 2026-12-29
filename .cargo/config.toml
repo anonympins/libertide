@@ -1,11 +1,15 @@
 [build]
-# Empêche l'injection d'instructions AVX/AVX2/FMA non supportées par les processeurs AMD anciens
-rustflags = ["-C", "target-cpu=x86-64", "-C", "target-feature=-avx,-avx2,-fma"]
+# Empêche l'injection d'instructions AVX/AVX2/FMA/F16C/SSE4 non supportées par les processeurs AMD anciens (ex: K10 / Llano)
+rustflags = ["-C", "target-cpu=x86-64", "-C", "target-feature=-avx,-avx2,-fma,-f16c,-sse4.1,-sse4.2"]
 
 [env]
 # Variables transmises aux scripts de compilation CMake (whisper.cpp et llama.cpp)
-CMAKE_ARGS = "-DLLAMA_AVX=OFF -DLLAMA_AVX2=OFF -DLLAMA_FMA=OFF -DWHISPER_AVX=OFF -DWHISPER_AVX2=OFF -DWHISPER_FMA=OFF"
+CMAKE_ARGS = "-DLLAMA_AVX=OFF -DLLAMA_AVX2=OFF -DLLAMA_FMA=OFF -DLLAMA_F16C=OFF -DLLAMA_NATIVE=OFF -DWHISPER_AVX=OFF -DWHISPER_AVX2=OFF -DWHISPER_FMA=OFF -DWHISPER_F16C=OFF -DWHISPER_NATIVE=OFF"
 LLAMA_AVX = "OFF"
 LLAMA_AVX2 = "OFF"
 LLAMA_FMA = "OFF"
+LLAMA_F16C = "OFF"
+LLAMA_NATIVE = "OFF"
 WHISPER_NO_AVX = "ON"
+WHISPER_F16C = "OFF"
+WHISPER_NATIVE = "OFF"

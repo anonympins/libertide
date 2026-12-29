@@ -1900,8 +1900,8 @@ fn main() -> eframe::Result<()> {
         attach_console_if_available();
         disable_crt_assertion_dialogs();
     }
-    logger::init_file_logger();
     fix_startup_working_directory();
+    logger::init_file_logger();
     crate::fs_util::init_secure_profile();
     load_keybindings();
     crate::autostart::register_vault_file_association();
