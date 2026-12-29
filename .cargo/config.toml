@@ -1,4 +1,4 @@
-[build]
+[target.'cfg(target_arch = "x86_64")']
 # Empêche l'injection d'instructions AVX/AVX2/FMA/F16C/SSE4 non supportées par les processeurs AMD anciens (ex: K10 / Llano)
 rustflags = ["-C", "target-cpu=x86-64", "-C", "target-feature=-avx,-avx2,-fma,-f16c,-sse4.1,-sse4.2"]
 
