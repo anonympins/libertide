@@ -1,15 +1,17 @@
-[target.'cfg(target_arch = "x86_64")']
-# Empêche l'injection d'instructions AVX/AVX2/FMA/F16C/SSE4 non supportées par les processeurs AMD anciens (ex: K10 / Llano)
-rustflags = ["-C", "target-cpu=x86-64", "-C", "target-feature=-avx,-avx2,-fma,-f16c,-sse4.1,-sse4.2"]
+# Configuration Cargo pour la prise en charge des deux variantes (standard Vulkan et compatibilité CPU)
 
-[env]
-# Variables transmises aux scripts de compilation CMake (whisper.cpp et llama.cpp)
-CMAKE_ARGS = "-DLLAMA_AVX=OFF -DLLAMA_AVX2=OFF -DLLAMA_FMA=OFF -DLLAMA_F16C=OFF -DLLAMA_NATIVE=OFF -DWHISPER_AVX=OFF -DWHISPER_AVX2=OFF -DWHISPER_FMA=OFF -DWHISPER_F16C=OFF -DWHISPER_NATIVE=OFF"
-LLAMA_AVX = "OFF"
-LLAMA_AVX2 = "OFF"
-LLAMA_FMA = "OFF"
-LLAMA_F16C = "OFF"
-LLAMA_NATIVE = "OFF"
-WHISPER_NO_AVX = "ON"
-WHISPER_F16C = "OFF"
-WHISPER_NATIVE = "OFF"
+[build]
+target-dir = "C:/t"
+
+[alias]
+# Variante standard (accélération GPU Vulkan et CPU x86-64 moderne)
+run-vulkan = "run --features vulkan,directml"
+build-vulkan = "build --release --features vulkan,directml"
+
+# Variante compatibilité (processeur ancien CPU pur, sans AVX, AVX2, FMA ni F16C)
+run-compat = "run --config target.'cfg(all())'.rustflags=[\"-C\",\"target-cpu=x86-64\",\"-C\",\"target-feature=-avx,-avx2,-fma,-f16c,-sse4.1,-sse4.2\"]"
+build-compat = "build --release --config target.'cfg(all())'.rustflags=[\"-C\",\"target-cpu=x86-64\",\"-C\",\"target-feature=-avx,-avx2,-fma,-f16c,-sse4.1,-sse4.2\"]"
+
+# Raccourcis de vérification rapide
+check-vulkan = "check --features vulkan,directml"
+check-compat = "check"

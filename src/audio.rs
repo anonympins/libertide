@@ -1165,20 +1165,19 @@ pub fn find_whisper_model_file() -> Option<PathBuf> {
 
     let model_names = ["ggml-base.bin", "ggml-tiny.bin"];
 
-    // 1. Racine du dépôt via CARGO_MANIFEST_DIR (infaillible lors du dev / cargo run)
-    let manifest_dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+    // 1. Dossier models local relatif
     for name in &model_names {
-        let p1 = manifest_dir.join("models").join(name);
-        if p1.is_file() && p1.metadata().map_or(0, |m| m.len()) > MIN_WHISPER_SIZE {
-            return Some(p1);
+        let p = PathBuf::from("models").join(name);
+        if p.is_file() && p.metadata().map_or(0, |m| m.len()) > MIN_WHISPER_SIZE {
+            return Some(p);
         }
-        let p2 = manifest_dir.join(name);
-        if p2.is_file() && p2.metadata().map_or(0, |m| m.len()) > MIN_WHISPER_SIZE {
-            return Some(p2);
+        let p_root = PathBuf::from(name);
+        if p_root.is_file() && p_root.metadata().map_or(0, |m| m.len()) > MIN_WHISPER_SIZE {
+            return Some(p_root);
         }
     }
 
-    // 2. Dossier de l'exécutable et ses parents (remonte depuis target/debug ou racine d'installation)
+    // 2. Dossier de l'exécutable et ses parents
     if let Ok(exe) = std::env::current_exe() {
         let mut curr = exe.parent();
         for _ in 0..6 {
@@ -1226,26 +1225,19 @@ pub fn find_whisper_model_file() -> Option<PathBuf> {
 }
 
 fn get_primary_models_dir() -> PathBuf {
-    let manifest_models = Path::new(env!("CARGO_MANIFEST_DIR")).join("models");
-    if manifest_models.parent().map_or(false, |p| p.exists()) {
-        manifest_models
-    } else if let Ok(exe) = std::env::current_exe() {
-        let mut curr = exe.parent();
-        for _ in 0..6 {
-            if let Some(dir) = curr {
-                let candidate = dir.join("models");
-                if candidate.is_dir() {
-                    return candidate;
-                }
-                curr = dir.parent();
-            } else {
-                break;
+    let p = PathBuf::from("models");
+    if std::fs::create_dir_all(&p).is_ok() {
+        return p;
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            let p_exe = parent.join("models");
+            if std::fs::create_dir_all(&p_exe).is_ok() {
+                return p_exe;
             }
         }
-        exe.parent().map(|p| p.join("models")).unwrap_or_else(|| PathBuf::from("models"))
-    } else {
-        PathBuf::from("models")
     }
+    PathBuf::from("models")
 }
 
 fn ensure_model_downloaded(event_tx: &Sender<AgentEvent>) -> Result<PathBuf, String> {
@@ -1261,41 +1253,65 @@ fn ensure_model_downloaded(event_tx: &Sender<AgentEvent>) -> Result<PathBuf, Str
         return Ok(model_path);
     }
 
-    // Nettoie un éventuel fichier tronqué ou corrompu
-    if model_path.exists() {
-        let _ = std::fs::remove_file(&model_path);
-    }
     let temp_path = target_dir.join("ggml-base.bin.tmp");
-    if temp_path.exists() {
-        let _ = std::fs::remove_file(&temp_path);
-    }
 
     let url = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin";
+    let full_label = "Modèle vocal Whisper".to_string();
     crate::overlay::register_download_running("Whisper");
+    crate::overlay::register_download_running(&full_label);
     crate::overlay::reset_download_cancel("Whisper");
+    crate::overlay::reset_download_cancel(&full_label);
+    crate::overlay::set_download_paused("Whisper", false);
+    crate::overlay::set_download_paused(&full_label, false);
+
     let _ = event_tx.send(AgentEvent::SilentNarration(
         "⏳ Téléchargement du modèle vocal Whisper (148 Mo) en arrière-plan...".into(),
     ));
     println!("[Whisper] Téléchargement de ggml-base.bin depuis Hugging Face...");
 
-    let rt = tokio::runtime::Runtime::new().map_err(|e| format!("Runtime tokio: {e}"))?;
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| format!("Runtime Tokio: {e}"))?;
     let event_tx_clone = event_tx.clone();
     let temp_path_clone = temp_path.clone();
+    let full_label_clone = full_label.clone();
 
-    rt.block_on(async {
+    let download_res = rt.block_on(async {
         use tokio::io::AsyncWriteExt;
         let mut existing_bytes = 0u64;
         if let Ok(meta) = tokio::fs::metadata(&temp_path_clone).await {
             existing_bytes = meta.len();
         }
 
-        let client = reqwest::Client::new();
+        let client = reqwest::Client::builder()
+            .user_agent("libertide/1.0 (https://github.com/libertide)")
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+
         let mut req = client.get(url);
         if existing_bytes > 0 {
             req = req.header("Range", format!("bytes={existing_bytes}-"));
         }
-        let mut res = req.send().await.map_err(|e| e.to_string())?;
+
+        let hf_token = crate::fs_util::get_secret("HF_TOKEN")
+            .or_else(|| crate::fs_util::get_secret("HUGGING_FACE_HUB_TOKEN"));
+        if let Some(token) = hf_token {
+            let t = token.trim();
+            if !t.is_empty() {
+                req = req.bearer_auth(t);
+            }
+        }
+
+        let mut res = req.send().await.map_err(|e| format!("Erreur réseau: {e}"))?;
         if !res.status().is_success() && res.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+            if res.status().as_u16() == 401 || res.status().as_u16() == 403 {
+                return Err(format!(
+                    "Erreur HTTP {} : accès refusé par Hugging Face ({})",
+                    res.status(),
+                    url
+                ));
+            }
             return Err(format!("Erreur HTTP: {}", res.status()));
         }
 
@@ -1313,34 +1329,46 @@ fn ensure_model_downloaded(event_tx: &Sender<AgentEvent>) -> Result<PathBuf, Str
                 .append(true)
                 .open(&temp_path_clone)
                 .await
-                .map_err(|e| e.to_string())?
+                .map_err(|e| format!("Ouverture fichier temporaire: {e}"))?
         } else {
-            tokio::fs::File::create(&temp_path_clone).await.map_err(|e| e.to_string())?
+            tokio::fs::File::create(&temp_path_clone)
+                .await
+                .map_err(|e| format!("Création fichier temporaire: {e}"))?
         };
         let mut downloaded: u64 = existing_bytes;
         let start_time = Instant::now();
         let mut last_update = Instant::now();
 
-        while let Some(chunk) = res.chunk().await.map_err(|e| e.to_string())? {
-            if crate::overlay::is_download_cancelled("Whisper") {
+        while let Some(chunk) = res.chunk().await.map_err(|e| format!("Lecture flux: {e}"))? {
+            if crate::overlay::is_download_cancelled("Whisper")
+                || crate::overlay::is_download_cancelled(&full_label_clone)
+            {
                 drop(file);
                 let _ = tokio::fs::remove_file(&temp_path_clone).await;
                 crate::overlay::reset_download_cancel("Whisper");
+                crate::overlay::reset_download_cancel(&full_label_clone);
                 crate::overlay::unregister_download_running("Whisper");
+                crate::overlay::unregister_download_running(&full_label_clone);
                 return Err("Téléchargement annulé par l'utilisateur".to_string());
             }
-            while crate::overlay::is_download_paused("Whisper") {
-                if crate::overlay::is_download_cancelled("Whisper") {
+            while crate::overlay::is_download_paused("Whisper")
+                || crate::overlay::is_download_paused(&full_label_clone)
+            {
+                if crate::overlay::is_download_cancelled("Whisper")
+                    || crate::overlay::is_download_cancelled(&full_label_clone)
+                {
                     drop(file);
                     let _ = tokio::fs::remove_file(&temp_path_clone).await;
                     crate::overlay::reset_download_cancel("Whisper");
+                    crate::overlay::reset_download_cancel(&full_label_clone);
                     crate::overlay::unregister_download_running("Whisper");
+                    crate::overlay::unregister_download_running(&full_label_clone);
                     return Err("Téléchargement annulé par l'utilisateur".to_string());
                 }
                 tokio::time::sleep(Duration::from_millis(200)).await;
             }
 
-            file.write_all(&chunk).await.map_err(|e| e.to_string())?;
+            file.write_all(&chunk).await.map_err(|e| format!("Écriture disque: {e}"))?;
             downloaded += chunk.len() as u64;
 
             if last_update.elapsed() >= Duration::from_millis(100) || downloaded == total_bytes {
@@ -1348,15 +1376,28 @@ fn ensure_model_downloaded(event_tx: &Sender<AgentEvent>) -> Result<PathBuf, Str
                 let total_mb = total_bytes as f32 / (1024.0 * 1024.0);
                 let downloaded_mb = downloaded as f32 / (1024.0 * 1024.0);
                 let elapsed = start_time.elapsed().as_secs_f32().max(0.001);
-                let speed_mb_s = downloaded_mb / elapsed;
+                let speed_mb_s = (downloaded as f32 / (1024.0 * 1024.0)) / elapsed;
                 let percent = if total_bytes > 0 {
                     (downloaded as f32 / total_bytes as f32) * 100.0
                 } else {
                     0.0
                 };
 
+                let bar_width: usize = 30;
+                let completed_width = ((percent / 100.0) * bar_width as f32).round() as usize;
+                let remaining_width = bar_width.saturating_sub(completed_width);
+                let arrow = if completed_width > 0 && remaining_width > 0 { ">" } else { "" };
+                let fill = "=".repeat(completed_width.saturating_sub(arrow.len()));
+                let blank = " ".repeat(remaining_width);
+
+                print!(
+                    "\r[Whisper] [{}{}{}] {:5.1}% ({:.1}/{:.1} Mo) à {:.1} Mo/s   ",
+                    fill, arrow, blank, percent, downloaded_mb, total_mb, speed_mb_s
+                );
+                let _ = std::io::Write::flush(&mut std::io::stdout());
+
                 let _ = event_tx_clone.send(AgentEvent::DownloadProgress {
-                    label: "Modèle Whisper (ggml-base.bin)".to_string(),
+                    label: full_label_clone.clone(),
                     percent,
                     downloaded_mb,
                     total_mb,
@@ -1364,22 +1405,32 @@ fn ensure_model_downloaded(event_tx: &Sender<AgentEvent>) -> Result<PathBuf, Str
                 });
             }
         }
-        file.flush().await.map_err(|e| e.to_string())?;
+        file.flush().await.map_err(|e| format!("Flush disque: {e}"))?;
+        println!();
         crate::overlay::unregister_download_running("Whisper");
+        crate::overlay::unregister_download_running(&full_label_clone);
         let total_mb = total_bytes as f32 / (1024.0 * 1024.0);
         let downloaded_mb = downloaded as f32 / (1024.0 * 1024.0);
         let _ = event_tx_clone.send(AgentEvent::DownloadProgress {
-            label: "Modèle Whisper (ggml-base.bin)".to_string(),
+            label: full_label_clone.clone(),
             percent: 100.0,
             downloaded_mb,
             total_mb,
             speed_mb_s: 0.0,
         });
         Ok::<(), String>(())
-    })?;
+    });
 
     crate::overlay::unregister_download_running("Whisper");
+    crate::overlay::unregister_download_running(&full_label);
+
+    if let Err(err) = download_res {
+        let _ = std::fs::remove_file(&temp_path);
+        return Err(err);
+    }
+
     std::fs::rename(&temp_path, &model_path).map_err(|e| format!("Échec renommage modèle GGML: {e}"))?;
+    println!("[Whisper] Modèle téléchargé avec succès dans {}", model_path.display());
     Ok(model_path)
 }
 
@@ -1504,8 +1555,17 @@ pub fn load_whisper_model_sync(event_tx: &Sender<AgentEvent>) -> Result<(), Stri
 
 pub fn trigger_whisper_download_and_init(event_tx: Sender<AgentEvent>) {
     std::thread::spawn(move || {
-        if ensure_model_downloaded(&event_tx).is_ok() {
-            let _ = load_whisper_model_sync(&event_tx);
+        match ensure_model_downloaded(&event_tx) {
+            Ok(model_path) => {
+                println!("[Whisper] Modèle prêt ({}), initialisation...", model_path.display());
+                let _ = load_whisper_model_sync(&event_tx);
+            }
+            Err(e) => {
+                eprintln!("[Whisper] Échec du téléchargement du modèle : {e}");
+                let _ = event_tx.send(AgentEvent::SilentNarration(format!("❌ Échec téléchargement Whisper : {e}")));
+                crate::overlay::unregister_download_running("Whisper");
+                crate::overlay::unregister_download_running("Modèle vocal Whisper");
+            }
         }
     });
 }

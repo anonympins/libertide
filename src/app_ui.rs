@@ -365,13 +365,17 @@ impl OverlayApp {
                         self.active_downloads.retain(|d| !d.label.contains(&label) && !label.contains(&d.label));
                         return;
                     }
+                    let is_matching_download = |item_label: &str, target_label: &str| -> bool {
+                        if item_label == target_label || item_label.contains(target_label) || target_label.contains(item_label) {
+                            return true;
+                        }
+                        let a = item_label.to_lowercase();
+                        let b = target_label.to_lowercase();
+                        (a.contains("whisper") && b.contains("whisper"))
+                            || ((a.contains("0.5b") || a.contains("qwen")) && (b.contains("0.5b") || b.contains("qwen")))
+                    };
                     if percent >= 100.0 {
-                        let found_pos = self.active_downloads.iter().position(|d| d.label == label)
-                            .or_else(|| {
-                                self.active_downloads.iter().position(|d| {
-                                    d.label.contains(&label) || label.contains(&d.label)
-                                })
-                            });
+                        let found_pos = self.active_downloads.iter().position(|d| is_matching_download(&d.label, &label));
                         if let Some(pos) = found_pos {
                             let prev = self.active_downloads.remove(pos);
                             let size_info = if prev.total_mb > 0.0 {
@@ -390,10 +394,7 @@ impl OverlayApp {
                             play_earcon(Earcon::Success);
                         }
                     } else {
-                        let found_pos = self.active_downloads.iter().position(|d| d.label == label)
-                            .or_else(|| {
-                                self.active_downloads.iter().position(|d| d.label.contains(&label) || label.contains(&d.label))
-                            });
+                        let found_pos = self.active_downloads.iter().position(|d| is_matching_download(&d.label, &label));
                         if let Some(pos) = found_pos {
                             let existing = &mut self.active_downloads[pos];
                             existing.percent = percent;

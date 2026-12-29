@@ -528,6 +528,16 @@ pub fn get_active_preset() -> &'static ModelPreset {
             return p;
         }
     }
+    // Si le modèle compact 0.5B est déjà présent sur le disque (ex: fourni par le MSI), le privilégier
+    if let Some(p_05b) = TEXT_PRESETS.iter().find(|p| p.id == "qwen-0.5b") {
+        if is_preset_downloaded(p_05b) {
+            return p_05b;
+        }
+    }
+    // Sur matériel ancien ou CPU pur sans AVX, privilégier le modèle 0.5B par défaut
+    if is_legacy_or_unsupported_gpu() {
+        return &TEXT_PRESETS[0];
+    }
     // Par défaut : Qwen 2.5 3B (seuil idéal pour un JSON fiable et réactif)
     TEXT_PRESETS
         .iter()
@@ -2493,6 +2503,7 @@ Règle d'or : réponse directe prioritaire à la demande de l'utilisateur :
 - RÉPONSE RAPIDE : Vérifie et exploite EN PRIORITÉ ABSOLUE le contenu de l'analyse ou description déjà produite dans l'historique. Si la réponse s'y trouve, N'EN FAIS PAS PLUS et réponds directement dans 'narration' avec "actions": [] et "nextPass": false .
 - NE TE LAISSE PAS NOYER PAR L'ÉCRAN : Ne te laisse jamais distraire par l'analyse technique de l'écran, les fenêtres secondaires, les éditeurs de code ou l'environnement de travail lorsque l'utilisateur pose une question (ex: météo, actualité, recherche d'information, question générale).
 - FOCALISATION EXCLUSIVE : Ne cite et ne décris JAMAIS les composants de l'interface ou les contrôles détectés (boutons, listes de cibles, champs). Ta "narration" doit s'adresser directement à l'utilisateur en ne traitant que du contenu pertinent pour sa demande.
+- Disponibilité réseau et modèles locaux : Si la connexion internet est coupée, n'émets aucune recherche en ligne et ne propose aucun téléchargement dans "narration". Ne suggère jamais plusieurs téléchargements pour le même modèle : le modèle compact Qwen 0.5B dessert à la fois le clavier et les commandes locales.
 
 Règles de narration et comportement :
 - CONCENTRATION : Réponds uniquement à l'intention de l'utilisateur. Ignore les contrôles secondaires.
@@ -2661,9 +2672,9 @@ Règles d'audio et volume (tag SET_VOLUME_OR_MUTE_UNMUTE / AUDIO_SETTINGS / MUTE
             CommandTag::AppManagement => {
                 prompt.push_str(r#"
 Règles d'applications (tag APP_MANAGEMENT) :
-- Pour lancer : "open_app" avec "name": "nom_application".
-- Pour fermer : "close_app" avec "name": "nom_application".
-- Distinction : "open_search" = recherche locale Windows/OS (Win+S). "open_search_browser" = recherche web.
+- Pour lancer une application : utilise impérativement "open_app" avec le mot-clé le plus représentatif ou le nom d'usage dans "name" (ex: "music", "spotify", "calculatrice", "navigateur", "terminal", "lecteur vidéo", "mail"). L'environnement résout automatiquement les alias sémantiques, métadonnées et applications installées.
+- Pour fermer : "close_app" avec "name": "nom_application" (ou son titre visible).
+- Recherche locale vs web : "open_search" = recherche locale système (Win+S). "open_search_browser" = recherche web.
 "#);
             }
             CommandTag::DocumentAndFileAnalysis => {
@@ -4601,6 +4612,7 @@ pub fn find_model_file_for_preset(preset: &ModelPreset) -> Option<PathBuf> {
     const MIN_GGUF_SIZE: u64 = 100_000_000; // Au moins 100 Mo pour un modèle GGUF valide
 
     let candidates = [
+        get_models_dir().join(preset.filename),
         PathBuf::from("models").join(preset.filename),
         PathBuf::from("models").join("keyboard").join(preset.filename),
         PathBuf::from(preset.filename),
@@ -4664,7 +4676,7 @@ pub fn delete_preset_model(preset: &ModelPreset) -> Result<(), String> {
         deleted = true;
     }
 
-    let tmp_path = PathBuf::from("models").join(format!("{}.tmp", preset.filename));
+    let tmp_path = get_models_dir().join(format!("{}.tmp", preset.filename));
     if tmp_path.is_file() {
         let _ = std::fs::remove_file(&tmp_path);
     }
@@ -4702,7 +4714,7 @@ pub fn find_local_vlm_model_file() -> Option<PathBuf> {
         if direct.is_file() && direct.metadata().map_or(0, |m| m.len()) > MIN_GGUF_SIZE {
             return Some(direct);
         }
-        let in_models = PathBuf::from("models").join(trimmed);
+        let in_models = get_models_dir().join(trimmed);
         if in_models.is_file() && in_models.metadata().map_or(0, |m| m.len()) > MIN_GGUF_SIZE {
             return Some(in_models);
         }
@@ -4752,6 +4764,23 @@ pub fn find_local_vlm_model_file() -> Option<PathBuf> {
     None
 }
 
+/// Retourne le chemin du dossier models/ en s'assurant de sa création
+pub fn get_models_dir() -> PathBuf {
+    let p = PathBuf::from("models");
+    if std::fs::create_dir_all(&p).is_ok() {
+        return p;
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            let p_exe = parent.join("models");
+            if std::fs::create_dir_all(&p_exe).is_ok() {
+                return p_exe;
+            }
+        }
+    }
+    PathBuf::from("models")
+}
+
 pub fn ensure_llama_model_downloaded_for_preset(
     preset: &ModelPreset,
     event_tx: &Sender<AgentEvent>,
@@ -4773,7 +4802,7 @@ pub fn ensure_llama_model_downloaded_for_preset(
         let _ = crate::fs_util::write_env_var_to_file(".env", "LOCAL_LLAMA_PRESET", preset.id);
     }
 
-    let target_dir = PathBuf::from("models");
+    let target_dir = get_models_dir();
     let _ = std::fs::create_dir_all(&target_dir);
     let model_path = target_dir.join(preset.filename);
 
