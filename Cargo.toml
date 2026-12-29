@@ -10,6 +10,7 @@ metal = ["llama-cpp-2/metal"]
 native-tls = ["dep:native-tls"]
 sherpa = ["dep:sherpa-rs", "sherpa-rs/tts"]
 whisper = ["dep:whisper-rs"]
+directml = ["ort/directml"]
 
 [dependencies]
 eframe = { version = "0.37.0", default-features = false, features = ["default_fonts", "wgpu", "glow", "x11", "wayland"] }
@@ -42,7 +43,7 @@ rten = "0.26.0"
 zbus = { version = "5", features = ["blocking-api"] }
 
 [target.'cfg(windows)'.dependencies]
-ort = { version = "2.0.0-rc.9", features = ["directml"] }
+ort = { version = "2.0.0-rc.9" }
 windows = { version = "0.58.0", features = [
     "Win32_Foundation",
     "Win32_UI_WindowsAndMessaging",

@@ -622,6 +622,132 @@ pub fn get_active_vlm_preset() -> &'static ModelPreset {
 static VLM_SERVER_PROCESS: Mutex<Option<std::process::Child>> = Mutex::new(None);
 const DEFAULT_INTERNAL_VLM_PORT: u16 = 8088;
 
+/// Détecte si le nom d'un contrôleur graphique correspond à une génération sans support Vulkan moderne
+pub fn is_legacy_gpu_name(name: &str) -> bool {
+    let lower = name.to_lowercase();
+    // AMD Radeon HD séries 2000 à 8000, Radeon R5/R7 anciennes, architecture TeraScale
+    if lower.contains("radeon hd")
+        || lower.contains("radeon(tm) hd")
+        || lower.contains("mobility radeon")
+        || (lower.contains("radeon")
+            && (lower.contains("hd 6")
+                || lower.contains("hd 5")
+                || lower.contains("hd 4")
+                || lower.contains("hd 3")
+                || lower.contains("hd 2")
+                || lower.contains("hd 7")
+                || lower.contains("hd 8")))
+        || lower.contains("radeon r5")
+        || lower.contains("radeon r7 2")
+        || lower.contains("radeon r7 3")
+        || lower.contains("terascale")
+    {
+        return true;
+    }
+
+    // Intel HD Graphics hérité (séries antérieures à Intel HD 500 / Gen 9)
+    if lower.contains("intel") {
+        if lower.contains("intel(r) hd graphics")
+            || lower.contains("intel hd graphics")
+            || lower.contains("intel(r) uhd graphics")
+        {
+            for old_model in &[" 2000", " 2500", " 3000", " 4000", " 4200", " 4400", " 4600", " p3000", " p4000"] {
+                if lower.contains(old_model) {
+                    return true;
+                }
+            }
+            if lower.trim() == "intel(r) hd graphics" || lower.trim() == "intel hd graphics" {
+                return true;
+            }
+        }
+    }
+
+    // Anciennes GeForce sans support complet de Vulkan
+    if lower.contains("geforce")
+        && (lower.contains("gt 2")
+            || lower.contains("gt 3")
+            || lower.contains("gt 4")
+            || lower.contains("gt 5")
+            || lower.contains("gt 610")
+            || lower.contains("gt 620")
+            || lower.contains("gt 630")
+            || lower.contains("gt 705")
+            || lower.contains("gt 710")
+            || lower.contains("gt 720")
+            || lower.contains(" 8400")
+            || lower.contains(" 8600")
+            || lower.contains(" 8800")
+            || lower.contains(" 9600")
+            || lower.contains(" 9800"))
+    {
+        return true;
+    }
+
+    false
+}
+
+/// Vérifie si le GPU hôte est un composant ancien risquant de planter sur Vulkan
+pub fn is_legacy_or_unsupported_gpu() -> bool {
+    static IS_LEGACY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *IS_LEGACY.get_or_init(|| {
+        if std::env::var("DISABLE_GPU").map_or(false, |v| v == "1" || v.eq_ignore_ascii_case("true")) {
+            return true;
+        }
+
+        #[cfg(windows)]
+        {
+            use windows::Win32::Graphics::Gdi::{EnumDisplayDevicesW, DISPLAY_DEVICEW};
+            let mut dev_idx = 0u32;
+            loop {
+                let mut dev = DISPLAY_DEVICEW::default();
+                dev.cb = std::mem::size_of::<DISPLAY_DEVICEW>() as u32;
+                let success = unsafe { EnumDisplayDevicesW(None, dev_idx, &mut dev, 0) };
+                if !success.as_bool() {
+                    break;
+                }
+
+                let name_len = dev
+                    .DeviceString
+                    .iter()
+                    .position(|&c| c == 0)
+                    .unwrap_or(dev.DeviceString.len());
+                let dev_name = String::from_utf16_lossy(&dev.DeviceString[..name_len]);
+                let trimmed = dev_name.trim();
+
+                if !trimmed.is_empty() && is_legacy_gpu_name(trimmed) {
+                    println!("[GPU Check] Carte graphique ancienne détectée via GDI (\"{}\") : désactivation automatique du GPU.", trimmed);
+                    return true;
+                }
+
+                dev_idx += 1;
+            }
+        }
+        false
+    })
+}
+
+pub fn resolve_default_gpu_layers() -> u32 {
+    if is_legacy_or_unsupported_gpu() {
+        return 0;
+    }
+    std::env::var("LLAMA_GPU_LAYERS")
+        .ok()
+        .or_else(|| crate::fs_util::read_env_var_from_file(".env", "LLAMA_GPU_LAYERS"))
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        .unwrap_or(4)
+}
+
+pub fn resolve_vlm_gpu_layers() -> u32 {
+    if is_legacy_or_unsupported_gpu() {
+        return 0;
+    }
+    std::env::var("VLM_GPU_LAYERS")
+        .ok()
+        .or_else(|| crate::fs_util::read_env_var_from_file(".env", "VLM_GPU_LAYERS"))
+        .and_then(|s| s.trim().parse::<u32>().ok())
+        .unwrap_or_else(resolve_default_gpu_layers)
+}
+
 /// Vérifie si le serveur VLM écoute sur le port indiqué
 async fn is_vlm_server_alive(port: u16) -> bool {
     let url = format!("http://127.0.0.1:{}/health", port);
@@ -678,14 +804,15 @@ pub async fn ensure_embedded_vlm_server_running(port: u16) -> Result<String, Str
         })
     });
 
-    println!("[Embedded VLM] Démarrage du serveur VLM local sur le port {}...", port);
+    let effective_ngl = resolve_vlm_gpu_layers();
+    println!("[Embedded VLM] Démarrage du serveur VLM local sur le port {} (couches GPU: {})...", port, effective_ngl);
     let mut cmd = std::process::Command::new(&server_path);
     cmd.arg("-m")
         .arg(&model_path)
         .arg("--port")
         .arg(port.to_string())
         .arg("-ngl")
-        .arg("99");
+        .arg(effective_ngl.to_string());
 
     if let Some(ref mmproj) = mmproj_path {
         cmd.arg("--mmproj").arg(mmproj);
@@ -788,17 +915,7 @@ pub fn ensure_vlm_loaded_sync(event_tx: Option<&Sender<AgentEvent>>) -> Result<(
         }
     }
 
-    let vlm_gpu_layers = std::env::var("VLM_GPU_LAYERS")
-        .ok()
-        .or_else(|| crate::fs_util::read_env_var_from_file(".env", "VLM_GPU_LAYERS"))
-        .and_then(|s| s.trim().parse::<u32>().ok())
-        .unwrap_or_else(|| {
-            std::env::var("LLAMA_GPU_LAYERS")
-                .ok()
-                .or_else(|| crate::fs_util::read_env_var_from_file(".env", "LLAMA_GPU_LAYERS"))
-                .and_then(|s| s.trim().parse::<u32>().ok())
-                .unwrap_or(0)
-        });
+    let vlm_gpu_layers = resolve_vlm_gpu_layers();
 
     println!("[Local VLM] Chargement du moteur LocalLlamaEngine avec {} couches GPU demandées...", vlm_gpu_layers);
     let engine = match LocalLlamaEngine::load_with_layers(&path, vlm_gpu_layers) {
@@ -4926,10 +5043,7 @@ unsafe impl Sync for LocalLlamaEngine {}
 
 impl LocalLlamaEngine {
     pub fn load(model_path: &Path) -> Result<Self, String> {
-        let requested_gpu_layers = std::env::var("LLAMA_GPU_LAYERS")
-            .ok()
-            .and_then(|s| s.trim().parse::<u32>().ok())
-            .unwrap_or(4);
+        let requested_gpu_layers = resolve_default_gpu_layers();
         Self::load_with_layers(model_path, requested_gpu_layers)
     }
 
@@ -4940,6 +5054,12 @@ impl LocalLlamaEngine {
             cwd.join(model_path)
         } else {
             model_path.to_path_buf()
+        };
+
+        let requested_gpu_layers = if is_legacy_or_unsupported_gpu() {
+            0
+        } else {
+            requested_gpu_layers
         };
 
         // Supprime le préfixe UNC '\\?\' non supporté par la CRT C fopen/mmap
