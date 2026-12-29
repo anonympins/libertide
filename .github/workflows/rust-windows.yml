@@ -59,9 +59,9 @@ jobs:
         with:
           arch: x64
 
-      - name: Install Ninja
+      - name: Install Ninja & WiX Toolset
         shell: pwsh
-        run: choco install ninja -y --no-progress
+        run: choco install ninja wixtoolset -y --no-progress
 
       - name: Install & Cache Vulkan SDK
         if: matrix.use_vulkan
@@ -327,8 +327,17 @@ jobs:
         run: |
           $wixDir = "C:\Program Files (x86)\WiX Toolset v3.11\bin"
           if (-not (Test-Path "$wixDir\candle.exe")) {
-            Write-Warning "WiX Toolset v3 non detecte dans le chemin standard."
-            exit 0
+            $candle = Get-Command candle.exe -ErrorAction SilentlyContinue
+            if ($candle) {
+              $wixDir = Split-Path -Parent $candle.Source
+            } else {
+              Write-Host "WiX absent du PATH, installation directe..."
+              choco install wixtoolset -y --no-progress
+            }
+          }
+          if (-not (Test-Path "$wixDir\candle.exe")) {
+            Write-Error "WiX Toolset v3 est introuvable après tentative d'installation."
+            exit 1
           }
           $env:PATH = "$wixDir;$env:PATH"
 
