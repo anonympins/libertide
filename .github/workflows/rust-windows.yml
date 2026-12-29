@@ -20,10 +20,35 @@ env:
 
 jobs:
   build-windows:
-    name: Build & Package (Windows x64)
+    name: Build & package (Windows x64 - ${{ matrix.variant }})
     runs-on: windows-latest
     permissions:
       contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: vulkan
+            features: "--features vulkan,directml"
+            cmake_args: ""
+            use_vulkan: true
+            artifact_suffix: ""
+          - variant: compat
+            features: ""
+            cmake_args: "-DGGML_AVX=OFF -DGGML_AVX2=OFF -DGGML_FMA=OFF -DGGML_F16C=OFF"
+            use_vulkan: false
+            artifact_suffix: "-compat"
+
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_TARGET_DIR: "C:\\t"
+      CARGO_INCREMENTAL: "0"
+      RUSTFLAGS: "-C debuginfo=0"
+      CMAKE_GENERATOR: "Ninja"
+      CMAKE_POLICY_VERSION_MINIMUM: "3.30"
+      CC: "cl"
+      CXX: "cl"
+      CMAKE_ARGS: ${{ matrix.cmake_args }}
 
     steps:
       - name: Checkout repository
@@ -39,6 +64,7 @@ jobs:
         run: choco install ninja -y --no-progress
 
       - name: Install & Cache Vulkan SDK
+        if: matrix.use_vulkan
         uses: jakoch/install-vulkan-sdk-action@v1
         with:
           cache: true
@@ -46,6 +72,7 @@ jobs:
           install_runtime: true
 
       - name: Configure Vulkan SDK environment
+        if: matrix.use_vulkan
         shell: pwsh
         run: |
           $sdkPath = if ($env:VULKAN_SDK) { $env:VULKAN_SDK } else { (Get-ChildItem -Directory "C:\VulkanSDK" | Sort-Object Name -Descending | Select-Object -First 1).FullName }
@@ -56,6 +83,24 @@ jobs:
             Add-Content -Path $env:GITHUB_PATH -Value "$sdkPath\Lib" -Encoding utf8
             $currentLib = if ($env:LIB) { "$env:LIB;$sdkPath\Lib" } else { "$sdkPath\Lib" }
             Add-Content -Path $env:GITHUB_ENV -Value "LIB=$currentLib" -Encoding utf8
+          }
+
+          # Remplacement de onnxruntime.dll par une version CPU sans AVX pour la variante compat
+          if ("${{ matrix.variant }}" -eq "compat") {
+            Write-Host "Variante compatibilite : exclusion de DirectML.dll"
+            Remove-Item -Force "dist/DirectML.dll" -ErrorAction SilentlyContinue
+
+            Write-Host "Installation de onnxruntime.dll compatible CPU legacy (sans AVX)..."
+            $ortZipUrl = "https://github.com/microsoft/onnxruntime/releases/download/v1.15.1/onnxruntime-win-x64-1.15.1.zip"
+            $ortZip = "$env:TEMP\ort_legacy.zip"
+            $ortExtract = "$env:TEMP\ort_legacy"
+            Invoke-WebRequest -Uri $ortZipUrl -OutFile $ortZip
+            Expand-Archive -Path $ortZip -DestinationPath $ortExtract -Force
+            $legacyOrtDll = Get-ChildItem -Path $ortExtract -Filter "onnxruntime.dll" -Recurse | Select-Object -First 1
+            if ($legacyOrtDll) {
+              Copy-Item $legacyOrtDll.FullName "dist/onnxruntime.dll" -Force
+              Write-Host "onnxruntime.dll remplacee par la version non-AVX avec succes."
+            }
           }
           Add-Content -Path $env:GITHUB_PATH -Value "C:\ProgramData\chocolatey\bin" -Encoding utf8
 
@@ -73,9 +118,9 @@ jobs:
             ~/.cargo/git/db/
             ~\AppData\Local\sherpa-rs\
             C:/t/
-          key: ${{ runner.os }}-x86_64-pc-windows-msvc-cargo-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml') }}
+          key: ${{ runner.os }}-x86_64-pc-windows-msvc-cargo-${{ matrix.variant }}-${{ hashFiles('**/Cargo.lock', '**/Cargo.toml') }}
           restore-keys: |
-            ${{ runner.os }}-x86_64-pc-windows-msvc-cargo-
+            ${{ runner.os }}-x86_64-pc-windows-msvc-cargo-${{ matrix.variant }}-
             ${{ runner.os }}-cargo-
 
       - name: Configure library search paths for Sherpa & ONNX Runtime
@@ -114,10 +159,10 @@ jobs:
           }
 
       - name: Run tests (release profile)
-        run: cargo test --release --target x86_64-pc-windows-msvc --features vulkan
+        run: cargo test --release --target x86_64-pc-windows-msvc ${{ matrix.features }}
 
       - name: Build optimized release executable
-        run: cargo build --release --target x86_64-pc-windows-msvc --features vulkan
+        run: cargo build --release --target x86_64-pc-windows-msvc ${{ matrix.features }}
 
       - name: Sign Windows binary (Authenticode)
         if: env.WINDOWS_CERTIFICATE_BASE64 != ''
@@ -214,6 +259,11 @@ jobs:
             '"%~dp0libertide.exe" %*',
             'set EXIT_CODE=%ERRORLEVEL%',
             'if not "%EXIT_CODE%"=="0" (',
+            '  if "%EXIT_CODE%"=="3221225501" (',
+            '    echo [ERREUR MATERIELLE] Code 0xC000001D (STATUS_ILLEGAL_INSTRUCTION).',
+            '    echo Votre processeur ne supporte pas les instructions AVX.',
+            '    echo Utilisez la variante libertide-windows-x64-compat.',
+            '  )',
             '  echo.',
             '  echo [ERREUR] Libertide s''est arrete avec le code d''erreur: %EXIT_CODE%',
             '  echo Verifiez que les redistribuables Visual C++ 2015-2022 (x64) sont bien installes.',
@@ -234,21 +284,25 @@ jobs:
           }
 
           # 3. Embarquer le loader Vulkan (vulkan-1.dll) aux côtés de l'exécutable
-          $vulkanDll = $null
-          $vulkanSearchDirs = @($env:VK_SDK_PATH, $env:VULKAN_SDK, "C:\VulkanSDK", "C:\Windows\System32") | Where-Object { $_ -and (Test-Path $_) }
-          foreach ($dir in $vulkanSearchDirs) {
-            $candidate = Get-ChildItem -Path $dir -Filter "vulkan-1.dll" -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1
-            if ($candidate) {
-              $vulkanDll = $candidate.FullName
-              break
+          if ("${{ matrix.use_vulkan }}" -eq "True") {
+            $vulkanDll = $null
+            $vulkanSearchDirs = @($env:VK_SDK_PATH, $env:VULKAN_SDK, "C:\VulkanSDK", "C:\Windows\System32") | Where-Object { $_ -and (Test-Path $_) }
+            foreach ($dir in $vulkanSearchDirs) {
+              $candidate = Get-ChildItem -Path $dir -Filter "vulkan-1.dll" -Recurse -File -ErrorAction SilentlyContinue | Select-Object -First 1
+              if ($candidate) {
+                $vulkanDll = $candidate.FullName
+                break
+              }
             }
-          }
-
-          if ($vulkanDll) {
-            Write-Host "Inclusion du loader Vulkan depuis: $vulkanDll"
-            Copy-Item $vulkanDll "dist/vulkan-1.dll" -Force
+            if ($vulkanDll) {
+              Write-Host "Inclusion du loader Vulkan depuis: $vulkanDll"
+              Copy-Item $vulkanDll "dist/vulkan-1.dll" -Force
+            } else {
+              Write-Warning "vulkan-1.dll introuvable sur le runner !"
+            }
           } else {
-            Write-Warning "vulkan-1.dll introuvable sur le runner !"
+            Write-Host "Variante compatibilite : exclusion expresse de vulkan-1.dll"
+            Remove-Item -Force "dist/vulkan-1.dll" -ErrorAction SilentlyContinue
           }
 
           # 4. Copier les bibliothèques Sherpa
@@ -265,7 +319,8 @@ jobs:
 
           Write-Host "Contenu final du paquet dist :"
           Get-ChildItem -Path dist | Select-Object Name, Length
-          Compress-Archive -Path dist/* -DestinationPath "libertide-windows-x64.zip" -Force
+          $zipName = "libertide-windows-x64${{ matrix.artifact_suffix }}.zip"
+          Compress-Archive -Path dist/* -DestinationPath $zipName -Force
 
       - name: Build MSI installer with WiX Toolset
         shell: pwsh
@@ -280,11 +335,14 @@ jobs:
           # Generer le descripteur de fichiers WiX
           & heat.exe dir "dist" -cg AppComponents -dr INSTALLFOLDER -gg -scom -sfrag -srd -var "var.SourceDir" -out "dist_files.wxs"
 
+          $prodName = if ("${{ matrix.variant }}" -eq "compat") { "Libertide (compatibilite)" } else { "Libertide" }
+          $upgradeCode = if ("${{ matrix.variant }}" -eq "compat") { "e71b2d35-3b9e-4c74-9844-48f5e71412d1" } else { "e71b2d35-3b9e-4c74-9844-48f5e71412d0" }
+
           # Creer le fichier Product.wxs principal
-          $productWxs = @'
+          $productWxs = @"
           <?xml version="1.0" encoding="UTF-8"?>
           <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
-            <Product Id="*" Name="Libertide" Language="1036" Version="1.0.0.0" Manufacturer="Libertide" UpgradeCode="e71b2d35-3b9e-4c74-9844-48f5e71412d0">
+            <Product Id="*" Name="$prodName" Language="1036" Version="1.0.0.0" Manufacturer="Libertide" UpgradeCode="$upgradeCode">
               <Package InstallerVersion="301" Compressed="yes" InstallScope="perMachine" Platform="x64" />
               <MajorUpgrade DowngradeErrorMessage="Une version plus recente de Libertide est deja installee." />
               <MediaTemplate EmbedCab="yes" />
@@ -316,7 +374,7 @@ jobs:
               </Feature>
             </Product>
           </Wix>
-          '@
+          "@
           Set-Content -Path "Product.wxs" -Value $productWxs -Encoding utf8
 
           # Preparation et compilation WiX
@@ -324,17 +382,20 @@ jobs:
           New-Item -ItemType Directory -Force -Path obj | Out-Null
           & candle.exe -arch x64 -dSourceDir="dist" Product.wxs -out obj\Product.wixobj
           & candle.exe -arch x64 -dSourceDir="dist" dist_files.wxs -out obj\dist_files.wixobj
-          & light.exe -sval -ext WixUIExtension obj\Product.wixobj obj\dist_files.wixobj -out "libertide-x64-installer.msi"
+          $msiName = "libertide-x64${{ matrix.artifact_suffix }}-installer.msi"
+          & light.exe -sval -ext WixUIExtension obj\Product.wixobj obj\dist_files.wixobj -out $msiName
 
-          Write-Host "Installeur MSI genere avec succes : libertide-x64-installer.msi"
+          Write-Host "Installeur MSI genere avec succes : $msiName"
 
       - name: Sign MSI installer (Authenticode)
-        if: env.WINDOWS_CERTIFICATE_BASE64 != '' && hashFiles('libertide-x64-installer.msi') != ''
+        if: env.WINDOWS_CERTIFICATE_BASE64 != ''
         shell: pwsh
         env:
           WINDOWS_CERTIFICATE_BASE64: ${{ secrets.WINDOWS_CERTIFICATE_BASE64 }}
           WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
         run: |
+          $msiPath = "libertide-x64${{ matrix.artifact_suffix }}-installer.msi"
+          if (-not (Test-Path $msiPath)) { exit 0 }
           $certPath = "$env:TEMP\signing_cert.pfx"
           [IO.File]::WriteAllBytes($certPath, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE_BASE64))
           & signtool.exe sign /f $certPath `
@@ -342,7 +403,7 @@ jobs:
             /tr "http://timestamp.digicert.com" `
             /td sha256 `
             /fd sha256 `
-            "libertide-x64-installer.msi"
+            $msiPath
           Remove-Item -Force $certPath
           Write-Host "Signature du fichier MSI effectuee."
 
@@ -360,10 +421,10 @@ jobs:
       - name: Upload build artifacts (ZIP & MSI)
         uses: actions/upload-artifact@v4
         with:
-          name: libertide-windows-x64
+          name: libertide-windows-x64${{ matrix.artifact_suffix }}
           path: |
-            libertide-windows-x64.zip
-            libertide-x64-installer.msi
+            libertide-windows-x64${{ matrix.artifact_suffix }}.zip
+            libertide-x64${{ matrix.artifact_suffix }}-installer.msi
           if-no-files-found: error
 
       - name: Create GitHub Release
@@ -371,7 +432,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           files: |
-            libertide-windows-x64.zip
-            libertide-x64-installer.msi
+            libertide-windows-x64${{ matrix.artifact_suffix }}.zip
+            libertide-x64${{ matrix.artifact_suffix }}-installer.msi
           fail_on_unmatched_files: false
           token: ${{ secrets.GITHUB_TOKEN }}
