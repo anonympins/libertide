@@ -374,6 +374,27 @@ jobs:
           }
           Write-Host "Version du package MSI : $appVersion"
 
+          # Generation du fichier license.rtf pour remplacer le texte par defaut de WiX
+          $licenseText = if (Test-Path "LICENSE") { Get-Content "LICENSE" -Raw } else { "Licence Libertide" }
+          $rtfEscaped = $licenseText.Replace('\', '\\').Replace('{', '\{').Replace('}', '\}')
+          $rtfLines = ($rtfEscaped -split "`r?`n") -join "\par`r`n"
+          $licenseRtf = "{\rtf1\ansi\ansicpg1252\deff0\deflang1036{\fonttbl{\f0\fnil\fcharset0 Consolas;}{\f1\fnil\fcharset0 Segoe UI;}}\viewkind4\uc1\pard\f0\fs18 $rtfLines\par}"
+          Set-Content -Path "license.rtf" -Value $licenseRtf -Encoding ascii
+
+          # Generation du fichier d'icone app.ico pour les raccourcis et le panneau de configuration Windows
+          if (Test-Path "public/favicon-256x256.png") {
+            $pngBytes = [System.IO.File]::ReadAllBytes("public/favicon-256x256.png")
+            $icoBytes = [System.Collections.Generic.List[byte]]::new()
+            $icoBytes.AddRange([byte[]]@(0, 0, 1, 0, 1, 0))
+            $icoBytes.AddRange([byte[]]@(0, 0, 0, 0, 1, 0, 32, 0))
+            $icoBytes.AddRange([System.BitConverter]::GetBytes([uint32]$pngBytes.Length))
+            $icoBytes.AddRange([System.BitConverter]::GetBytes([uint32]22))
+            $icoBytes.AddRange($pngBytes)
+            [System.IO.File]::WriteAllBytes("app.ico", $icoBytes.ToArray())
+          } else {
+            Write-Warning "public/favicon-256x256.png introuvable pour la generation de l'icone MSI !"
+          }
+
           $prodName = if ("${{ matrix.variant }}" -eq "compat") { "Libertide (compatibilite)" } else { "Libertide" }
           $upgradeCode = if ("${{ matrix.variant }}" -eq "compat") { "e71b2d35-3b9e-4c74-9844-48f5e71412d1" } else { "e71b2d35-3b9e-4c74-9844-48f5e71412d0" }
 
@@ -388,7 +409,21 @@ jobs:
               <Property Id="MSIRESTARTMANAGERCONTROL" Value="RestoreRestart" />
               <MediaTemplate EmbedCab="yes" />
               <Property Id="WIXUI_INSTALLDIR" Value="INSTALLFOLDER" />
-              <UIRef Id="WixUI_FeatureTree" />
+              <WixVariable Id="WixUILicenseRtf" Value="license.rtf" />
+              <Icon Id="AppIcon" SourceFile="app.ico" />
+              <Property Id="ARPPRODUCTICON" Value="AppIcon" />
+              <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Lancer Libertide" />
+              <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
+              <Property Id="WixShellExecTarget" Value="[INSTALLFOLDER]libertide.exe" />
+              <CustomAction Id="LaunchApplication" BinaryKey="WixCA" DllEntry="WixShellExec" Impersonate="yes" />
+
+              <UI>
+                <UIRef Id="WixUI_FeatureTree" />
+                <Publish Dialog="ExitDialog"
+                         Control="Finish"
+                         Event="DoAction"
+                         Value="LaunchApplication">WIXUI_EXITDIALOGOPTIONALCHECKBOX = 1 and NOT Installed</Publish>
+              </UI>
 
               <Directory Id="TARGETDIR" Name="SourceDir">
                 <Directory Id="ProgramFiles64Folder">
@@ -407,7 +442,9 @@ jobs:
                             Name="Libertide"
                             Description="Libertide AI Assistant"
                             Target="[INSTALLFOLDER]libertide.exe"
-                            WorkingDirectory="INSTALLFOLDER" />
+                            WorkingDirectory="INSTALLFOLDER"
+                            Icon="AppIcon"
+                            IconIndex="0" />
                   <Shortcut Id="UninstallProductShortcut"
                             Name="Desinstaller Libertide"
                             Description="Desinstaller Libertide et ses composants"
@@ -433,9 +470,9 @@ jobs:
           # Preparation et compilation WiX
           if (Test-Path obj) { Remove-Item -Recurse -Force obj }
           New-Item -ItemType Directory -Force -Path obj | Out-Null
-          & candle.exe -arch x64 -dSourceDir="dist/app" -dModelDir="dist/model" Product.wxs app_files.wxs model_files.wxs -out obj\
+          & candle.exe -arch x64 -ext WixUtilExtension -dSourceDir="dist/app" -dModelDir="dist/model" Product.wxs app_files.wxs model_files.wxs -out obj\
           $msiName = "libertide-x64${{ matrix.artifact_suffix }}-installer.msi"
-          & light.exe -sval -ext WixUIExtension obj\Product.wixobj obj\app_files.wixobj obj\model_files.wixobj -out $msiName
+          & light.exe -sval -ext WixUIExtension -ext WixUtilExtension obj\Product.wixobj obj\app_files.wixobj obj\model_files.wixobj -out $msiName
 
           Write-Host "Installeur MSI genere avec succes : $msiName"
 
