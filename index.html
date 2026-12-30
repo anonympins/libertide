@@ -2196,18 +2196,92 @@
         };
     }
 
+    function isLegacyHardware() {
+        const ua = (navigator.userAgent || '').toLowerCase();
+        // Versions Windows antérieures à Windows 10 (NT 10.0) : pas de DirectX 12 natif
+        if (/windows nt [56]\./i.test(ua)) {
+            return true;
+        }
+
+        try {
+            const canvas = document.createElement('canvas');
+            const gl = canvas.getContext('webgl') || canvas.getContext('experimental-webgl');
+            if (!gl) return true;
+
+            const debugInfo = gl.getExtension('WEBGL_debug_renderer_info');
+            if (debugInfo) {
+                const renderer = (gl.getParameter(debugInfo.UNMASKED_RENDERER_WEBGL) || '').toLowerCase();
+
+                // Direct3D 9 / anciens shaders
+                if (/direct3d\s*9|d3d9|vs_[234]_\d|ps_[234]_\d/i.test(renderer)) {
+                    return true;
+                }
+
+                // Rasterizers logiciels
+                if (/swiftshader|llvmpipe|softpipe|basic render driver|microsoft basic/i.test(renderer)) {
+                    return true;
+                }
+
+                // Anciennes puces Intel (GMA, HD Graphics 2000 à 4600, Atom / Bay Trail / Braswell)
+                if (/gma|express chipset/i.test(renderer)) {
+                    return true;
+                }
+                if (/intel.*hd graphics\s*(2000|2500|3000|4000|4200|4400|4600|p3000|p4000)/i.test(renderer)) {
+                    return true;
+                }
+                if (/intel.*(bay trail|braswell|cherry trail|clover trail|cedar trail|poulsbo)/i.test(renderer)) {
+                    return true;
+                }
+
+                // Anciennes cartes Nvidia (GeForce 8/9, GT 200 à 600, GT 710/720 sans DX12)
+                if (/geforce\s*(8\d00|9\d00|g?t\s*[123]\d0|gt\s*4\d0|gt\s*5\d0|gt\s*6[123]0|gt\s*7[12]0)/i.test(renderer)) {
+                    return true;
+                }
+
+                // Anciennes cartes AMD / ATI Radeon HD (HD 2000 à HD 6000)
+                if (/radeon\s*hd\s*[23456]\d{3}/i.test(renderer) || /ati mobility radeon/i.test(renderer)) {
+                    return true;
+                }
+            }
+        } catch (e) {}
+
+        return false;
+    }
+
+    let isCompatRecommended = isLegacyHardware();
+
     function detectOS() {
         const ua = (navigator.userAgent || '').toLowerCase();
         const platform = (navigator.platform || '').toLowerCase();
-        if (ua.includes('win') || platform.includes('win')) return 'windows';
+        if (ua.includes('win') || platform.includes('win')) {
+            return isCompatRecommended ? 'windowsCompat' : 'windows';
+        }
         if (ua.includes('mac') || platform.includes('mac')) return 'macos';
         if (ua.includes('linux') || platform.includes('linux')) return 'linux';
-        return 'windows';
+        return isCompatRecommended ? 'windowsCompat' : 'windows';
+    }
+
+    async function checkDirectX12Support() {
+        if (navigator.gpu && detectOS().startsWith('windows')) {
+            try {
+                const adapter = await navigator.gpu.requestAdapter();
+                if (!adapter && !isCompatRecommended) {
+                    isCompatRecommended = true;
+                    updateDownloadLinks();
+                }
+            } catch (e) {
+                if (!isCompatRecommended) {
+                    isCompatRecommended = true;
+                    updateDownloadLinks();
+                }
+            }
+        }
     }
 
     const downloadLabels = {
         fr: {
             windows: "Windows (x64)",
+            windowsCompat: "Windows Compat (x64)",
             macos: "macOS (Apple Silicon)",
             linux: "Linux (x64)",
             prefix: "⬇ Télécharger pour",
@@ -2215,6 +2289,7 @@
         },
         en: {
             windows: "Windows (x64)",
+            windowsCompat: "Windows Compat (x64)",
             macos: "macOS (Apple Silicon)",
             linux: "Linux (x64)",
             prefix: "⬇ Download for",
@@ -2222,6 +2297,7 @@
         },
         de: {
             windows: "Windows (x64)",
+            windowsCompat: "Windows Compat (x64)",
             macos: "macOS (Apple Silicon)",
             linux: "Linux (x64)",
             prefix: "⬇ Herunterladen für",
@@ -2229,6 +2305,7 @@
         },
         es: {
             windows: "Windows (x64)",
+            windowsCompat: "Windows Compat (x64)",
             macos: "macOS (Apple Silicon)",
             linux: "Linux (x64)",
             prefix: "⬇ Descargar para",
@@ -2236,6 +2313,7 @@
         },
         it: {
             windows: "Windows (x64)",
+            windowsCompat: "Windows Compat (x64)",
             macos: "macOS (Apple Silicon)",
             linux: "Linux (x64)",
             prefix: "⬇ Scarica per",
@@ -2243,6 +2321,7 @@
         },
         ja: {
             windows: "Windows (x64)",
+            windowsCompat: "Windows 互換版 (x64)",
             macos: "macOS (Apple Silicon)",
             linux: "Linux (x64)",
             prefix: "⬇ ダウンロード:",
@@ -2250,6 +2329,7 @@
         },
         pt: {
             windows: "Windows (x64)",
+            windowsCompat: "Windows Compat (x64)",
             macos: "macOS (Apple Silicon)",
             linux: "Linux (x64)",
             prefix: "⬇ Baixar para",
@@ -2257,6 +2337,7 @@
         },
         ru: {
             windows: "Windows (x64)",
+            windowsCompat: "Windows Совместимость (x64)",
             macos: "macOS (Apple Silicon)",
             linux: "Linux (x64)",
             prefix: "⬇ Скачать для",
@@ -2264,6 +2345,7 @@
         },
         zh: {
             windows: "Windows (x64)",
+            windowsCompat: "Windows 兼容版 (x64)",
             macos: "macOS (Apple Silicon)",
             linux: "Linux (x64)",
             prefix: "⬇ 下载",
@@ -2293,13 +2375,29 @@
         }
 
         const winLink = document.getElementById('dl-link-win');
-        if (winLink) {
-            winLink.style.display = (!assetsChecked || availableDownloads.windows) ? 'inline-flex' : 'none';
-        }
-
         const winCompatLink = document.getElementById('dl-link-win-compat');
-        if (winCompatLink) {
-            winCompatLink.style.display = (!assetsChecked || availableDownloads.windowsCompat) ? 'inline-flex' : 'none';
+
+        if (os === 'windowsCompat') {
+            if (winLink) {
+                winLink.style.display = (!assetsChecked || availableDownloads.windows) ? 'inline-flex' : 'none';
+                winLink.textContent = '🪟 Windows Standard (.msi)';
+            }
+            if (winCompatLink) winCompatLink.style.display = 'none';
+        } else if (os === 'windows') {
+            if (winLink) winLink.style.display = 'none';
+            if (winCompatLink) {
+                winCompatLink.style.display = (!assetsChecked || availableDownloads.windowsCompat) ? 'inline-flex' : 'none';
+                winCompatLink.textContent = '🪟 Windows Compat (.msi)';
+            }
+        } else {
+            if (winLink) {
+                winLink.style.display = (!assetsChecked || availableDownloads.windows) ? 'inline-flex' : 'none';
+                winLink.textContent = '🪟 Windows (.msi)';
+            }
+            if (winCompatLink) {
+                winCompatLink.style.display = (!assetsChecked || availableDownloads.windowsCompat) ? 'inline-flex' : 'none';
+                winCompatLink.textContent = '🪟 Windows Compat (.msi)';
+            }
         }
 
         const macLink = document.getElementById('dl-link-mac');
@@ -2520,6 +2618,7 @@
         setLanguage(savedLang);
         initLightbox();
         fetchLatestGitHubVersion();
+        checkDirectX12Support();
     })();
 </script>
 </body>
