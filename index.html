@@ -712,7 +712,8 @@
 
         <div class="download-platforms" id="download-platforms">
             <span class="download-platforms-label" id="other-platforms-label">Autres versions :</span>
-            <a id="dl-link-win" href="#" role="button" onclick="downloadRelease('windows', event)" class="platform-link">🪟 Windows (.zip)</a>
+            <a id="dl-link-win" href="#" role="button" onclick="downloadRelease('windows', event)" class="platform-link">🪟 Windows (.msi)</a>
+            <a id="dl-link-win-compat" href="#" role="button" onclick="downloadRelease('windowsCompat', event)" class="platform-link">🪟 Windows Compat (.msi)</a>
             <a id="dl-link-mac" href="#" role="button" onclick="downloadRelease('macos', event)" class="platform-link">🍎 macOS (.tar.gz)</a>
             <a id="dl-link-linux" href="#" role="button" onclick="downloadRelease('linux', event)" class="platform-link">🐧 Linux (.tar.gz)</a>
             <span class="platform-version-tag" id="platform-version-display">v0.9.6</span>
@@ -2188,7 +2189,8 @@
     function getDownloadUrls(version) {
         const base = `https://github.com/anonympins/libertide/releases/download/libertide-${version}`;
         return {
-            windows: `${base}/libertide-windows-x64.zip`,
+            windows: `${base}/libertide-x64-installer.msi`,
+            windowsCompat: `${base}/libertide-x64-compat-installer.msi`,
             macos: `${base}/libertide-macos-arm64.tar.gz`,
             linux: `${base}/libertide-linux-x64.tar.gz`
         };
@@ -2278,7 +2280,7 @@
         if (mainBtn) {
             let targetOs = os;
             if (assetsChecked && !availableDownloads[targetOs]) {
-                targetOs = ['windows', 'linux', 'macos'].find(k => Boolean(availableDownloads[k])) || null;
+                targetOs = ['windows', 'windowsCompat', 'linux', 'macos'].find(k => Boolean(availableDownloads[k])) || null;
             }
 
             if (targetOs && (availableDownloads[targetOs] || !assetsChecked)) {
@@ -2295,6 +2297,11 @@
             winLink.style.display = (!assetsChecked || availableDownloads.windows) ? 'inline-flex' : 'none';
         }
 
+        const winCompatLink = document.getElementById('dl-link-win-compat');
+        if (winCompatLink) {
+            winCompatLink.style.display = (!assetsChecked || availableDownloads.windowsCompat) ? 'inline-flex' : 'none';
+        }
+
         const macLink = document.getElementById('dl-link-mac');
         if (macLink) {
             macLink.style.display = (!assetsChecked || availableDownloads.macos) ? 'inline-flex' : 'none';
@@ -2307,7 +2314,7 @@
 
         const otherLabel = document.getElementById('other-platforms-label');
         const platformsContainer = document.getElementById('download-platforms');
-        const hasAnyPlatform = Boolean(availableDownloads.windows || availableDownloads.macos || availableDownloads.linux);
+        const hasAnyPlatform = Boolean(availableDownloads.windows || availableDownloads.windowsCompat || availableDownloads.macos || availableDownloads.linux);
         if (platformsContainer) platformsContainer.style.display = hasAnyPlatform ? 'flex' : 'none';
 
         if (otherLabel) otherLabel.textContent = labels.other;
@@ -2329,12 +2336,16 @@
                 }
 
                 if (Array.isArray(data.assets)) {
-                    const winAsset = data.assets.find(a => a.name.includes('windows') && a.name.endsWith('.zip') && a.state === 'uploaded');
+                    const winAsset = data.assets.find(a => a.name.toLowerCase().includes('libertide-x64-installer.msi') && a.state === 'uploaded')
+                        || data.assets.find(a => a.name.toLowerCase().endsWith('.msi') && !a.name.toLowerCase().includes('compat') && a.state === 'uploaded');
+                    const winCompatAsset = data.assets.find(a => a.name.toLowerCase().includes('libertide-x64-compat-installer.msi') && a.state === 'uploaded')
+                        || data.assets.find(a => a.name.toLowerCase().endsWith('.msi') && a.name.toLowerCase().includes('compat') && a.state === 'uploaded');
                     const macAsset = data.assets.find(a => (a.name.includes('macos') || a.name.includes('darwin')) && a.state === 'uploaded');
                     const linuxAsset = data.assets.find(a => a.name.includes('linux') && a.state === 'uploaded');
 
                     availableDownloads = {
                         windows: winAsset ? winAsset.browser_download_url : null,
+                        windowsCompat: winCompatAsset ? winCompatAsset.browser_download_url : null,
                         macos: macAsset ? macAsset.browser_download_url : null,
                         linux: linuxAsset ? linuxAsset.browser_download_url : null
                     };
@@ -2356,7 +2367,7 @@
         if (targetPlatform === 'auto') {
             targetPlatform = detectOS();
             if (assetsChecked && !availableDownloads[targetPlatform]) {
-                targetPlatform = ['windows', 'linux', 'macos'].find(k => Boolean(availableDownloads[k])) || 'windows';
+                targetPlatform = ['windows', 'windowsCompat', 'linux', 'macos'].find(k => Boolean(availableDownloads[k])) || 'windows';
             }
         }
         const url = (availableDownloads && availableDownloads[targetPlatform]) || getDownloadUrls(currentVersion)[targetPlatform];
