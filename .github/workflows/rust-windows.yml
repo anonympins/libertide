@@ -309,7 +309,7 @@ jobs:
           if (Test-Path README.md) { Copy-Item README.md "dist/app/" }
           if (Test-Path LICENSE) { Copy-Item LICENSE "dist/app/" }
 
-          # 5. Inclusion du modèle Qwen 0.5B pour le MSI (models\qwen2.5-0.5b-instruct-q4_k_m.gguf)
+          # 5. Inclusion des modèles locaux pour le MSI (Qwen 0.5B et Whisper ggml-base.bin)
           $qwenModelName = "qwen2.5-0.5b-instruct-q4_k_m.gguf"
           $modelSourcePath = Join-Path (Get-Location) "models\$qwenModelName"
           if ((Test-Path $modelSourcePath) -and ((Get-Item $modelSourcePath).Length -lt 10MB)) {
@@ -321,7 +321,7 @@ jobs:
           if ((Test-Path $modelSourcePath) -and ((Get-Item $modelSourcePath).Length -gt 10MB)) {
             $candidateModel = Get-Item $modelSourcePath
           } else {
-          $candidateModel = Get-ChildItem -Path . -Recurse -Filter $qwenModelName -File -ErrorAction SilentlyContinue | Where-Object { $_.Length -gt 100MB } | Select-Object -First 1
+            $candidateModel = Get-ChildItem -Path . -Recurse -Filter $qwenModelName -File -ErrorAction SilentlyContinue | Where-Object { $_.Length -gt 100MB } | Select-Object -First 1
           }
           if ($candidateModel) {
             Write-Host "Modèle Qwen 0.5B détecté ($($candidateModel.FullName))."
@@ -330,6 +330,28 @@ jobs:
             Write-Host "Téléchargement du modèle Qwen 0.5B pour inclusion dans le package MSI..."
             $qwenUrl = "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/qwen2.5-0.5b-instruct-q4_k_m.gguf"
             Invoke-WebRequest -Uri $qwenUrl -OutFile "dist/model/$qwenModelName"
+          }
+
+          $whisperModelName = "ggml-base.bin"
+          $whisperSourcePath = Join-Path (Get-Location) "models\$whisperModelName"
+          if ((Test-Path $whisperSourcePath) -and ((Get-Item $whisperSourcePath).Length -lt 10MB)) {
+            Write-Host "Pointeur Git LFS détecté pour $whisperSourcePath. Récupération avec git lfs pull..."
+            git lfs pull --include="models/$whisperModelName" 2>$null
+          }
+
+          $candidateWhisper = $null
+          if ((Test-Path $whisperSourcePath) -and ((Get-Item $whisperSourcePath).Length -gt 10MB)) {
+            $candidateWhisper = Get-Item $whisperSourcePath
+          } else {
+            $candidateWhisper = Get-ChildItem -Path . -Recurse -Filter $whisperModelName -File -ErrorAction SilentlyContinue | Where-Object { $_.Length -gt 50MB } | Select-Object -First 1
+          }
+          if ($candidateWhisper) {
+            Write-Host "Modèle Whisper détecté ($($candidateWhisper.FullName))."
+            Copy-Item $candidateWhisper.FullName "dist/model/$whisperModelName" -Force
+          } else {
+            Write-Host "Téléchargement du modèle Whisper ggml-base.bin pour inclusion dans le package MSI..."
+            $whisperUrl = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin"
+            Invoke-WebRequest -Uri $whisperUrl -OutFile "dist/model/$whisperModelName"
           }
 
           Write-Host "Contenu de dist/app :"
@@ -358,7 +380,7 @@ jobs:
 
           # Générer les descripteurs séparés pour l'application et le modèle optionnel
           & heat.exe dir "dist/app" -cg AppComponents -dr INSTALLFOLDER -gg -scom -sfrag -srd -var "var.SourceDir" -out "app_files.wxs"
-          & heat.exe dir "dist/model" -cg QwenModelComponents -dr MODELSDIR -gg -scom -sfrag -srd -var "var.ModelDir" -out "model_files.wxs"
+          & heat.exe dir "dist/model" -cg LocalModelComponents -dr MODELSDIR -gg -scom -sfrag -srd -var "var.ModelDir" -out "model_files.wxs"
 
           # Extraction dynamique de la version pour que Windows Installer autorise la mise à jour (MajorUpgrade)
           $appVersion = "1.0.0"
@@ -458,8 +480,8 @@ jobs:
               <Feature Id="ProductFeature" Title="Libertide" Level="1" Absent="disallow" Display="expand">
                 <ComponentGroupRef Id="AppComponents" />
                 <ComponentRef Id="ApplicationShortcut" />
-                <Feature Id="FeatureQwenModel" Title="Modele local Qwen 0.5B" Description="Modele compact pour commandes locales et completives sans connexion internet (optionnel)" Level="1" Absent="allow">
-                  <ComponentGroupRef Id="QwenModelComponents" />
+                <Feature Id="FeatureLocalModels" Title="Modèles locaux (Qwen et Whisper)" Description="Modèles compacts pour commandes locales et transcription vocale hors-ligne (optionnel)" Level="1" Absent="allow">
+                  <ComponentGroupRef Id="LocalModelComponents" />
                 </Feature>
               </Feature>
             </Product>
