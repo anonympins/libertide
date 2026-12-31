@@ -2171,7 +2171,11 @@ pub fn fast_classify_intent(query: &str, screen_hint: Option<&str>) -> Vec<Comma
         return vec![CommandTag::TextInputOrDictation];
     }
 
-    if lower.contains("nettoie")
+    let normalized_query = lower.replace(['é', 'è', 'ê', 'ë'], "e");
+    if normalized_query.contains("nettoi")
+        || normalized_query.contains("netoi")
+        || normalized_query.contains("nettoy")
+        || normalized_query.contains("netoy")
         || lower.contains("nettoyer")
         || lower.contains("nettoyage")
         || lower.contains("libère de l'espace")
@@ -2288,6 +2292,13 @@ pub fn build_routed_system_prompt(tags: &[CommandTag], lang_name: &str) -> Strin
     let is_small = is_small_model(preset);
 
     if !preset.supports_complex_commands {
+        let apps_ctx = if effective_tags.contains(&CommandTag::AppManagement)
+            || effective_tags.contains(&CommandTag::SystemMaintenanceAndCleanup)
+        {
+            crate::app_resolver::get_detected_apps_prompt_context()
+        } else {
+            String::new()
+        };
         return format!(
 r#"Tu es l'agent conversationnel et routeur Libertide ({lang_name}).
 LANGUE : Réponds toujours dans la langue de la consigne utilisateur (par défaut : {lang_name}).
@@ -2296,14 +2307,19 @@ Commandes de routeur autorisées :
 - Régler ou couper le son : {{"action": "set_volume", "command": "up"|"down"|"mute"|"unmute"}} ou {{"action": "mute_audio"}}
 - Activer la dictée vocale : {{"action": "activate_dictation"}},
 - Désactiver la dictée vocale : {{"action": "deactivate_dictation"}}
-- Ouvre une application : {{"action": "open_app", "name": "nom"}}
+- Ouvre une application : {{"action": "open_app", "name": "nom"}} (ex: "Photos", "Spotify", "Bloc-notes", "Calculatrice", "cleanmgr", "Terminal")
 - Ferme une application : {{"action": "close_app", "name": "nom"}}
 - Focus sur une fenêtre : {{"action": "focus_window", "title": "titre"}}
-- Schedule a task : {{"action": "schedule_prompt", "delay_seconds": 300, "prompt": "consigne", "label": "titre"}}
+- Nettoyer le système ou libérer de l'espace : {{"action": "open_app", "name": "cleanmgr"}} (ou le nom d'un nettoyeur détecté)
+ - Schedule a task : {{"action": "schedule_prompt", "delay_seconds": 300, "prompt": "consigne", "label": "titre"}}
 - Sous-titres en direct : {{"action": "live_subtitles", "enabled": true|false}}
 - Verrouiller la session : {{"action": "lock_session"}}
 - Effacer le presse papier {{"action": "clear_clipboard"}}
 - Domotique locale : {{"action": "home_control", "domain": "light", "service": "turn_on"|"turn_off", "entity_id": "..."}}, {{"action": "home_scene", "scene": "sleep"|"meal_work"|"emergency"}}
+{apps_ctx}
+Règles d'action obligatoires :
+- Dès que l'utilisateur demande d'ouvrir, lancer ou démarrer une application, un logiciel ou un outil (ex: "ouvre les photos", "lance la calculatrice", "ouvre spotify"), émets IMPÉRATIVEMENT l'action "open_app" dans "actions" avec le nom de l'application. Le tableau "actions" ne doit JAMAIS être vide.
+- Exploite les descriptions données sous [Applications installées et détectées sur ce système] pour déduire l'application adéquate selon la tâche exprimée (ex: retouche, musique, météo, notes, capture).
 
 Limites et tâches complexes :
 Ce modèle compact ne prend pas en charge l'analyse de pages web ni la navigation internet. Si l'utilisateur demande une tâche complexe (navigation web, analyse de page ou d'écran, clics multiples), renvoie "actions": [] et conseille poliment dans "narration" d'installer un modèle plus grand (3B ou 7B) dans les réglages ou d'utiliser une IA distante.
@@ -2311,6 +2327,14 @@ Ce modèle compact ne prend pas en charge l'analyse de pages web ni la navigatio
 Format de réponse : réponds strictement en un seul objet JSON. "nextPass" doit toujours valoir false.
 
 Exemples :
+Demande : "Ouvre les photos"
+{{
+  "narration": "J'ouvre l'application Photos.",
+  "actions": [{{"action": "open_app", "name": "Photos"}}],
+  "nextPass": false,
+  "quick_suggestions": []
+}}
+
 Demande : "Mets le son plus fort"
 {{
   "narration": "J'augmente le volume sonore.",
@@ -2318,6 +2342,14 @@ Demande : "Mets le son plus fort"
   "nextPass": false,
   "quick_suggestions": []
 }}
+
+ Demande : "Nettoie mon ordinateur"
+ {{
+   "narration": "J'ouvre l'outil de nettoyage de disque.",
+   "actions": [{{"action": "open_app", "name": "cleanmgr"}}],
+   "nextPass": false,
+   "quick_suggestions": []
+ }}
 
 Demande : "Baisse le son"
 {{
@@ -2693,9 +2725,10 @@ Règles d'audio et volume (tag SET_VOLUME_OR_MUTE_UNMUTE / AUDIO_SETTINGS / MUTE
                 let apps_ctx = crate::app_resolver::get_detected_apps_prompt_context();
                 prompt.push_str(r#"
 Règles d'applications (tag APP_MANAGEMENT) :
-- Pour lancer une application : utilise impérativement "open_app" avec le nom le plus fidèle dans "name".
+- Pour lancer une application : utilise impérativement "open_app" avec le nom le plus fidèle dans "name" (sans recopier la description entre parenthèses).
 - Priorité absolue aux applications installées : base-toi en priorité sur la liste des applications détectées sur le système ci-dessous sous [Applications installées et détectées sur ce système].
-- Déduction d'intention : si l'utilisateur exprime un besoin général ou une tâche (ex: 'ouvre mes mails', 'lance un tableur', 'mets de la musique', 'ouvre le terminal', 'ouvre un éditeur de texte', 'nettoie mon pc'), choisis directement l'application correspondante présente dans la liste des applications détectées (ex: 'CCleaner', 'Nettoyage de disque').
+- Exploite les descriptions et rôles : chaque application peut être accompagnée de sa description et de ses mots-clés entre parenthèses. Déduis à partir de cette description l'application adéquate selon le besoin de l'utilisateur (ex: retouche d'image, calculs, météo, prise de notes, agenda, capture d'écran, musique).
+- Déduction d'intention : si l'utilisateur exprime un besoin général ou une tâche (ex: 'ouvre mes mails', 'lance un tableur', 'mets de la musique', 'ouvre le terminal', 'ouvre un éditeur de texte', 'nettoie mon pc', 'ouvre les photos', 'affiche la météo', 'fais une capture'), choisis directement l'application correspondante présente dans la liste des applications détectées (ex: 'Courrier', 'Excel', 'Spotify', 'Photos', 'Météo', 'Outil Capture').
 - Si l'application demandée n'apparaît pas dans la liste, utilise son nom usuel ou exécutable standard (ex: "calc", "notepad", "code").
 - Pour fermer : "close_app" avec "name": "nom_application" (ou son titre visible à l'écran).
 - Recherche locale vs web : "open_search" = recherche locale système (Win+S). "open_search_browser" = recherche web.
