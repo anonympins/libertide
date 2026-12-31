@@ -255,7 +255,7 @@ impl OverlayApp {
             .or_else(|| read_env_var_from_file(".env", "ZOOM_FACTOR"))
             .and_then(|s| s.trim().parse::<f32>().ok())
             .map(|z| z.clamp(0.7, 2.5))
-            .unwrap_or(1.0);
+            .unwrap_or(1.35);
         cc.egui_ctx.set_zoom_factor(initial_zoom);
 
         let llm_config = resolve_llm_config();
