@@ -739,9 +739,9 @@ impl OverlayApp {
             let _ = app.twitch_channel_sender.send(app.current_twitch_channel.clone());
         }
 
-        if llm_config.provider == LlmProvider::Local {
+        if llm_config.provider == LlmProvider::Local || local_llm::is_compat_mode() {
             std::thread::spawn(|| {
-                std::thread::sleep(Duration::from_millis(1500));
+                std::thread::sleep(Duration::from_millis(500));
                 println!("[Main] Préchargement sécurisé du LLM local après initialisation UI...");
                 local_llm::init_local_llm();
                 println!("[Main] Préchargement LLM local terminé.");
@@ -1909,17 +1909,41 @@ fn attach_console_if_available() {
     }
 }
 
+#[cfg(windows)]
+fn install_gpu_crash_watchdog() {
+    extern "system" {
+        fn SetUnhandledExceptionFilter(
+            lpTopLevelExceptionFilter: Option<unsafe extern "system" fn(*mut std::ffi::c_void) -> i32>,
+        ) -> Option<unsafe extern "system" fn(*mut std::ffi::c_void) -> i32>;
+    }
+
+    unsafe extern "system" fn unhandled_exception_handler(_info: *mut std::ffi::c_void) -> i32 {
+        // En cas de violation d'accès native (0xc0000005), forcer le mode compatibilité pour le prochain lancement
+        let _ = crate::fs_util::write_env_var_to_file(".env", "COMPAT", "true");
+        0 // EXCEPTION_CONTINUE_SEARCH
+    }
+
+    unsafe {
+        let _ = SetUnhandledExceptionFilter(Some(unhandled_exception_handler));
+    }
+}
+
 fn main() -> eframe::Result<()> {
     #[cfg(windows)]
     {
         attach_console_if_available();
         disable_crt_assertion_dialogs();
+        install_gpu_crash_watchdog();
     }
+    local_llm::apply_compat_env_overrides();
     fix_startup_working_directory();
     logger::init_file_logger();
     crate::fs_util::init_secure_profile();
     load_keybindings();
     crate::autostart::register_vault_file_association();
+    if local_llm::is_compat_mode() {
+        println!("[Main] Démarrage en mode compatibilité : exécution intégrale en mode CPU (aucun appel GPU / Vulkan).");
+    }
 
     let (event_tx, event_rx) = channel::<AgentEvent>();
     let (cmd_tx, cmd_rx) = unbounded_channel::<AgentCommand>();
@@ -1948,8 +1972,7 @@ fn main() -> eframe::Result<()> {
         virtual_keyboard::init_keyboard_model_async(event_tx_kb);
     }
 
-    if llm_config.provider == LlmProvider::Local {
-        std::thread::sleep(Duration::from_millis(500));
+    if llm_config.provider == LlmProvider::Local || local_llm::is_compat_mode() {
         std::thread::spawn(|| {
             println!("[Main] Démarrage du thread de préchargement LLM local...");
             local_llm::init_local_llm();

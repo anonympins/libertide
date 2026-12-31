@@ -696,8 +696,52 @@ pub fn is_legacy_gpu_name(name: &str) -> bool {
     false
 }
 
+/// Indique si l'application s'exécute en version de compatibilité 100% CPU
+pub fn is_compat_mode() -> bool {
+    #[cfg(feature = "compat")]
+    {
+        return true;
+    }
+    static IS_COMPAT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *IS_COMPAT.get_or_init(|| {
+        if let Ok(exe) = std::env::current_exe() {
+            let name = exe.file_name().and_then(|n| n.to_str()).unwrap_or("").to_lowercase();
+            if name.contains("compat") || name.contains("cpu") {
+                println!("[Mode compatibilité] Exécutable compatible CPU détecté : {name}");
+                return true;
+            }
+        }
+        std::env::var("COMPAT")
+            .or_else(|_| std::env::var("LIBERTIDE_COMPAT"))
+            .or_else(|_| std::env::var("FULL_CPU"))
+            .or_else(|_| std::env::var("DISABLE_GPU"))
+            .ok()
+            .or_else(|| crate::fs_util::read_env_var_from_file(".env", "COMPAT"))
+            .or_else(|| crate::fs_util::read_env_var_from_file(".env", "LIBERTIDE_COMPAT"))
+            .or_else(|| crate::fs_util::read_env_var_from_file(".env", "FULL_CPU"))
+            .or_else(|| crate::fs_util::read_env_var_from_file(".env", "DISABLE_GPU"))
+            .map(|s| {
+                let t = s.trim();
+                t == "1" || t.eq_ignore_ascii_case("true") || t.eq_ignore_ascii_case("yes") || t.eq_ignore_ascii_case("on")
+            })
+            .unwrap_or(false)
+    })
+}
+
+/// Neutralise les pilotes GPU au niveau des variables d'environnement système
+pub fn apply_compat_env_overrides() {
+    if is_compat_mode() {
+        std::env::set_var("DISABLE_GPU", "1");
+        std::env::set_var("CUDA_VISIBLE_DEVICES", "-1");
+        std::env::set_var("GGML_VULKAN_DEVICE", "-1");
+    }
+}
+
 /// Vérifie si le GPU hôte est un composant ancien risquant de planter sur Vulkan
 pub fn is_legacy_or_unsupported_gpu() -> bool {
+    if is_compat_mode() {
+        return true;
+    }
     static IS_LEGACY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *IS_LEGACY.get_or_init(|| {
         if std::env::var("DISABLE_GPU").map_or(false, |v| v == "1" || v.eq_ignore_ascii_case("true")) {
@@ -737,7 +781,7 @@ pub fn is_legacy_or_unsupported_gpu() -> bool {
 }
 
 pub fn resolve_default_gpu_layers() -> u32 {
-    if is_legacy_or_unsupported_gpu() {
+    if is_compat_mode() || is_legacy_or_unsupported_gpu() {
         return 0;
     }
     std::env::var("LLAMA_GPU_LAYERS")
@@ -748,7 +792,7 @@ pub fn resolve_default_gpu_layers() -> u32 {
 }
 
 pub fn resolve_vlm_gpu_layers() -> u32 {
-    if is_legacy_or_unsupported_gpu() {
+    if is_compat_mode() || is_legacy_or_unsupported_gpu() {
         return 0;
     }
     std::env::var("VLM_GPU_LAYERS")
@@ -2308,7 +2352,7 @@ Commandes de routeur autorisées :
 - Régler la taille du pointeur de souris : {{"action": "set_cursor_size", "command": "up"|"down"|"min"|"max"|"reset"}}
 - Activer la dictée vocale : {{"action": "activate_dictation"}},
 - Désactiver la dictée vocale : {{"action": "deactivate_dictation"}}
-- Ouvre une application : {{"action": "open_app", "name": "nom"}} (ex: "Photos", "Spotify", "Bloc-notes", "Calculatrice", "cleanmgr", "Terminal")
+- Ouvre une application : {{"action": "open_app", "name": "nom"}} (ex: "explorer.exe", "Photos", "Spotify", "Bloc-notes", "Calculatrice", "cleanmgr", "Terminal")
 - Ferme une application : {{"action": "close_app", "name": "nom"}}
 - Focus sur une fenêtre : {{"action": "focus_window", "title": "titre"}}
 - Nettoyer le système ou libérer de l'espace : {{"action": "open_app", "name": "cleanmgr"}} (ou le nom d'un nettoyeur détecté)
@@ -2957,7 +3001,7 @@ Règles de messagerie, e-mails et recherche de contacts (tag COMMUNICATION_AND_M
 Règles de gestion de fichiers et explorateur (tag FILE_MANAGEMENT_AND_EXPLORER) :
 - Pour ouvrir tout fichier, document, tableur, PDF ou image dans son logiciel par défaut : utilise impérativement l'action "open_file" avec "path": "chemin/vers/fichier.ext".
 - SÉCURITÉ OPEN_FILE : Le chemin spécifié doit être un chemin de fichier direct ou une URL, sans caractères de commande shell (&, |, ;, redirection).
-- Pour lancer ou ouvrir un dossier dans l'Explorateur Windows / Finder : utilise "open_app" avec "name": "explorer.exe".
+- Pour ouvrir l'Explorateur de fichiers ou un dossier : utilise "open_app" avec "name": "explorer.exe". Sous Windows, l'exécutable système exact est impérativement "explorer.exe".
 - Formate systématiquement tous les documents ou fichiers découverts sous forme de liens cliquables interactifs [link="action:Ouvrir le fichier : nom.pdf"]📄 nom.pdf[/link] ou [link="action:Ouvrir l'image : photo.png"]🖼️ photo.png[/link].
 "#);
             }
@@ -3505,6 +3549,12 @@ Règles de maintenance et nettoyage système (tag SYSTEM_MAINTENANCE_AND_CLEANUP
 pub static GPU_INIT_LOCK: Mutex<()> = Mutex::new(());
 static MODEL_CACHE: Mutex<Option<HashMap<PathBuf, LocalLlamaEngine>>> = Mutex::new(None);
 static LOCAL_ENGINE: Mutex<Option<LocalLlamaEngine>> = Mutex::new(None);
+static LOCAL_LOADING: AtomicBool = AtomicBool::new(false);
+
+pub fn is_local_llm_ready() -> bool {
+    let guard = LOCAL_ENGINE.lock().unwrap_or_else(|e| e.into_inner());
+    guard.is_some()
+}
 #[allow(dead_code)]
 static ROUTER_ENGINE: Mutex<Option<LocalLlamaEngine>> = Mutex::new(None);
 pub static LAST_SPOKEN_NARRATION: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -5170,7 +5220,7 @@ impl LocalLlamaEngine {
             model_path.to_path_buf()
         };
 
-        let requested_gpu_layers = if is_legacy_or_unsupported_gpu() {
+        let requested_gpu_layers = if is_compat_mode() || is_legacy_or_unsupported_gpu() {
             0
         } else {
             requested_gpu_layers
@@ -5318,12 +5368,12 @@ impl LocalLlamaEngine {
         } else if self.gpu_enabled {
             (num_cpus / 2).clamp(2, 6) as i32
         } else {
-            (num_cpus / 2).clamp(2, 4) as i32
+            (num_cpus.saturating_sub(1)).clamp(2, 8) as i32
         };
         let threads_batch = if self.gpu_enabled {
             threads.min(6)
         } else {
-            (num_cpus / 2).clamp(2, 6) as i32
+            (num_cpus.saturating_sub(1)).clamp(2, 8) as i32
         };
         let ctx_params = LlamaContextParams::default()
             .with_n_ctx(std::num::NonZeroU32::new(max_ctx))
@@ -5601,12 +5651,13 @@ impl LocalLlamaEngine {
             .and_then(|s| s.trim().parse::<u32>().ok())
             .unwrap_or(4096);
         let n_batch = 512;
-        let threads = if self.gpu_enabled {
-            4
+        let num_cpus = std::thread::available_parallelism().map_or(4, |p| p.get());
+        let threads = if let Ok(t_str) = std::env::var("LLAMA_THREADS") {
+            t_str.trim().parse::<i32>().unwrap_or(4).clamp(1, 16)
+        } else if self.gpu_enabled {
+            (num_cpus / 2).clamp(2, 6) as i32
         } else {
-            std::thread::available_parallelism()
-                .map_or(2, |p| p.get() / 2)
-                .clamp(2, 4) as i32
+            (num_cpus.saturating_sub(1)).clamp(2, 8) as i32
         };
         let ctx_params = LlamaContextParams::default()
             .with_n_ctx(std::num::NonZeroU32::new(max_ctx))
@@ -5715,18 +5766,41 @@ impl LocalLlamaEngine {
         Ok(output)
     }
 
+    /// Préchauffe le modèle en mode CPU pour forcer la mise en cache mémoire (RAM) des tenseurs
+    /// et éviter la latence élevée (page faults / allocation initiale) sur la première consigne utilisateur.
+    pub fn warmup_cpu(&self) {
+        println!("[Local LLM] Préchauffage du modèle CPU en mémoire vive...");
+        let start = Instant::now();
+
+        let preset = get_active_preset();
+        let dummy_prompt = match preset.family {
+            ModelFamily::Llama3 => "<|begin_of_text|><|start_header_id|>user<|end_header_id|>\n\nBonjour<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n",
+            ModelFamily::ChatML => "<|im_start|>user\nBonjour<|im_end|>\n<|im_start|>assistant\n",
+        };
+
+        if let Err(e) = self.generate_fast(dummy_prompt, 1) {
+            eprintln!("[Local LLM] Avertissement préchauffage CPU : {e}");
+        } else {
+            println!(
+                "[Local LLM] Préchauffage CPU terminé avec succès en {:.2}s (toutes les couches sont chaudes en RAM).",
+                start.elapsed().as_secs_f32()
+            );
+        }
+    }
+
     pub fn generate_raw_text(&self, formatted_prompt: &str, max_tokens: usize) -> Result<String, String> {
         let max_ctx = std::env::var("LLAMA_CTX_SIZE")
             .ok()
             .and_then(|s| s.trim().parse::<u32>().ok())
             .unwrap_or(8192);
         let n_batch = 512;
-        let threads = if self.gpu_enabled {
-            4
+        let num_cpus = std::thread::available_parallelism().map_or(4, |p| p.get());
+        let threads = if let Ok(t_str) = std::env::var("LLAMA_THREADS") {
+            t_str.trim().parse::<i32>().unwrap_or(4).clamp(1, 16)
+        } else if self.gpu_enabled {
+            (num_cpus / 2).clamp(2, 6) as i32
         } else {
-            std::thread::available_parallelism()
-                .map_or(2, |p| p.get() / 2)
-                .clamp(2, 4) as i32
+            (num_cpus.saturating_sub(1)).clamp(2, 8) as i32
         };
         let ctx_params = LlamaContextParams::default()
             .with_n_ctx(std::num::NonZeroU32::new(max_ctx))
@@ -6151,11 +6225,8 @@ pub fn init_local_llm() {
         return;
     }
 
-    {
-        let lock = LOCAL_ENGINE.lock().unwrap_or_else(|e| e.into_inner());
-        if lock.is_some() {
-            return;
-        }
+    if is_local_llm_ready() || LOCAL_LOADING.swap(true, AtomicOrdering::SeqCst) {
+        return;
     }
 
     if let Some(path) = find_local_llama_model_file() {
@@ -6168,6 +6239,11 @@ pub fn init_local_llm() {
                     format!("💻 Modèle local {} prêt en mode CPU", preset.name)
                 };
                 println!("[Local LLM] {status_msg}");
+
+                if !engine.gpu_enabled {
+                    engine.warmup_cpu();
+                }
+
                 let mut lock = LOCAL_ENGINE.lock().unwrap_or_else(|e| e.into_inner());
                 *lock = Some(engine);
             }
@@ -6176,6 +6252,7 @@ pub fn init_local_llm() {
             }
         }
     }
+    LOCAL_LOADING.store(false, AtomicOrdering::SeqCst);
 }
 
 /// Exécute la complétion avec le format de prompt ChatML de Qwen 2.5 Instruct

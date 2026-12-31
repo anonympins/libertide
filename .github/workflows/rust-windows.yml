@@ -34,7 +34,7 @@ jobs:
             use_vulkan: true
             artifact_suffix: ""
           - variant: compat
-            features: ""
+            features: "--features compat"
             rustflags: "-C debuginfo=0 -C target-cpu=x86-64 -C target-feature=-avx,-avx2,-fma,-f16c,-sse4.1,-sse4.2"
             use_vulkan: false
             artifact_suffix: "-compat"
