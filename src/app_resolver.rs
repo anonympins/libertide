@@ -256,7 +256,7 @@ pub fn get_or_scan_installed_apps() -> Vec<InstalledAppInfo> {
             display_name: "Terminal".to_string(),
             launch_target: "wt.exe".to_string(),
             is_uwp: false,
-            description: "commandes windows".to_string(),
+            description: Some("commandes windows".to_string()),
             keywords: vec!["terminal".into(), "console".into(), "cmd".into(), "powershell".into()],
         });
         discovered.push(InstalledAppInfo {
