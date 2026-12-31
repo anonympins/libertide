@@ -125,7 +125,104 @@ jobs:
             curl -L -f -o "$WHISPER_TARGET" "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin"
           fi
 
-          # Exclusion des fichiers temporaires à la racine sans toucher au dossier dist/models
+          # Extraction de la version
+          APP_VERSION="1.0.0"
+          if [ -f "Cargo.toml" ]; then
+            PARSED_VER=$(grep -m1 '^version = ' Cargo.toml | cut -d '"' -f2 || true)
+            [ -n "$PARSED_VER" ] && APP_VERSION="$PARSED_VER"
+          fi
+
+          # Construction du bundle Libertide.app
+          APP_BUNDLE="Libertide.app"
+          mkdir -p "$APP_BUNDLE/Contents/MacOS"
+          mkdir -p "$APP_BUNDLE/Contents/Resources"
+
+          # Binaire réel et script lanceur
+          cp dist/libertide "$APP_BUNDLE/Contents/MacOS/libertide-bin"
+          chmod +x "$APP_BUNDLE/Contents/MacOS/libertide-bin"
+
+          {
+            echo '#!/bin/bash'
+            echo 'BUNDLE_DIR="$(cd "$(dirname "$0")" && pwd)"'
+            echo 'USER_DIR="$HOME/Library/Application Support/Libertide"'
+            echo 'mkdir -p "$USER_DIR/models"'
+            echo 'for m in "$BUNDLE_DIR/models"/*; do'
+            echo '  [ -e "$m" ] || continue'
+            echo '  base="$(basename "$m")"'
+            echo '  if [ ! -e "$USER_DIR/models/$base" ]; then'
+            echo '    ln -s "$m" "$USER_DIR/models/$base" 2>/dev/null || true'
+            echo '  fi'
+            echo 'done'
+            echo 'export DYLD_LIBRARY_PATH="$BUNDLE_DIR:${DYLD_LIBRARY_PATH:-}"'
+            echo 'cd "$USER_DIR"'
+            echo 'exec "$BUNDLE_DIR/libertide-bin" "$@"'
+          } > "$APP_BUNDLE/Contents/MacOS/libertide"
+          chmod +x "$APP_BUNDLE/Contents/MacOS/libertide"
+
+          # Bibliothèques dynamiques et modèles
+          cp -f dist/*.dylib "$APP_BUNDLE/Contents/MacOS/" 2>/dev/null || true
+          cp -R dist/models "$APP_BUNDLE/Contents/MacOS/"
+
+          # Génération du fichier d'icône AppIcon.icns
+          if [ -f "public/favicon-256x256.png" ]; then
+            mkdir -p AppIcon.iconset
+            sips -z 16 16     public/favicon-256x256.png --out AppIcon.iconset/icon_16x16.png
+            sips -z 32 32     public/favicon-256x256.png --out AppIcon.iconset/icon_16x16@2x.png
+            sips -z 32 32     public/favicon-256x256.png --out AppIcon.iconset/icon_32x32.png
+            sips -z 64 64     public/favicon-256x256.png --out AppIcon.iconset/icon_32x32@2x.png
+            sips -z 128 128   public/favicon-256x256.png --out AppIcon.iconset/icon_128x128.png
+            sips -z 256 256   public/favicon-256x256.png --out AppIcon.iconset/icon_128x128@2x.png
+            sips -z 256 256   public/favicon-256x256.png --out AppIcon.iconset/icon_256x256.png
+            sips -z 512 512   public/favicon-256x256.png --out AppIcon.iconset/icon_256x256@2x.png
+            sips -z 512 512   public/favicon-256x256.png --out AppIcon.iconset/icon_512x512.png
+            iconutil -c icns AppIcon.iconset -o "$APP_BUNDLE/Contents/Resources/AppIcon.icns"
+            rm -rf AppIcon.iconset
+          fi
+
+          # Descripteur Info.plist
+          {
+            echo '<?xml version="1.0" encoding="UTF-8"?>'
+            echo '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">'
+            echo '<plist version="1.0">'
+            echo '<dict>'
+            echo '    <key>CFBundleDevelopmentRegion</key>'
+            echo '    <string>fr</string>'
+            echo '    <key>CFBundleExecutable</key>'
+            echo '    <string>libertide</string>'
+            echo '    <key>CFBundleIconFile</key>'
+            echo '    <string>AppIcon</string>'
+            echo '    <key>CFBundleIdentifier</key>'
+            echo '    <string>org.libertide.app</string>'
+            echo '    <key>CFBundleInfoDictionaryVersion</key>'
+            echo '    <string>6.0</string>'
+            echo '    <key>CFBundleName</key>'
+            echo '    <string>Libertide</string>'
+            echo '    <key>CFBundlePackageType</key>'
+            echo '    <string>APPL</string>'
+            echo '    <key>CFBundleShortVersionString</key>'
+            echo "    <string>$APP_VERSION</string>"
+            echo '    <key>CFBundleVersion</key>'
+            echo "    <string>$APP_VERSION</string>"
+            echo '    <key>LSMinimumSystemVersion</key>'
+            echo '    <string>11.0</string>'
+            echo '    <key>NSHighResolutionCapable</key>'
+            echo '    <true/>'
+            echo '    <key>NSMicrophoneUsageDescription</key>'
+            echo "    <string>Libertide requiert l'accès au microphone pour la commande vocale et la dictée.</string>"
+            echo '    <key>NSCameraUsageDescription</key>'
+            echo "    <string>Libertide requiert l'accès à la caméra pour l'oculométrie.</string>"
+            echo '</dict>'
+            echo '</plist>'
+          } > "$APP_BUNDLE/Contents/Info.plist"
+
+          # Création de l'image disque .dmg
+          DMG_STAGE="dmg_stage"
+          mkdir -p "$DMG_STAGE"
+          cp -R "$APP_BUNDLE" "$DMG_STAGE/"
+          ln -s /Applications "$DMG_STAGE/Applications"
+          hdiutil create -volname "Libertide" -srcfolder "$DMG_STAGE" -ov -format UDZO libertide-macos-arm64.dmg
+          rm -rf "$DMG_STAGE"
+
           rm -f dist/*.onnx dist/*.bin dist/*.gguf dist/*.tflite dist/*.tar.bz2 dist/*.tmp 2>/dev/null || true
           tar -czvf libertide-macos-arm64.tar.gz -C dist .
 
@@ -133,13 +230,17 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: libertide-macos-arm64
-          path: libertide-macos-arm64.tar.gz
+          path: |
+            libertide-macos-arm64.dmg
+            libertide-macos-arm64.tar.gz
           if-no-files-found: error
 
       - name: Create GitHub Release
         if: startsWith(github.ref, 'refs/tags/') && github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
-          files: libertide-macos-arm64.tar.gz
+          files: |
+            libertide-macos-arm64.dmg
+            libertide-macos-arm64.tar.gz
           fail_on_unmatched_files: false
           token: ${{ secrets.GITHUB_TOKEN }}

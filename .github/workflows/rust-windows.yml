@@ -423,7 +423,7 @@ jobs:
           # Creer le fichier Product.wxs principal
           $productWxs = @"
           <?xml version="1.0" encoding="UTF-8"?>
-          <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+          <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi" xmlns:util="http://schemas.microsoft.com/wix/UtilExtension">
             <Product Id="*" Name="$prodName" Language="1036" Version="$appVersion" Manufacturer="Libertide" UpgradeCode="$upgradeCode">
               <Package InstallerVersion="301" Compressed="yes" InstallScope="perMachine" Platform="x64" />
               <MajorUpgrade Schedule="afterInstallInitialize" DowngradeErrorMessage="Une version plus recente de Libertide est deja installee." AllowSameVersionUpgrades="yes" />
@@ -458,6 +458,14 @@ jobs:
                 </Directory>
               </Directory>
 
+              <DirectoryRef Id="INSTALLFOLDER">
+                <Component Id="InstallFolderPermissions" Guid="8bf61250-7171-464a-a92c-e1bc151f1638">
+                  <CreateFolder>
+                    <util:PermissionEx User="Users" GenericAll="yes" />
+                  </CreateFolder>
+                </Component>
+              </DirectoryRef>
+
               <DirectoryRef Id="ApplicationProgramsFolder">
                 <Component Id="ApplicationShortcut" Guid="b483c66f-4a0b-4813-94c0-43513a89e927">
                   <Shortcut Id="ApplicationStartMenuShortcut"
@@ -480,6 +488,7 @@ jobs:
               <Feature Id="ProductFeature" Title="Libertide" Level="1" Absent="disallow" Display="expand">
                 <ComponentGroupRef Id="AppComponents" />
                 <ComponentRef Id="ApplicationShortcut" />
+                <ComponentRef Id="InstallFolderPermissions" />
                 <Feature Id="FeatureLocalModels" Title="Modèles locaux (Qwen et Whisper)" Description="Modèles compacts pour commandes locales et transcription vocale hors-ligne (optionnel)" Level="1" Absent="allow">
                   <ComponentGroupRef Id="LocalModelComponents" />
                 </Feature>
