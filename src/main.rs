@@ -41,12 +41,14 @@ mod app_ui;
 mod home_automation;
 mod updater;
 mod logger;
+mod app_resolver;
 
 pub use eyetracking::*;
 pub use agent_backend::*;
 pub use locale::*;
 pub use action_history::*;
 pub use home_automation::*;
+pub use app_resolver::*;
 
 use audio::spawn_audio_worker;
 use floating_window::{update_open_floating_cards, FloatingCard, FloatingContentType};
@@ -636,48 +638,61 @@ impl OverlayApp {
             api_key_error: None,
             active_downloads: {
                 let mut initial_downloads = Vec::new();
-                if !crate::audio::is_whisper_model_installed() {
-                    initial_downloads.push(ActiveDownloadState {
-                        label: "Modèle vocal Whisper".to_string(),
-                        percent: 0.0,
-                        downloaded_mb: 0.0,
-                        total_mb: 148.0,
-                        speed_mb_s: 0.0,
-                    });
-                    crate::overlay::set_download_paused("Whisper", true);
-                }
-                if !virtual_keyboard::is_keyboard_model_installed() {
-                    let kb_label = "Modèle de langage local (Qwen 0.5B)".to_string();
-                    initial_downloads.push(ActiveDownloadState {
-                        label: kb_label.clone(),
-                        percent: 0.0,
-                        downloaded_mb: 0.0,
-                        total_mb: 398.0,
-                        speed_mb_s: 0.0,
-                    });
-                    crate::overlay::set_download_paused(&kb_label, true);
-                }
-                if llm_config.provider == LlmProvider::Local {
-                    let active_preset = local_llm::get_active_preset();
-                    if !local_llm::is_preset_downloaded(active_preset)
-                        && active_preset.filename != virtual_keyboard::KEYBOARD_MODEL_FILENAME
-                    {
-                        let mb = if active_preset.size_desc.contains("Go") {
-                            active_preset.size_desc.trim_start_matches('~').trim_end_matches(" Go").trim().parse::<f32>().unwrap_or(2.0) * 1024.0
-                        } else {
-                            active_preset.size_desc.trim_start_matches('~').trim_end_matches(" Mo").trim().parse::<f32>().unwrap_or(1000.0)
-                        };
-                        let label = format!("Modèle LLM local ({})", active_preset.name);
+                let is_online = crate::overlay::is_internet_connected();
+                if is_online {
+                    if !crate::audio::is_whisper_model_installed() {
                         initial_downloads.push(ActiveDownloadState {
-                            label: label.clone(),
+                            label: "Modèle vocal Whisper".to_string(),
                             percent: 0.0,
                             downloaded_mb: 0.0,
-                            total_mb: mb,
+                            total_mb: 148.0,
                             speed_mb_s: 0.0,
                         });
-                        crate::overlay::set_download_paused(&label, true);
-                        crate::overlay::set_download_paused(active_preset.name, true);
                     }
+                    let qwen_05b_preset = &local_llm::MODEL_PRESETS[0];
+                    let active_preset = local_llm::get_active_preset();
+
+                    if llm_config.provider == LlmProvider::Local {
+                        if !local_llm::is_preset_downloaded(active_preset) {
+                            let mb = if active_preset.size_desc.contains("Go") {
+                                active_preset.size_desc.trim_start_matches('~').trim_end_matches(" Go").trim().parse::<f32>().unwrap_or(2.0) * 1024.0
+                            } else {
+                                active_preset.size_desc.trim_start_matches('~').trim_end_matches(" Mo").trim().parse::<f32>().unwrap_or(1000.0)
+                            };
+                            initial_downloads.push(ActiveDownloadState {
+                                label: format!("Modèle LLM local ({})", active_preset.name),
+                                percent: 0.0,
+                                downloaded_mb: 0.0,
+                                total_mb: mb,
+                                speed_mb_s: 0.0,
+                            });
+                        }
+                        // Si le modèle principal est différent de Qwen 0.5B et que le clavier a besoin du 0.5B
+                        if active_preset.id != qwen_05b_preset.id
+                            && !virtual_keyboard::is_keyboard_model_installed()
+                            && !local_llm::is_preset_downloaded(qwen_05b_preset)
+                        {
+                            initial_downloads.push(ActiveDownloadState {
+                                label: format!("Modèle LLM local ({})", qwen_05b_preset.name),
+                                percent: 0.0,
+                                downloaded_mb: 0.0,
+                                total_mb: 398.0,
+                                speed_mb_s: 0.0,
+                            });
+                        }
+                    } else if !virtual_keyboard::is_keyboard_model_installed()
+                        && !local_llm::is_preset_downloaded(qwen_05b_preset)
+                    {
+                        initial_downloads.push(ActiveDownloadState {
+                            label: format!("Modèle LLM local ({})", qwen_05b_preset.name),
+                            percent: 0.0,
+                            downloaded_mb: 0.0,
+                            total_mb: 398.0,
+                            speed_mb_s: 0.0,
+                        });
+                    }
+                } else {
+                    println!("[Réseau] Connexion internet coupée au démarrage : aucun téléchargement automatique proposé.");
                 }
                 initial_downloads
             },

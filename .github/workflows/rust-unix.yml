@@ -23,6 +23,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          lfs: true
 
       - name: Install native build tools & libraries
         run: |
@@ -126,7 +128,7 @@ jobs:
 
       - name: Prepare distribution package
         run: |
-          mkdir -p dist
+          mkdir -p dist/models
           BIN=$(find target/release -maxdepth 1 -type f -executable ! -name "*.so" ! -name "*.d" | head -n 1)
           cp "$BIN" dist/libertide
           SHERPA_LIB_DIR=$(find "$HOME/.cache/sherpa-rs" -type d -name "lib" 2>/dev/null | head -n 1)
@@ -135,21 +137,115 @@ jobs:
           fi
           [ -f README.md ] && cp README.md dist/
           [ -f LICENSE ] && cp LICENSE dist/
-          # Exclusion stricte des modèles neuronaux volumineux
-          rm -rf dist/models dist/*.onnx dist/*.bin dist/*.gguf dist/*.tflite dist/*.tar.bz2 dist/*.tmp 2>/dev/null || true
-          tar -czvf libertide-linux-x64.tar.gz -C dist .
+
+          # Inclusion du modèle LLM local Qwen 0.5B (~398 Mo)
+          QWEN_NAME="qwen2.5-0.5b-instruct-q4_k_m.gguf"
+          QWEN_TARGET="dist/models/$QWEN_NAME"
+          if [ -f "models/$QWEN_NAME" ] && [ $(stat -c%s "models/$QWEN_NAME" 2>/dev/null || stat -f%z "models/$QWEN_NAME" 2>/dev/null || echo 0) -lt 10000000 ]; then
+            echo "Pointeur Git LFS détecté pour $QWEN_NAME. Récupération..."
+            git lfs pull --include="models/$QWEN_NAME" 2>/dev/null || true
+          fi
+          if [ -f "models/$QWEN_NAME" ] && [ $(stat -c%s "models/$QWEN_NAME" 2>/dev/null || stat -f%z "models/$QWEN_NAME" 2>/dev/null || echo 0) -gt 100000000 ]; then
+            echo "Modèle Qwen local détecté."
+            cp "models/$QWEN_NAME" "$QWEN_TARGET"
+          else
+            echo "Téléchargement de $QWEN_NAME depuis Hugging Face..."
+            curl -L -f -o "$QWEN_TARGET" "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/$QWEN_NAME"
+          fi
+
+          # Inclusion du modèle vocal Whisper ggml-base.bin (~148 Mo)
+          WHISPER_TARGET="dist/models/ggml-base.bin"
+          if [ -f "models/ggml-base.bin" ] && [ $(stat -c%s "models/ggml-base.bin" 2>/dev/null || stat -f%z "models/ggml-base.bin" 2>/dev/null || echo 0) -lt 10000000 ]; then
+            echo "Pointeur Git LFS détecté pour ggml-base.bin. Récupération..."
+            git lfs pull --include="models/ggml-base.bin" 2>/dev/null || true
+          fi
+          if [ -f "models/ggml-base.bin" ] && [ $(stat -c%s "models/ggml-base.bin" 2>/dev/null || stat -f%z "models/ggml-base.bin" 2>/dev/null || echo 0) -gt 10000000 ]; then
+            echo "Modèle Whisper local détecté."
+            cp "models/ggml-base.bin" "$WHISPER_TARGET"
+          else
+            echo "Téléchargement de ggml-base.bin depuis Hugging Face..."
+            curl -L -f -o "$WHISPER_TARGET" "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin"
+          fi
+
+          # Extraction de la version applicative
+          APP_VERSION="1.0.0"
+          if [ -f "Cargo.toml" ]; then
+            PARSED_VER=$(grep -m1 '^version = ' Cargo.toml | cut -d '"' -f2 || true)
+            [ -n "$PARSED_VER" ] && APP_VERSION="$PARSED_VER"
+          fi
+
+          # Construction du paquet Debian (.deb)
+          DEB_DIR="deb_package"
+          mkdir -p "$DEB_DIR/DEBIAN"
+          mkdir -p "$DEB_DIR/opt/libertide"
+          mkdir -p "$DEB_DIR/usr/bin"
+          mkdir -p "$DEB_DIR/usr/share/applications"
+          mkdir -p "$DEB_DIR/usr/share/icons/hicolor/256x256/apps"
+
+          cp -r dist/* "$DEB_DIR/opt/libertide/"
+          chmod +x "$DEB_DIR/opt/libertide/libertide"
+
+          # Script lanceur dans /usr/bin
+          {
+            echo '#!/bin/sh'
+            echo 'USER_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/libertide"'
+            echo 'mkdir -p "$USER_DIR/models"'
+            echo 'for m in /opt/libertide/models/*; do'
+            echo '  [ -e "$m" ] || continue'
+            echo '  base=$(basename "$m")'
+            echo '  if [ ! -e "$USER_DIR/models/$base" ]; then'
+            echo '    ln -s "$m" "$USER_DIR/models/$base" 2>/dev/null || cp -n "$m" "$USER_DIR/models/$base" 2>/dev/null || true'
+            echo '  fi'
+            echo 'done'
+            echo 'export LD_LIBRARY_PATH="/opt/libertide:${LD_LIBRARY_PATH:-}"'
+            echo 'cd "$USER_DIR"'
+            echo 'exec /opt/libertide/libertide "$@"'
+          } > "$DEB_DIR/usr/bin/libertide"
+          chmod 755 "$DEB_DIR/usr/bin/libertide"
+
+          # Fichier desktop
+          {
+            echo '[Desktop Entry]'
+            echo 'Name=Libertide'
+            echo 'Comment=Assistant IA multimodal et d'"'"'accessibilite universelle'
+            echo 'Exec=/usr/bin/libertide'
+            echo 'Icon=libertide'
+            echo 'Terminal=false'
+            echo 'Type=Application'
+            echo 'Categories=Utility;Accessibility;'
+          } > "$DEB_DIR/usr/share/applications/libertide.desktop"
+          chmod 644 "$DEB_DIR/usr/share/applications/libertide.desktop"
+
+          # Fichier icône
+          [ -f "public/favicon-256x256.png" ] && cp "public/favicon-256x256.png" "$DEB_DIR/usr/share/icons/hicolor/256x256/apps/libertide.png"
+
+          # Métadonnées de contrôle Debian
+          {
+            echo 'Package: libertide'
+            echo "Version: $APP_VERSION"
+            echo 'Section: utils'
+            echo 'Priority: optional'
+            echo 'Architecture: amd64'
+            echo 'Depends: libc6, libasound2, libx11-6, libxcursor1, libxi6, libxrandr2, libxinerama1, libwayland-client0, libxtst6'
+            echo 'Maintainer: Libertide'
+            echo 'Description: Assistant IA multimodal et d'"'"'accessibilite universelle'
+            echo ' Libertide est un assistant IA conçu pour l'"'"'accessibilite universelle,'
+            echo ' integrant LLM local, dictee vocale Whisper et synthese vocale.'
+          } > "$DEB_DIR/DEBIAN/control"
+
+          dpkg-deb --build "$DEB_DIR" "libertide-amd64.deb"
 
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
           name: libertide-linux-x64
-          path: libertide-linux-x64.tar.gz
+          path: libertide-amd64.deb
           if-no-files-found: error
 
       - name: Create GitHub Release
         if: startsWith(github.ref, 'refs/tags/') && github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
-          files: libertide-linux-x64.tar.gz
+          files: libertide-amd64.deb
           fail_on_unmatched_files: false
           token: ${{ secrets.GITHUB_TOKEN }}

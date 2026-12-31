@@ -39,6 +39,24 @@ pub fn ui_has_attached_file() -> bool {
     UI_HAS_ATTACHED_FILE.load(Ordering::Relaxed)
 }
 
+/// Vérifie rapidement si la machine dispose d'un accès internet fonctionnel
+pub fn is_internet_connected() -> bool {
+    use std::net::{SocketAddr, TcpStream};
+    use std::time::Duration;
+
+    let test_targets = [
+        SocketAddr::from(([1, 1, 1, 1], 53)),
+        SocketAddr::from(([8, 8, 8, 8], 53)),
+        SocketAddr::from(([208, 67, 222, 222], 53)),
+    ];
+    for target in &test_targets {
+        if TcpStream::connect_timeout(target, Duration::from_millis(350)).is_ok() {
+            return true;
+        }
+    }
+    false
+}
+
 pub fn is_earcons_enabled() -> bool {
     EARCONS_ENABLED.load(Ordering::Relaxed)
 }
@@ -453,6 +471,13 @@ pub fn trigger_model_download_by_label(label: &str, event_tx: Sender<AgentEvent>
         let p = *crate::local_llm::get_active_vlm_preset();
         std::thread::spawn(move || {
             let _ = crate::local_llm::ensure_llama_model_downloaded_for_preset(&p, &event_tx);
+        });
+    } else if label.contains("0.5B") || label.contains("0.5b") || label.contains("Clavier") || label.contains("Keyboard") {
+        let p = crate::local_llm::MODEL_PRESETS[0];
+        std::thread::spawn(move || {
+            if crate::local_llm::ensure_llama_model_downloaded_for_preset(&p, &event_tx).is_ok() {
+                crate::local_llm::init_local_llm();
+            }
         });
     } else if label.contains("Clavier") || label.contains("clavier") || label.contains("Keyboard") || label.contains("Prédictif") || label.contains("prédictif") {
         std::thread::spawn(move || {
