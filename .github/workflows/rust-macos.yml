@@ -24,6 +24,8 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+        with:
+          lfs: true
 
       - name: Install build tools (Ninja, OpenSSL & pkg-config)
         run: |
@@ -107,6 +109,10 @@ jobs:
           # Inclusion du modèle LLM local Qwen 0.5B (~398 Mo)
           QWEN_NAME="qwen2.5-0.5b-instruct-q4_k_m.gguf"
           QWEN_TARGET="dist/models/$QWEN_NAME"
+          if [ -f "models/$QWEN_NAME" ] && [ $(stat -f%z "models/$QWEN_NAME" 2>/dev/null || stat -c%s "models/$QWEN_NAME" 2>/dev/null || echo 0) -lt 10000000 ]; then
+            echo "Pointeur Git LFS détecté pour $QWEN_NAME. Récupération..."
+            git lfs pull --include="models/$QWEN_NAME" 2>/dev/null || true
+          fi
           if [ -f "models/$QWEN_NAME" ] && [ $(stat -f%z "models/$QWEN_NAME" 2>/dev/null || echo 0) -gt 100000000 ]; then
             echo "Modèle Qwen local détecté."
             cp "models/$QWEN_NAME" "$QWEN_TARGET"
@@ -117,6 +123,10 @@ jobs:
 
           # Inclusion du modèle vocal Whisper ggml-base.bin (~148 Mo)
           WHISPER_TARGET="dist/models/ggml-base.bin"
+          if [ -f "models/ggml-base.bin" ] && [ $(stat -f%z "models/ggml-base.bin" 2>/dev/null || stat -c%s "models/ggml-base.bin" 2>/dev/null || echo 0) -lt 10000000 ]; then
+            echo "Pointeur Git LFS détecté pour ggml-base.bin. Récupération..."
+            git lfs pull --include="models/ggml-base.bin" 2>/dev/null || true
+          fi
           if [ -f "models/ggml-base.bin" ] && [ $(stat -f%z "models/ggml-base.bin" 2>/dev/null || echo 0) -gt 10000000 ]; then
             echo "Modèle Whisper local détecté."
             cp "models/ggml-base.bin" "$WHISPER_TARGET"
@@ -223,24 +233,17 @@ jobs:
           hdiutil create -volname "Libertide" -srcfolder "$DMG_STAGE" -ov -format UDZO libertide-macos-arm64.dmg
           rm -rf "$DMG_STAGE"
 
-          rm -f dist/*.onnx dist/*.bin dist/*.gguf dist/*.tflite dist/*.tar.bz2 dist/*.tmp 2>/dev/null || true
-          tar -czvf libertide-macos-arm64.tar.gz -C dist .
-
       - name: Upload build artifact
         uses: actions/upload-artifact@v4
         with:
           name: libertide-macos-arm64
-          path: |
-            libertide-macos-arm64.dmg
-            libertide-macos-arm64.tar.gz
+          path: libertide-macos-arm64.dmg
           if-no-files-found: error
 
       - name: Create GitHub Release
         if: startsWith(github.ref, 'refs/tags/') && github.event_name != 'pull_request'
         uses: softprops/action-gh-release@v2
         with:
-          files: |
-            libertide-macos-arm64.dmg
-            libertide-macos-arm64.tar.gz
+          files: libertide-macos-arm64.dmg
           fail_on_unmatched_files: false
           token: ${{ secrets.GITHUB_TOKEN }}
