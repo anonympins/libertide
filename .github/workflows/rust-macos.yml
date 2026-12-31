@@ -95,7 +95,7 @@ jobs:
 
       - name: Prepare distribution package
         run: |
-          mkdir -p dist
+          mkdir -p dist/models
           cp target/release/libertide dist/libertide
           SHERPA_LIB_DIR=$(find "$HOME/Library/Caches/sherpa-rs" -type d -name "lib" 2>/dev/null | head -n 1)
           if [ -n "$SHERPA_LIB_DIR" ]; then
@@ -103,8 +103,30 @@ jobs:
           fi
           [ -f README.md ] && cp README.md dist/
           [ -f LICENSE ] && cp LICENSE dist/
-          # Exclusion stricte des modèles neuronaux volumineux
-          rm -rf dist/models dist/*.onnx dist/*.bin dist/*.gguf dist/*.tflite dist/*.tar.bz2 dist/*.tmp 2>/dev/null || true
+
+          # Inclusion du modèle LLM local Qwen 0.5B (~398 Mo)
+          QWEN_NAME="qwen2.5-0.5b-instruct-q4_k_m.gguf"
+          QWEN_TARGET="dist/models/$QWEN_NAME"
+          if [ -f "models/$QWEN_NAME" ] && [ $(stat -f%z "models/$QWEN_NAME" 2>/dev/null || echo 0) -gt 100000000 ]; then
+            echo "Modèle Qwen local détecté."
+            cp "models/$QWEN_NAME" "$QWEN_TARGET"
+          else
+            echo "Téléchargement de $QWEN_NAME depuis Hugging Face..."
+            curl -L -f -o "$QWEN_TARGET" "https://huggingface.co/Qwen/Qwen2.5-0.5B-Instruct-GGUF/resolve/main/$QWEN_NAME"
+          fi
+
+          # Inclusion du modèle vocal Whisper ggml-base.bin (~148 Mo)
+          WHISPER_TARGET="dist/models/ggml-base.bin"
+          if [ -f "models/ggml-base.bin" ] && [ $(stat -f%z "models/ggml-base.bin" 2>/dev/null || echo 0) -gt 10000000 ]; then
+            echo "Modèle Whisper local détecté."
+            cp "models/ggml-base.bin" "$WHISPER_TARGET"
+          else
+            echo "Téléchargement de ggml-base.bin depuis Hugging Face..."
+            curl -L -f -o "$WHISPER_TARGET" "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.bin"
+          fi
+
+          # Exclusion des fichiers temporaires à la racine sans toucher au dossier dist/models
+          rm -f dist/*.onnx dist/*.bin dist/*.gguf dist/*.tflite dist/*.tar.bz2 dist/*.tmp 2>/dev/null || true
           tar -czvf libertide-macos-arm64.tar.gz -C dist .
 
       - name: Upload build artifact
