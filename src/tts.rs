@@ -1388,7 +1388,11 @@ impl NativeVoiceCloneBackend {
 
         // Ne pas bloquer le démarrage : initialiser le moteur uniquement si les fichiers sont déjà présents
         #[cfg(feature = "sherpa")]
-        let tts_engine = Self::create_engine(&model_dir);
+        let tts_engine = if crate::local_llm::is_avx_supported() {
+            Self::create_engine(&model_dir)
+        } else {
+            None
+        };
         #[cfg(not(feature = "sherpa"))]
         let tts_engine = None;
 
@@ -1497,6 +1501,9 @@ impl NativeVoiceCloneBackend {
 
         #[cfg(feature = "sherpa")]
         {
+            if !crate::local_llm::is_avx_supported() {
+                return Err("Processeur sans support AVX : Sherpa-ONNX neutralisé pour prévenir tout crash".to_string());
+            }
             if self.tts_engine.is_none() {
                 let _ = ensure_voice_clone_model_for_gender(&self.model_dir, &self.gender);
                 self.tts_engine = Self::create_engine(&self.model_dir);

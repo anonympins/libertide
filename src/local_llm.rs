@@ -728,12 +728,32 @@ pub fn is_compat_mode() -> bool {
     })
 }
 
+/// Vérifie si le processeur prend en charge les instructions AVX nécessaires à onnxruntime
+pub fn is_avx_supported() -> bool {
+    #[cfg(target_arch = "x86_64")]
+    {
+        is_x86_feature_detected!("avx")
+    }
+    #[cfg(target_arch = "aarch64")]
+    {
+        true
+    }
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    {
+        false
+    }
+}
+
 /// Neutralise les pilotes GPU au niveau des variables d'environnement système
 pub fn apply_compat_env_overrides() {
     if is_compat_mode() {
         std::env::set_var("DISABLE_GPU", "1");
         std::env::set_var("CUDA_VISIBLE_DEVICES", "-1");
         std::env::set_var("GGML_VULKAN_DEVICE", "-1");
+        std::env::set_var("WGPU_BACKEND", "dx11,dx12");
+        std::env::set_var("WGPU_FORCE_FALLBACK_ADAPTER", "1");
+        std::env::set_var("WGPU_POWER_PREF", "low-power");
+        std::env::set_var("LIBGL_ALWAYS_SOFTWARE", "1");
     }
 }
 
