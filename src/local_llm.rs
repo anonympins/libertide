@@ -1936,7 +1936,7 @@ impl CommandTag {
             Self::EmergencyOrHealth => "Urgence vitale, malaise, détresse respiratoire ou appel des secours (15, 18, 112)",
             Self::GeneralChitChat => "Salutations, politesse et bavardage convivial sans action mécanique",
             Self::MotorAndSwitchAccess => "Navigation par contacteur unique, cibles numérotées et défilement adapté",
-            Self::VisualAccessibility => "Accessibilité malvoyants, loupe, inversion contraste et lecture audio",
+            Self::VisualAccessibility => "Accessibilité visuelle et malvoyants, loupe, taille et réglages du pointeur et du curseur de souris, inversion de contraste et lecture audio",
             Self::CareAndComfort => "Besoins physiologiques, soif, confort, posture et appel aidant",
             Self::CognitiveAndClarity => "Accessibilité cognitive, simplification FALC et étapes pas à pas",
             Self::RadioAndMusicStream => "Radios en direct, musique, flux audio en ligne et boîte à rythme",
@@ -2305,6 +2305,7 @@ LANGUE : Réponds toujours dans la langue de la consigne utilisateur (par défau
 
 Commandes de routeur autorisées :
 - Régler ou couper le son : {{"action": "set_volume", "command": "up"|"down"|"mute"|"unmute"}} ou {{"action": "mute_audio"}}
+- Régler la taille du pointeur de souris : {{"action": "set_cursor_size", "command": "up"|"down"|"min"|"max"|"reset"}}
 - Activer la dictée vocale : {{"action": "activate_dictation"}},
 - Désactiver la dictée vocale : {{"action": "deactivate_dictation"}}
 - Ouvre une application : {{"action": "open_app", "name": "nom"}} (ex: "Photos", "Spotify", "Bloc-notes", "Calculatrice", "cleanmgr", "Terminal")
@@ -2847,7 +2848,9 @@ Règles d'accessibilité motrice et contacteurs (tag MOTOR_AND_SWITCH_ACCESS) :
 Règles d'accessibilité visuelle et lecture d'écran (tag VISUAL_ACCESSIBILITY) :
 - Narration audio immersive : décris la position spatiale des éléments (haut, centre, barre d'onglets), les états (sélectionné, coché, replié, disponible).
 - Grossissement et loupe système : utilise "accessibility_shortcut": "magnifier_zoom_in" / "magnifier_zoom_out" / "color_filter_toggle".
-- Pour les documents et synthèses : projette une carte volante grand format via "show_floating_card" (card_type: "markdown").
+- Taille du pointeur de souris : utilise "set_cursor_size" ("up"|"down"|"max"|"min"|"reset").
+ - Paramètres du pointeur et de la souris : utilise "accessibility_shortcut": "cursor_settings" pour ouvrir la fenêtre de configuration du pointeur et de la souris.
+ - Pour les documents et synthèses : projette une carte volante grand format via "show_floating_card" (card_type: "markdown").
 "#);
             }
             CommandTag::CareAndComfort => {
@@ -3361,6 +3364,7 @@ Règles de maintenance et nettoyage système (tag SYSTEM_MAINTENANCE_AND_CLEANUP
             }
             CommandTag::VisualAccessibility => {
                 prompt.push_str("- {\"action\": \"accessibility_shortcut\", \"shortcut\": \"magnifier_zoom_in\"|\"magnifier_zoom_out\"|\"color_filter_toggle\"|\"narrator_toggle\"}\n");
+                prompt.push_str("- {\"action\": \"set_cursor_size\", \"command\": \"up\"|\"down\"|\"max\"|\"min\"|\"reset\"}\n");
             }
             CommandTag::CareAndComfort => {
                 prompt.push_str("- {\"action\": \"mute_audio\"}\n");
@@ -3518,7 +3522,7 @@ fn action_param_field_for(action: &str) -> &'static str {
         "focus_window" => "title",
         "scroll" => "direction",
         "accessibility_shortcut" => "shortcut",
-        "cursor_move" => "command",
+        "cursor_move" | "set_cursor_size" => "command",
         "set_volume" => "command",
         "show_floating_card" => "title",
         "home_scene" => "scene",
@@ -3629,6 +3633,11 @@ fn repair_single_action_item(item: &str) -> String {
                 // Tolérance et conversion d'alias pour set_volume (ex: volume: "up", level: "up")
                 if action_val == "set_volume" && !obj.contains_key("command") {
                     if let Some(alt) = obj.get("volume").or_else(|| obj.get("level")).or_else(|| obj.get("value")).or_else(|| obj.get("direction")).cloned() {
+                        obj.insert("command".to_string(), alt);
+                    }
+                }
+                if action_val == "set_cursor_size" && !obj.contains_key("command") {
+                    if let Some(alt) = obj.get("cursor_size").or_else(|| obj.get("size")).or_else(|| obj.get("level")).or_else(|| obj.get("value")).or_else(|| obj.get("direction")).cloned() {
                         obj.insert("command".to_string(), alt);
                     }
                 }
@@ -6033,6 +6042,8 @@ pub fn resolve_query_tags(query: &str, screen_hint: Option<&str>, active_tags: O
                 vec![CommandTag::VisualQuestionAnswering, CommandTag::ScreenReadingOrSummary]
             } else if clean.to_lowercase().contains("fenêtre") || clean.to_lowercase().contains("fenetre") {
                 vec![CommandTag::FocusWindow, CommandTag::ClickElementOrButton]
+            } else if clean.to_lowercase().contains("curseur") || clean.to_lowercase().contains("pointeur") || clean.to_lowercase().contains("souris") {
+                vec![CommandTag::VisualAccessibility, CommandTag::MotorAndSwitchAccess]
             } else if !crate::overlay::is_stop_dictation_command(&clean.to_lowercase()) && (
                 crate::automation::IS_DICTATION_ACTIVE.load(std::sync::atomic::Ordering::Relaxed)
                 || clean.to_lowercase().contains("ligne")
