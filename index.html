@@ -2192,11 +2192,10 @@
         return {
             windows: `${base}/libertide-x64-installer.msi`,
             windowsCompat: `${base}/libertide-x64-compat-installer.msi`,
-            macos: `${base}/libertide-macos-arm64.tar.gz`,
-            linux: `${base}/libertide-linux-x64.tar.gz`
+            macos: `${base}/libertide-macos-arm64.dmg`,
+            linux: `${base}/libertide-amd64.deb`
         };
     }
-
     function isLegacyHardware() {
         const ua = (navigator.userAgent || '').toLowerCase();
         // Versions Windows antérieures à Windows 10 (NT 10.0) : pas de DirectX 12 natif
