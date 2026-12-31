@@ -104,6 +104,9 @@ fn scan_windows_start_menu() -> Vec<InstalledAppInfo> {
     if let Ok(progdata) = std::env::var("ProgramData") {
         search_dirs.push(PathBuf::from(progdata).join(r"Microsoft\Windows\Start Menu\Programs"));
     }
+    if let Ok(localappdata) = std::env::var("LOCALAPPDATA") {
+        search_dirs.push(PathBuf::from(localappdata).join("Programs"));
+    }
 
     for base_dir in search_dirs {
         if !base_dir.is_dir() {
@@ -114,7 +117,15 @@ fn scan_windows_start_menu() -> Vec<InstalledAppInfo> {
             if path.extension().and_then(|e| e.to_str()).map_or(false, |ext| ext.eq_ignore_ascii_case("lnk")) {
                 if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
                     let lower_stem = stem.to_lowercase();
-                    if lower_stem.contains("uninstall") || lower_stem.contains("desinstall") || lower_stem.contains("aide") || lower_stem.contains("help") {
+                    if lower_stem.contains("uninstall")
+                        || lower_stem.contains("desinstall")
+                        || lower_stem.contains("désinstall")
+                        || lower_stem.contains("aide")
+                        || lower_stem.contains("help")
+                        || lower_stem.contains("readme")
+                        || lower_stem.contains("documentation")
+                        || lower_stem.contains("release notes")
+                    {
                         continue;
                     }
                     let display_name = stem.trim().to_string();
@@ -198,6 +209,30 @@ pub fn get_or_scan_installed_apps() -> Vec<InstalledAppInfo> {
             is_uwp: false,
             keywords: vec!["text".into(), "texte".into(), "notepad".into(), "editeur".into()],
         });
+        discovered.push(InstalledAppInfo {
+            display_name: "Explorateur de fichiers".to_string(),
+            launch_target: "explorer.exe".to_string(),
+            is_uwp: false,
+            keywords: vec!["fichiers".into(), "explorer".into(), "dossier".into()],
+        });
+        discovered.push(InstalledAppInfo {
+            display_name: "Terminal".to_string(),
+            launch_target: "wt.exe".to_string(),
+            is_uwp: false,
+            keywords: vec!["terminal".into(), "console".into(), "cmd".into(), "powershell".into()],
+        });
+        discovered.push(InstalledAppInfo {
+            display_name: "Paramètres".to_string(),
+            launch_target: "ms-settings:".to_string(),
+            is_uwp: true,
+            keywords: vec!["settings".into(), "parametres".into(), "configuration".into()],
+        });
+        discovered.push(InstalledAppInfo {
+            display_name: "Nettoyage de disque".to_string(),
+            launch_target: "cleanmgr.exe".to_string(),
+            is_uwp: false,
+            keywords: vec!["nettoyage".into(), "clean".into(), "disque".into(), "cleanmgr".into(), "espace".into()],
+        });
     }
 
     #[cfg(target_os = "macos")]
@@ -227,6 +262,22 @@ pub fn get_or_scan_installed_apps() -> Vec<InstalledAppInfo> {
     });
 
     discovered
+}
+
+/// Génère la liste des applications installées et détectées pour injection dans le prompt du LLM
+pub fn get_detected_apps_prompt_context() -> String {
+    let apps = get_or_scan_installed_apps();
+    if apps.is_empty() {
+        return String::new();
+    }
+    let mut names: Vec<String> = apps.into_iter().map(|a| a.display_name).collect();
+    names.sort_by_key(|a| a.to_lowercase());
+    names.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
+
+    format!(
+        "\n[Applications installées et détectées sur ce système] :\n{}\n",
+        names.join(", ")
+    )
 }
 
 /// Évalue la pertinence d'une application pour une requête donnée (score de 0 à 100)
@@ -280,6 +331,10 @@ fn launch_os_category_fallback(category: &str) -> Result<String, String> {
         } else if cat.contains("calc") {
             if Command::new("calc.exe").spawn().is_ok() {
                 return Ok("Lancement de la calculatrice.".to_string());
+            }
+        } else if cat.contains("nettoyage") || cat.contains("clean") || cat.contains("maintenance") {
+            if Command::new("cleanmgr.exe").spawn().is_ok() {
+                return Ok("Lancement de l'outil de nettoyage de disque Windows.".to_string());
             }
         } else if cat.contains("browser") || cat.contains("navigateur") || cat.contains("web") {
             if Command::new("cmd").args(["/C", "start", "", "https://www.google.com"]).spawn().is_ok() {

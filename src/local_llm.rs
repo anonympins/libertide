@@ -1799,6 +1799,7 @@ pub enum CommandTag {
     WorkspaceLayoutManagement,
     ScriptingAndBatchProcessing,
     KioskAndHealthcareProfiles,
+    SystemMaintenanceAndCleanup,
 }
 
 impl CommandTag {
@@ -1855,6 +1856,7 @@ impl CommandTag {
         Self::WorkspaceLayoutManagement,
         Self::ScriptingAndBatchProcessing,
         Self::KioskAndHealthcareProfiles,
+        Self::SystemMaintenanceAndCleanup,
     ];
 
     pub fn as_str(&self) -> &'static str {
@@ -1911,6 +1913,7 @@ impl CommandTag {
             Self::WorkspaceLayoutManagement => "WORKSPACE_LAYOUT_MANAGEMENT",
             Self::ScriptingAndBatchProcessing => "SCRIPTING_AND_BATCH_PROCESSING",
             Self::KioskAndHealthcareProfiles => "KIOSK_AND_HEALTHCARE_PROFILES",
+            Self::SystemMaintenanceAndCleanup => "SYSTEM_MAINTENANCE_AND_CLEANUP",
         }
     }
 
@@ -1968,6 +1971,7 @@ impl CommandTag {
             Self::WorkspaceLayoutManagement => "Sauvegarde, chargement, mémorisation ou restauration des fenêtres et espaces de travail",
             Self::ScriptingAndBatchProcessing => "Scripts d'automatisation (Python, Node.js), outillage CLI, conversions de médias (ffmpeg) et traitements par lots",
             Self::KioskAndHealthcareProfiles => "Mode kiosque résident restreint, code PIN soignant, bascule instantanée de profil portable (.vault) et export du bilan d'ergothérapie en PDF",
+            Self::SystemMaintenanceAndCleanup => "Nettoyage du disque, libération d'espace de stockage, fichiers temporaires et maintenance système",
         }
     }
 
@@ -2021,6 +2025,7 @@ impl CommandTag {
             Self::WorkspaceLayoutManagement => "🗃️",
             Self::ScriptingAndBatchProcessing => "⚡",
             Self::KioskAndHealthcareProfiles => "🏥",
+            Self::SystemMaintenanceAndCleanup => "🧹",
         }
     }
 
@@ -2070,6 +2075,7 @@ impl CommandTag {
             Self::WorkspaceLayoutManagement => "Gestion des espaces de travail",
             Self::ScriptingAndBatchProcessing => "Traitement par lots et scripts",
             Self::KioskAndHealthcareProfiles => "Sécurité soignant et profil de santé",
+            Self::SystemMaintenanceAndCleanup => "Nettoyage du système",
         }
     }
 }
@@ -2163,6 +2169,20 @@ pub fn fast_classify_intent(query: &str, screen_hint: Option<&str>) -> Vec<Comma
         || crate::intent::match_intent_category(&lower, "text_input"))
     {
         return vec![CommandTag::TextInputOrDictation];
+    }
+
+    if lower.contains("nettoie")
+        || lower.contains("nettoyer")
+        || lower.contains("nettoyage")
+        || lower.contains("libère de l'espace")
+        || lower.contains("libere de l'espace")
+        || lower.contains("libérer de l'espace")
+        || lower.contains("cleanmgr")
+        || lower.contains("ccleaner")
+        || lower.contains("bleachbit")
+        || lower.contains("fichiers temporaires")
+    {
+        return vec![CommandTag::SystemMaintenanceAndCleanup, CommandTag::AppManagement];
     }
 
     // Résolution instantanée via le dictionnaire localisé d'intentions
@@ -2670,12 +2690,19 @@ Règles d'audio et volume (tag SET_VOLUME_OR_MUTE_UNMUTE / AUDIO_SETTINGS / MUTE
 "#);
             }
             CommandTag::AppManagement => {
+                let apps_ctx = crate::app_resolver::get_detected_apps_prompt_context();
                 prompt.push_str(r#"
 Règles d'applications (tag APP_MANAGEMENT) :
-- Pour lancer une application : utilise impérativement "open_app" avec le mot-clé le plus représentatif ou le nom d'usage dans "name" (ex: "music", "spotify", "calculatrice", "navigateur", "terminal", "lecteur vidéo", "mail"). L'environnement résout automatiquement les alias sémantiques, métadonnées et applications installées.
-- Pour fermer : "close_app" avec "name": "nom_application" (ou son titre visible).
+- Pour lancer une application : utilise impérativement "open_app" avec le nom le plus fidèle dans "name".
+- Priorité absolue aux applications installées : base-toi en priorité sur la liste des applications détectées sur le système ci-dessous sous [Applications installées et détectées sur ce système].
+- Déduction d'intention : si l'utilisateur exprime un besoin général ou une tâche (ex: 'ouvre mes mails', 'lance un tableur', 'mets de la musique', 'ouvre le terminal', 'ouvre un éditeur de texte', 'nettoie mon pc'), choisis directement l'application correspondante présente dans la liste des applications détectées (ex: 'CCleaner', 'Nettoyage de disque').
+- Si l'application demandée n'apparaît pas dans la liste, utilise son nom usuel ou exécutable standard (ex: "calc", "notepad", "code").
+- Pour fermer : "close_app" avec "name": "nom_application" (ou son titre visible à l'écran).
 - Recherche locale vs web : "open_search" = recherche locale système (Win+S). "open_search_browser" = recherche web.
 "#);
+                if !apps_ctx.is_empty() {
+                    prompt.push_str(&apps_ctx);
+                }
             }
             CommandTag::DocumentAndFileAnalysis => {
                 prompt.push_str(r#"
@@ -3189,6 +3216,19 @@ Règles de mode kiosque soignant et profils de santé (tag KIOSK_AND_HEALTHCARE_
 - Si le mode kiosque est actif et que l'utilisateur demande à modifier des clés API ou des paramètres réservés aux soignants, invite à déverrouiller avec le code PIN et émets l'action "unlock_kiosk".
 "#);
             }
+            CommandTag::SystemMaintenanceAndCleanup => {
+                let apps_ctx = crate::app_resolver::get_detected_apps_prompt_context();
+                prompt.push_str(r#"
+Règles de maintenance et nettoyage système (tag SYSTEM_MAINTENANCE_AND_CLEANUP) :
+- Pour nettoyer l'ordinateur, vider les caches ou libérer de l'espace disque :
+  * Priorité applicative : vérifie d'abord si un logiciel tiers dédié au nettoyage est présent dans [Applications installées et détectées sur ce système] (ex: 'CCleaner', 'BleachBit'). Si oui, lance-le avec {"action": "open_app", "name": "..."}.
+  * Repli natif Windows : si aucun nettoyeur tiers n'est installé ou en cas de doute, utilise impérativement l'outil natif de nettoyage de disque de Windows : {"action": "open_app", "name": "cleanmgr"}.
+  * Conclus avec "nextPass": false et confirme l'ouverture de l'outil de nettoyage dans "narration".
+"#);
+                if !apps_ctx.is_empty() {
+                    prompt.push_str(&apps_ctx);
+                }
+            }
         }
     }
 
@@ -3415,6 +3455,9 @@ Règles de mode kiosque soignant et profils de santé (tag KIOSK_AND_HEALTHCARE_
                 prompt.push_str("- {\"action\": \"set_kiosk_pin\", \"pin\": \"1234\"}\n");
                 prompt.push_str("- {\"action\": \"switch_profile\", \"path\": \"E:/resident.vault\"}\n");
                 prompt.push_str("- {\"action\": \"export_ergonomy_report\", \"period_days\": 30}\n");
+            }
+            CommandTag::SystemMaintenanceAndCleanup => {
+                prompt.push_str("- {\"action\": \"open_app\", \"name\": \"cleanmgr\"}\n");
             }
         }
     }
@@ -6001,6 +6044,12 @@ pub fn resolve_query_tags(query: &str, screen_hint: Option<&str>, active_tags: O
                 || clean.to_lowercase().contains("benchmark")
             {
                 vec![CommandTag::ScriptingAndBatchProcessing, CommandTag::FloatingCardOrForm]
+            } else if clean.to_lowercase().contains("nettoie")
+                || clean.to_lowercase().contains("nettoyer")
+                || clean.to_lowercase().contains("nettoyage")
+                || clean.to_lowercase().contains("cleanmgr")
+                || clean.to_lowercase().contains("ccleaner") {
+                vec![CommandTag::SystemMaintenanceAndCleanup, CommandTag::AppManagement]
             } else if clean.to_lowercase().contains("pause") || clean.to_lowercase().contains("fatigue") {
             vec![CommandTag::ErgonomicBreakAndFatigue, CommandTag::CareAndComfort]
         } else if clean.to_lowercase().contains("suicide") || clean.to_lowercase().contains("mourir") {

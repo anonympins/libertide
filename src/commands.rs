@@ -294,6 +294,9 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
                     cmd.creation_flags(CREATE_NEW_CONSOLE);
                 }
                 cmd.spawn().is_ok()
+            } else if let Ok(msg) = crate::app_resolver::resolve_and_launch_app(name) {
+                feedback.push(msg);
+                true
             } else {
                 let mut cmd = std::process::Command::new(name.trim());
                 cmd.creation_flags(CREATE_NEW_CONSOLE);
@@ -301,11 +304,16 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
             };
 
             if !launched {
-                let search_url = format!("https://www.google.com/search?q={}", urlencoding_simple(name));
-                println!("[Actions] Exécutable introuvable, ouverture de la recherche : {}", search_url);
-                let browser_hwnd = launch_browser_new_window(&search_url);
-                newly_spawned_hwnd = browser_hwnd;
-                feedback.push(format!("Application non trouvée localement ; recherche web lancée pour '{}'.", name));
+                if crate::overlay::is_internet_connected() {
+                    let search_url = format!("https://www.google.com/search?q={}", urlencoding_simple(name));
+                    println!("[Actions] Exécutable introuvable, ouverture de la recherche : {}", search_url);
+                    let browser_hwnd = launch_browser_new_window(&search_url);
+                    newly_spawned_hwnd = browser_hwnd;
+                    feedback.push(format!("Application non trouvée localement ; recherche web lancée pour '{}'.", name));
+                } else {
+                    println!("[Actions] Exécutable introuvable pour '{}' et machine hors-ligne.", name);
+                    feedback.push(format!("Application '{}' introuvable sur le système (hors-ligne).", name));
+                }
             } else {
                 feedback.push(format!("Application '{}' lancée.", name));
             }
@@ -3006,8 +3014,13 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
                 }
             }
             AgentAction::OpenApp { name } => {
-                let _ = std::process::Command::new(name).spawn();
-                feedback.push(format!("Application '{}' lancée en arrière-plan.", name));
+                match crate::app_resolver::resolve_and_launch_app(name) {
+                    Ok(msg) => feedback.push(msg),
+                    Err(_) => {
+                        let _ = std::process::Command::new(name).spawn();
+                        feedback.push(format!("Application '{}' lancée en arrière-plan.", name));
+                    }
+                }
             }
             AgentAction::NavigateBack => {
                 send_hotkey(&[VIRTUAL_KEY(0x12)], VIRTUAL_KEY(0x25));
