@@ -2185,6 +2185,7 @@
     let currentVersion = '0.9.6';
     let availableDownloads = getDownloadUrls(currentVersion);
     let assetsChecked = false;
+    let downloadSizes = {};
 
     function getDownloadUrls(version) {
         const base = `https://github.com/anonympins/libertide/releases/download/libertide-${version}`;
@@ -2353,6 +2354,18 @@
         }
     };
 
+    function formatBytes(bytes, lang) {
+        if (!bytes || typeof bytes !== 'number' || bytes <= 0) return '';
+        const isFrench = (lang === 'fr');
+        const unit = isFrench ? 'Mo' : 'MB';
+        const gUnit = isFrench ? 'Go' : 'GB';
+        const mb = bytes / (1024 * 1024);
+        if (mb >= 1024) {
+            return `${(mb / 1024).toFixed(1)} ${gUnit}`;
+        }
+        return `${Math.round(mb)} ${unit}`;
+    }
+
     function updateDownloadLinks(lang) {
         const targetLang = lang || document.documentElement.lang || 'fr';
         const labels = downloadLabels[targetLang] || downloadLabels.fr;
@@ -2367,7 +2380,8 @@
 
             if (targetOs && (availableDownloads[targetOs] || !assetsChecked)) {
                 const osName = labels[targetOs] || labels.windows;
-                mainBtn.textContent = `${labels.prefix} ${osName}`;
+                const sizeStr = downloadSizes[targetOs] ? ` (${formatBytes(downloadSizes[targetOs], targetLang)})` : '';
+                mainBtn.textContent = `${labels.prefix} ${osName}${sizeStr}`;
                 mainBtn.style.display = 'inline-flex';
             } else if (assetsChecked) {
                 mainBtn.style.display = 'none';
@@ -2377,37 +2391,44 @@
         const winLink = document.getElementById('dl-link-win');
         const winCompatLink = document.getElementById('dl-link-win-compat');
 
+        const winSize = downloadSizes.windows ? ` (${formatBytes(downloadSizes.windows, targetLang)})` : '';
+        const winCompatSize = downloadSizes.windowsCompat ? ` (${formatBytes(downloadSizes.windowsCompat, targetLang)})` : '';
+        const macSize = downloadSizes.macos ? ` (${formatBytes(downloadSizes.macos, targetLang)})` : '';
+        const linuxSize = downloadSizes.linux ? ` (${formatBytes(downloadSizes.linux, targetLang)})` : '';
+
         if (os === 'windowsCompat') {
             if (winLink) {
                 winLink.style.display = (!assetsChecked || availableDownloads.windows) ? 'inline-flex' : 'none';
-                winLink.textContent = '🪟 Windows Standard (.msi)';
+                winLink.textContent = `🪟 Windows Standard (.msi)${winSize}`;
             }
             if (winCompatLink) winCompatLink.style.display = 'none';
         } else if (os === 'windows') {
             if (winLink) winLink.style.display = 'none';
             if (winCompatLink) {
                 winCompatLink.style.display = (!assetsChecked || availableDownloads.windowsCompat) ? 'inline-flex' : 'none';
-                winCompatLink.textContent = '🪟 Windows Compat (.msi)';
+                winCompatLink.textContent = `🪟 Windows Compat (.msi)${winCompatSize}`;
             }
         } else {
             if (winLink) {
                 winLink.style.display = (!assetsChecked || availableDownloads.windows) ? 'inline-flex' : 'none';
-                winLink.textContent = '🪟 Windows (.msi)';
+                winLink.textContent = `🪟 Windows (.msi)${winSize}`;
             }
             if (winCompatLink) {
                 winCompatLink.style.display = (!assetsChecked || availableDownloads.windowsCompat) ? 'inline-flex' : 'none';
-                winCompatLink.textContent = '🪟 Windows Compat (.msi)';
+                winCompatLink.textContent = `🪟 Windows Compat (.msi)${winCompatSize}`;
             }
         }
 
         const macLink = document.getElementById('dl-link-mac');
         if (macLink) {
             macLink.style.display = (!assetsChecked || availableDownloads.macos) ? 'inline-flex' : 'none';
+            macLink.textContent = `🍎 macOS (.tar.gz)${macSize}`;
         }
 
         const linuxLink = document.getElementById('dl-link-linux');
         if (linuxLink) {
             linuxLink.style.display = (!assetsChecked || availableDownloads.linux) ? 'inline-flex' : 'none';
+            linuxLink.textContent = `🐧 Linux (.tar.gz)${linuxSize}`;
         }
 
         const otherLabel = document.getElementById('other-platforms-label');
@@ -2446,6 +2467,12 @@
                         windowsCompat: winCompatAsset ? winCompatAsset.browser_download_url : null,
                         macos: macAsset ? macAsset.browser_download_url : null,
                         linux: linuxAsset ? linuxAsset.browser_download_url : null
+                    };
+                    downloadSizes = {
+                        windows: winAsset ? winAsset.size : null,
+                        windowsCompat: winCompatAsset ? winCompatAsset.size : null,
+                        macos: macAsset ? macAsset.size : null,
+                        linux: linuxAsset ? linuxAsset.size : null
                     };
                     assetsChecked = true;
                 }
