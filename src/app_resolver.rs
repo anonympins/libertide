@@ -359,7 +359,6 @@ pub fn get_or_scan_installed_apps() -> Vec<InstalledAppInfo> {
             launch_target: "Music".to_string(),
             is_uwp: false,
             description: Some("lecteur audio et musique".to_string()),
-            description: Some("lecteur audio et musique".to_string()),
             keywords: vec!["music".into(), "musique".into(), "audio".into()],
         });
     }
@@ -370,6 +369,7 @@ pub fn get_or_scan_installed_apps() -> Vec<InstalledAppInfo> {
             display_name: "Rhythmbox".to_string(),
             launch_target: "rhythmbox".to_string(),
             is_uwp: false,
+            description: Some("lecteur audio et musique".to_string()),
             keywords: vec!["music".into(), "musique".into(), "audio".into()],
         });
         discovered.push(InstalledAppInfo {
