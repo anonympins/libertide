@@ -184,6 +184,30 @@ fn execute_vectorized_command(command: &str) -> Result<String, String> {
 }
 
 #[cfg(windows)]
+fn adjust_cursor_size_windows(command: &str) -> Result<String, String> {
+    let cmd_lower = command.trim().to_lowercase();
+    let script = format!(
+        r#"$p = 'HKCU:\Software\Microsoft\Accessibility'; $cur = (Get-ItemProperty -Path $p -Name 'CursorSize' -ErrorAction SilentlyContinue).CursorSize; if (-not $cur) {{ $cur = 1 }}; $target = switch -Wildcard ('{cmd_lower}') {{ '*up*' {{ [Math]::Min(15, $cur + 2) }} '*down*' {{ [Math]::Max(1, $cur - 2) }} '*grand*' {{ [Math]::Min(15, $cur + 2) }} '*aug*' {{ [Math]::Min(15, $cur + 2) }} '*petit*' {{ [Math]::Max(1, $cur - 2) }} '*red*' {{ [Math]::Max(1, $cur - 2) }} '*dim*' {{ [Math]::Max(1, $cur - 2) }} '*max*' {{ 15 }} '*min*' {{ 1 }} '*reset*' {{ 1 }} '*defaut*' {{ 1 }} default {{ if ($cur -ge 15) {{ 1 }} else {{ $cur + 2 }} }} }}; Set-ItemProperty -Path $p -Name 'CursorSize' -Value $target; $code = '[DllImport(\"user32.dll\")] public static extern bool SystemParametersInfo(uint u, uint p, IntPtr v, uint f);'; $type = Add-Type -MemberDefinition $code -Name 'CurApi' -PassThru; [void]$type::SystemParametersInfo(0x2029, 0, [IntPtr]::Zero, 3); Write-Output $target"#
+    );
+
+    let mut proc = std::process::Command::new("powershell.exe");
+    proc.creation_flags(CREATE_NO_WINDOW);
+    proc.args(["-NoProfile", "-NonInteractive", "-Command", &script]);
+    match proc.output() {
+        Ok(out) => {
+            let new_size = String::from_utf8_lossy(&out.stdout).trim().to_string();
+            let size_desc = if new_size.is_empty() {
+                "modifiée".to_string()
+            } else {
+                format!("ajustée au niveau {new_size}/15")
+            };
+            Ok(format!("Taille du pointeur de souris {size_desc}."))
+        }
+        Err(e) => Err(format!("Échec de modification de la taille du curseur : {e}")),
+    }
+}
+
+#[cfg(windows)]
 pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> String {
     if actions.is_empty() {
         println!("[Actions] Aucune action système à exécuter.");
@@ -294,6 +318,9 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
                     cmd.creation_flags(CREATE_NEW_CONSOLE);
                 }
                 cmd.spawn().is_ok()
+            } else if let Ok(msg) = crate::app_resolver::resolve_and_launch_app(name) {
+                feedback.push(msg);
+                true
             } else {
                 let mut cmd = std::process::Command::new(name.trim());
                 cmd.creation_flags(CREATE_NEW_CONSOLE);
@@ -301,11 +328,16 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
             };
 
             if !launched {
-                let search_url = format!("https://www.google.com/search?q={}", urlencoding_simple(name));
-                println!("[Actions] Exécutable introuvable, ouverture de la recherche : {}", search_url);
-                let browser_hwnd = launch_browser_new_window(&search_url);
-                newly_spawned_hwnd = browser_hwnd;
-                feedback.push(format!("Application non trouvée localement ; recherche web lancée pour '{}'.", name));
+                if crate::overlay::is_internet_connected() {
+                    let search_url = format!("https://www.google.com/search?q={}", urlencoding_simple(name));
+                    println!("[Actions] Exécutable introuvable, ouverture de la recherche : {}", search_url);
+                    let browser_hwnd = launch_browser_new_window(&search_url);
+                    newly_spawned_hwnd = browser_hwnd;
+                    feedback.push(format!("Application non trouvée localement ; recherche web lancée pour '{}'.", name));
+                } else {
+                    println!("[Actions] Exécutable introuvable pour '{}' et machine hors-ligne.", name);
+                    feedback.push(format!("Application '{}' introuvable sur le système (hors-ligne).", name));
+                }
             } else {
                 feedback.push(format!("Application '{}' lancée.", name));
             }
@@ -1940,6 +1972,18 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
                     }
                     "open_run" => send_hotkey(&[VK_LWIN], VIRTUAL_KEY(0x52)),
                     "open_settings" => send_hotkey(&[VK_LWIN], VIRTUAL_KEY(0x49)),
+                    "cursor_settings" | "mouse_pointer_settings" | "pointer_settings" => {
+                        let mut cmd = std::process::Command::new("cmd.exe");
+                        cmd.creation_flags(CREATE_NO_WINDOW);
+                        cmd.args(["/C", "start", "ms-settings:easeofaccess-mousepointer"]);
+                        let _ = cmd.spawn();
+                    }
+                    "mouse_settings" => {
+                        let mut cmd = std::process::Command::new("cmd.exe");
+                        cmd.creation_flags(CREATE_NO_WINDOW);
+                        cmd.args(["/C", "start", "ms-settings:mousetouchpad"]);
+                        let _ = cmd.spawn();
+                    }
                     "sound_settings" | "audio_settings" | "volume_mixer" => {
                         // Win + A ouvre le panneau latéral rapide avec curseur de volume et sélection du périphérique audio
                         send_hotkey(&[VK_LWIN], VK_A);
@@ -2834,6 +2878,18 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
                     }
                 }
             }
+            AgentAction::SetCursorSize { command } => {
+                match adjust_cursor_size_windows(command) {
+                    Ok(msg) => {
+                        println!("[Actions] {msg}");
+                        feedback.push(msg);
+                    }
+                    Err(err) => {
+                        println!("[Actions] {err}");
+                        feedback.push(err);
+                    }
+                }
+            }
             AgentAction::OpenFile { path } => {
                 match open_path_with_default_app(path) {
                     Ok(_) => feedback.push(format!("Fichier '{path}' ouvert dans son application par défaut.")),
@@ -2938,6 +2994,71 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
     }
 }
 
+#[cfg(all(not(windows), not(target_os = "macos")))]
+fn adjust_cursor_size_linux(command: &str) -> Result<String, String> {
+    let cmd_lower = command.trim().to_lowercase();
+    let current_size: u32 = std::process::Command::new("gsettings")
+        .args(["get", "org.gnome.desktop.interface", "cursor-size"])
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse().ok())
+        .unwrap_or(24);
+
+    let sizes = [24u32, 32, 48, 64, 96];
+    let new_size = match cmd_lower.as_str() {
+        "up" | "monter" | "augmenter" | "plus" => {
+            sizes.iter().copied().find(|&s| s > current_size).unwrap_or(96)
+        }
+        "down" | "baisser" | "reduire" | "diminuer" | "moins" => {
+            sizes.iter().copied().rev().find(|&s| s < current_size).unwrap_or(24)
+        }
+        "min" | "defaut" | "default" | "reset" => 24,
+        "max" | "maximum" => 96,
+        _ => if current_size < 96 { current_size + 16 } else { 24 },
+    };
+
+    let status = std::process::Command::new("gsettings")
+        .args(["set", "org.gnome.desktop.interface", "cursor-size", &new_size.to_string()])
+        .status();
+
+    let _ = std::process::Command::new("kwriteconfig5")
+        .args(["--file", "kcminputrc", "--group", "Mouse", "--key", "cursorSize", &new_size.to_string()])
+        .status();
+
+    match status {
+        Ok(s) if s.success() => Ok(format!("Taille du pointeur de souris ajustée à {new_size} px.")),
+        _ => Err("Impossible d'ajuster la taille du curseur sous Linux (gsettings introuvable ou non supporté).".to_string()),
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn adjust_cursor_size_macos(command: &str) -> Result<String, String> {
+    let cmd_lower = command.trim().to_lowercase();
+    let current_scale: f32 = std::process::Command::new("defaults")
+        .args(["read", "com.apple.universalaccess", "mouseDriverCursorSize"])
+        .output()
+        .ok()
+        .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse().ok())
+        .unwrap_or(1.0);
+
+    let new_scale = match cmd_lower.as_str() {
+        "up" | "monter" | "augmenter" | "plus" => (current_scale + 0.5).min(4.0),
+        "down" | "baisser" | "reduire" | "diminuer" | "moins" => (current_scale - 0.5).max(1.0),
+        "min" | "defaut" | "default" | "reset" => 1.0,
+        "max" | "maximum" => 4.0,
+        _ => (current_scale + 0.5).min(4.0),
+    };
+
+    let res = std::process::Command::new("defaults")
+        .args(["write", "com.apple.universalaccess", "mouseDriverCursorSize", &format!("{new_scale:.1}")])
+        .status();
+
+    match res {
+        Ok(s) if s.success() => Ok(format!("Taille du curseur ajustée à l'échelle {new_scale:.1}x.")),
+        _ => Err("Échec de la commande defaults sous macOS.".to_string()),
+    }
+}
+
 #[cfg(not(windows))]
 pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> String {
     if actions.is_empty() {
@@ -3006,8 +3127,13 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
                 }
             }
             AgentAction::OpenApp { name } => {
-                let _ = std::process::Command::new(name).spawn();
-                feedback.push(format!("Application '{}' lancée en arrière-plan.", name));
+                match crate::app_resolver::resolve_and_launch_app(name) {
+                    Ok(msg) => feedback.push(msg),
+                    Err(_) => {
+                        let _ = std::process::Command::new(name).spawn();
+                        feedback.push(format!("Application '{}' lancée en arrière-plan.", name));
+                    }
+                }
             }
             AgentAction::NavigateBack => {
                 send_hotkey(&[VIRTUAL_KEY(0x12)], VIRTUAL_KEY(0x25));
@@ -3725,6 +3851,12 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
                         #[cfg(not(target_os = "macos"))]
                         let _ = std::process::Command::new("sh").arg("-c").arg("pavucontrol || gnome-control-center sound &").spawn();
                     }
+                    "cursor_settings" | "mouse_pointer_settings" | "pointer_settings" | "mouse_settings" => {
+                        #[cfg(target_os = "macos")]
+                        let _ = std::process::Command::new("open").arg("x-apple.systempreferences:com.apple.preference.universalaccess?Seeing_Display").spawn();
+                        #[cfg(not(target_os = "macos"))]
+                        let _ = std::process::Command::new("sh").arg("-c").arg("gnome-control-center universal-access || gnome-control-center accessibility || systemsettings5 kcm_cursortheme || systemsettings kcm_cursortheme || xfce4-mouse-settings &").spawn();
+                    }
                     "emoji_panel" => {
                         #[cfg(target_os = "macos")]
                         let _ = std::process::Command::new("osascript").args(["-e", "tell application \"System Events\" to key code 49 using {control down, command down}"]).status();
@@ -3878,6 +4010,17 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
                             .spawn();
                         feedback.push("Bascule muet audio système envoyée.".to_string());
                     }
+                }
+            }
+            AgentAction::SetCursorSize { command } => {
+                #[cfg(target_os = "macos")]
+                let res = adjust_cursor_size_macos(command);
+                #[cfg(not(target_os = "macos"))]
+                let res = adjust_cursor_size_linux(command);
+
+                match res {
+                    Ok(msg) => feedback.push(msg),
+                    Err(err) => feedback.push(err),
                 }
             }
             AgentAction::LiveSubtitles { target_window, enabled } => {

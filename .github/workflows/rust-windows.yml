@@ -34,7 +34,7 @@ jobs:
             use_vulkan: true
             artifact_suffix: ""
           - variant: compat
-            features: ""
+            features: "--features compat"
             rustflags: "-C debuginfo=0 -C target-cpu=x86-64 -C target-feature=-avx,-avx2,-fma,-f16c,-sse4.1,-sse4.2"
             use_vulkan: false
             artifact_suffix: "-compat"
@@ -425,7 +425,7 @@ jobs:
           <?xml version="1.0" encoding="UTF-8"?>
           <Wix xmlns="http://schemas.microsoft.com/wix/2006/wi" xmlns:util="http://schemas.microsoft.com/wix/UtilExtension">
             <Product Id="*" Name="$prodName" Language="1036" Version="$appVersion" Manufacturer="Libertide" UpgradeCode="$upgradeCode">
-              <Package InstallerVersion="301" Compressed="yes" InstallScope="perMachine" Platform="x64" />
+              <Package InstallerVersion="301" Compressed="yes" InstallScope="perUser" Platform="x64" />
               <MajorUpgrade Schedule="afterInstallInitialize" DowngradeErrorMessage="Une version plus recente de Libertide est deja installee." AllowSameVersionUpgrades="yes" />
               <Property Id="REINSTALLMODE" Value="amus" />
               <Property Id="MSIRESTARTMANAGERCONTROL" Value="RestoreRestart" />
@@ -436,8 +436,12 @@ jobs:
               <Property Id="ARPPRODUCTICON" Value="AppIcon" />
               <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOXTEXT" Value="Lancer Libertide" />
               <Property Id="WIXUI_EXITDIALOGOPTIONALCHECKBOX" Value="1" />
-              <Property Id="WixShellExecTarget" Value="[INSTALLFOLDER]libertide.exe" />
-              <CustomAction Id="LaunchApplication" BinaryKey="WixCA" DllEntry="WixShellExec" Impersonate="yes" />
+              <CustomAction Id="LaunchApplication"
+                            Directory="INSTALLFOLDER"
+                            ExeCommand="&quot;[INSTALLFOLDER]libertide.exe&quot;"
+                            Execute="immediate"
+                            Impersonate="yes"
+                            Return="asyncNoWait" />
 
               <UI>
                 <UIRef Id="WixUI_FeatureTree" />
@@ -448,23 +452,17 @@ jobs:
               </UI>
 
               <Directory Id="TARGETDIR" Name="SourceDir">
-                <Directory Id="ProgramFiles64Folder">
-                  <Directory Id="INSTALLFOLDER" Name="Libertide">
-                    <Directory Id="MODELSDIR" Name="models" />
+                <Directory Id="LocalAppDataFolder">
+                  <Directory Id="ProgramsFolder" Name="Programs">
+                    <Directory Id="INSTALLFOLDER" Name="Libertide">
+                      <Directory Id="MODELSDIR" Name="models" />
+                    </Directory>
                   </Directory>
                 </Directory>
                 <Directory Id="ProgramMenuFolder">
                   <Directory Id="ApplicationProgramsFolder" Name="Libertide" />
                 </Directory>
               </Directory>
-
-              <DirectoryRef Id="INSTALLFOLDER">
-                <Component Id="InstallFolderPermissions" Guid="8bf61250-7171-464a-a92c-e1bc151f1638">
-                  <CreateFolder>
-                    <util:PermissionEx User="Users" GenericAll="yes" />
-                  </CreateFolder>
-                </Component>
-              </DirectoryRef>
 
               <DirectoryRef Id="ApplicationProgramsFolder">
                 <Component Id="ApplicationShortcut" Guid="b483c66f-4a0b-4813-94c0-43513a89e927">
@@ -488,7 +486,6 @@ jobs:
               <Feature Id="ProductFeature" Title="Libertide" Level="1" Absent="disallow" Display="expand">
                 <ComponentGroupRef Id="AppComponents" />
                 <ComponentRef Id="ApplicationShortcut" />
-                <ComponentRef Id="InstallFolderPermissions" />
                 <Feature Id="FeatureLocalModels" Title="Modèles locaux (Qwen et Whisper)" Description="Modèles compacts pour commandes locales et transcription vocale hors-ligne (optionnel)" Level="1" Absent="allow">
                   <ComponentGroupRef Id="LocalModelComponents" />
                 </Feature>

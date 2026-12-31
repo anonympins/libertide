@@ -10,6 +10,7 @@ pub struct InstalledAppInfo {
     pub display_name: String,
     pub launch_target: String,
     pub is_uwp: bool,
+    pub description: Option<String>,
     pub keywords: Vec<String>,
 }
 
@@ -46,50 +47,88 @@ fn normalize_token(s: &str) -> String {
 }
 
 /// Détecte les mots-clés sémantiques et catégories associés à une chaîne
-fn derive_semantic_keywords(name: &str) -> Vec<String> {
+fn derive_semantic_keywords_and_desc(name: &str) -> (Vec<String>, Option<String>) {
     let lower = name.to_lowercase();
     let mut keywords = Vec::new();
+    let mut description: Option<String> = None;
 
-    let semantic_dictionary: &[(&[&str], &[&str])] = &[
+    let semantic_dictionary: &[(&[&str], &[&str], &str)] = &[
         (
             &["music", "musique", "audio", "chanson", "son", "lecteur audio", "sound"],
             &["spotify", "deezer", "groove", "zune", "apple music", "itunes", "wmplayer", "foobar", "winamp", "vlc", "music", "musique"],
+            "lecteur audio et musique",
         ),
         (
             &["browser", "navigateur", "web", "internet"],
             &["chrome", "firefox", "edge", "brave", "opera", "vivaldi", "safari", "tor"],
+            "navigateur web",
         ),
         (
             &["calc", "calculatrice", "calculator", "calcul"],
             &["calc", "calculatrice", "calculator"],
+            "calculatrice et calculs",
         ),
         (
             &["mail", "email", "courrier", "messagerie"],
             &["outlook", "thunderbird", "mail", "courrier"],
+            "messagerie e-mail",
         ),
         (
             &["terminal", "console", "invite", "shell", "powershell", "cmd"],
             &["powershell", "cmd", "terminal", "wt", "bash", "conemu", "alacritty"],
+            "terminal et console de commandes",
         ),
         (
             &["code", "editor", "editeur", "texte", "notepad", "bloc notes"],
-            &["code", "notepad", "bloc notes", "sublime", "atom", "rustrover", "clion", "intellij"],
+            &["code", "notepad", "bloc notes", "sublime", "atom", "rustrover", "clion", "intellij", "pycharm", "webstorm", "rider", "neovim"],
+            "éditeur de texte et code",
         ),
         (
             &["video", "film", "lecteur video", "movie"],
             &["vlc", "media player", "mpv", "potplayer", "gomp", "kmplayer", "video"],
+            "lecteur vidéo",
+        ),
+        (
+            &["tableur", "calcul", "feuille", "excel", "sheets"],
+            &["excel", "calc", "spreadsheet", "sheets"],
+            "tableur et feuilles de calcul",
+        ),
+        (
+            &["redaction", "traitement de texte", "word", "document", "documents"],
+            &["word", "writer", "docs"],
+            "traitement de texte et rédaction",
+        ),
+        (
+            &["communication", "chat", "messagerie", "appel"],
+            &["discord", "teams", "slack", "whatsapp", "telegram", "zoom", "skype"],
+            "messagerie et communication",
+        ),
+        (
+            &["dessin", "image", "photo", "graphisme"],
+            &["photoshop", "gimp", "paint", "illustrator", "inkscape", "krita", "canva"],
+            "retouche d'image et dessin",
+        ),
+        (
+            &["jeux", "gaming", "jeu"],
+            &["steam", "epic games", "gog", "uplay", "battle.net", "ea app", "riot"],
+            "plateforme de jeux vidéo",
         ),
     ];
 
-    for (semantic_tags, identifiers) in semantic_dictionary {
+    for (semantic_tags, identifiers, desc) in semantic_dictionary {
         if identifiers.iter().any(|&id| lower.contains(id)) {
             for &tag in *semantic_tags {
-                keywords.push(tag.to_string());
+                if !keywords.contains(&tag.to_string()) {
+                    keywords.push(tag.to_string());
+                }
+            }
+            if description.is_none() {
+                description = Some((*desc).to_string());
             }
         }
     }
 
-    keywords
+    (keywords, description)
 }
 
 /// Analyse le menu Démarrer et les raccourcis .lnk sous Windows
@@ -104,6 +143,9 @@ fn scan_windows_start_menu() -> Vec<InstalledAppInfo> {
     if let Ok(progdata) = std::env::var("ProgramData") {
         search_dirs.push(PathBuf::from(progdata).join(r"Microsoft\Windows\Start Menu\Programs"));
     }
+    if let Ok(localappdata) = std::env::var("LOCALAPPDATA") {
+        search_dirs.push(PathBuf::from(localappdata).join("Programs"));
+    }
 
     for base_dir in search_dirs {
         if !base_dir.is_dir() {
@@ -114,15 +156,24 @@ fn scan_windows_start_menu() -> Vec<InstalledAppInfo> {
             if path.extension().and_then(|e| e.to_str()).map_or(false, |ext| ext.eq_ignore_ascii_case("lnk")) {
                 if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
                     let lower_stem = stem.to_lowercase();
-                    if lower_stem.contains("uninstall") || lower_stem.contains("desinstall") || lower_stem.contains("aide") || lower_stem.contains("help") {
+                    if lower_stem.contains("uninstall")
+                        || lower_stem.contains("desinstall")
+                        || lower_stem.contains("désinstall")
+                        || lower_stem.contains("aide")
+                        || lower_stem.contains("help")
+                        || lower_stem.contains("readme")
+                        || lower_stem.contains("documentation")
+                        || lower_stem.contains("release notes")
+                    {
                         continue;
                     }
                     let display_name = stem.trim().to_string();
-                    let keywords = derive_semantic_keywords(&display_name);
+                    let (keywords, description) = derive_semantic_keywords_and_desc(&display_name);
                     apps.push(InstalledAppInfo {
                         display_name,
                         launch_target: path.to_string_lossy().to_string(),
                         is_uwp: false,
+                        description,
                         keywords,
                     });
                 }
@@ -173,30 +224,131 @@ pub fn get_or_scan_installed_apps() -> Vec<InstalledAppInfo> {
     {
         discovered.extend(scan_windows_start_menu());
 
-        // Enregistrement des applications système Windows courantes
-        discovered.push(InstalledAppInfo {
-            display_name: "Spotify".to_string(),
-            launch_target: "spotify:".to_string(),
-            is_uwp: true,
-            keywords: vec!["music".into(), "musique".into(), "audio".into(), "chanson".into(), "stream".into()],
-        });
         discovered.push(InstalledAppInfo {
             display_name: "Lecteur multimédia".to_string(),
             launch_target: "explorer.exe shell:AppsFolder\\Microsoft.ZuneMusic_8wekyb3d8bbwe!Microsoft.ZuneMusic".to_string(),
             is_uwp: true,
+            description: Some("lecteur audio et vidéo local".to_string()),
             keywords: vec!["music".into(), "musique".into(), "audio".into(), "lecteur".into(), "groove".into()],
         });
         discovered.push(InstalledAppInfo {
             display_name: "Calculatrice".to_string(),
             launch_target: "calc.exe".to_string(),
             is_uwp: false,
+            description: Some("calculs mathématiques et conversions".to_string()),
             keywords: vec!["calc".into(), "calcul".into(), "calculator".into()],
         });
         discovered.push(InstalledAppInfo {
             display_name: "Bloc-notes".to_string(),
             launch_target: "notepad.exe".to_string(),
             is_uwp: false,
+            description: Some("éditeur de texte brut".to_string()),
             keywords: vec!["text".into(), "texte".into(), "notepad".into(), "editeur".into()],
+        });
+        discovered.push(InstalledAppInfo {
+            display_name: "Explorateur de fichiers".to_string(),
+            launch_target: "explorer.exe".to_string(),
+            is_uwp: false,
+            description: Some("gestion des dossiers et fichiers".to_string()),
+            keywords: vec!["fichiers".into(), "explorer".into(), "dossier".into()],
+        });
+        discovered.push(InstalledAppInfo {
+            display_name: "Terminal".to_string(),
+            launch_target: "wt.exe".to_string(),
+            is_uwp: false,
+            description: Some("commandes windows".to_string()),
+            keywords: vec!["terminal".into(), "console".into(), "cmd".into(), "powershell".into()],
+        });
+        discovered.push(InstalledAppInfo {
+            display_name: "Paramètres".to_string(),
+            launch_target: "ms-settings:".to_string(),
+            is_uwp: true,
+            description: Some("configuration du système, réseau, affichage et périphériques".to_string()),
+            keywords: vec!["settings".into(), "parametres".into(), "configuration".into()],
+        });
+        discovered.push(InstalledAppInfo {
+            display_name: "Photos".to_string(),
+            launch_target: "ms-photos:".to_string(),
+            is_uwp: true,
+            description: Some("visualiseur d'images et galerie photos".to_string()),
+            keywords: vec!["photo".into(), "photos".into(), "image".into(), "images".into(), "galerie".into()],
+        });
+        discovered.push(InstalledAppInfo {
+            display_name: "Caméra".to_string(),
+            launch_target: "microsoft.windows.camera:".to_string(),
+            is_uwp: true,
+            description: Some("webcam et enregistrement vidéo".to_string()),
+            keywords: vec!["camera".into(), "camera".into(), "webcam".into(), "video".into()],
+        });
+        discovered.push(InstalledAppInfo {
+            display_name: "Nettoyage de disque".to_string(),
+            launch_target: "cleanmgr.exe".to_string(),
+            is_uwp: false,
+            description: Some("libération d'espace de stockage et purge des fichiers temporaires".to_string()),
+            keywords: vec!["nettoyage".into(), "clean".into(), "disque".into(), "cleanmgr".into(), "espace".into()],
+        });
+        discovered.push(InstalledAppInfo {
+            display_name: "Outil Capture".to_string(),
+            launch_target: "ms-screenclip:".to_string(),
+            is_uwp: true,
+            description: Some("capture d'écran et annotations".to_string()),
+            keywords: vec!["capture".into(), "screenshot".into(), "ecran".into(), "snip".into()],
+        });
+        discovered.push(InstalledAppInfo {
+            display_name: "Courrier".to_string(),
+            launch_target: "outlookmail:".to_string(),
+            is_uwp: true,
+            description: Some("messagerie e-mail et courriels".to_string()),
+            keywords: vec!["mail".into(), "email".into(), "courrier".into(), "outlook".into()],
+        });
+        discovered.push(InstalledAppInfo {
+            display_name: "Calendrier".to_string(),
+            launch_target: "outlookcal:".to_string(),
+            is_uwp: true,
+            description: Some("agenda et calendrier d'événements".to_string()),
+            keywords: vec!["agenda".into(), "calendrier".into(), "calendar".into(), "planning".into()],
+        });
+        discovered.push(InstalledAppInfo {
+            display_name: "Météo".to_string(),
+            launch_target: "bingweather:".to_string(),
+            is_uwp: true,
+            description: Some("prévisions météorologiques".to_string()),
+            keywords: vec!["meteo".into(), "weather".into(), "temperature".into(), "previsions".into()],
+        });
+        discovered.push(InstalledAppInfo {
+            display_name: "Horloge".to_string(),
+            launch_target: "ms-clock:".to_string(),
+            is_uwp: true,
+            description: Some("alarmes, minuteurs, chronomètre et horloge".to_string()),
+            keywords: vec!["alarme".into(), "horloge".into(), "minuteur".into(), "timer".into(), "chronometre".into()],
+        });
+        discovered.push(InstalledAppInfo {
+            display_name: "Pense-bêtes".to_string(),
+            launch_target: "ms-stickynotes:".to_string(),
+            is_uwp: true,
+            description: Some("notes adhésives et mémos rapides".to_string()),
+            keywords: vec!["notes".into(), "pense-betes".into(), "memo".into(), "post-it".into()],
+        });
+        discovered.push(InstalledAppInfo {
+            display_name: "Enregistreur de son".to_string(),
+            launch_target: "ms-soundrecorder:".to_string(),
+            is_uwp: true,
+            description: Some("enregistrement audio et vocal au microphone".to_string()),
+            keywords: vec!["dictaphone".into(), "enregistreur".into(), "audio".into(), "micro".into(), "voix".into()],
+        });
+        discovered.push(InstalledAppInfo {
+            display_name: "Microsoft Store".to_string(),
+            launch_target: "ms-windows-store:".to_string(),
+            is_uwp: true,
+            description: Some("téléchargement et installation d'applications et jeux".to_string()),
+            keywords: vec!["store".into(), "magasin".into(), "applications".into(), "jeux".into()],
+        });
+        discovered.push(InstalledAppInfo {
+            display_name: "Cartes".to_string(),
+            launch_target: "bingmaps:".to_string(),
+            is_uwp: true,
+            description: Some("itinéraires, navigation GPS et cartes géographiques".to_string()),
+            keywords: vec!["cartes".into(), "gps".into(), "itineraire".into(), "plan".into(), "maps".into()],
         });
     }
 
@@ -206,6 +358,7 @@ pub fn get_or_scan_installed_apps() -> Vec<InstalledAppInfo> {
             display_name: "Music".to_string(),
             launch_target: "Music".to_string(),
             is_uwp: false,
+            description: Some("lecteur audio et musique".to_string()),
             keywords: vec!["music".into(), "musique".into(), "audio".into()],
         });
     }
@@ -216,7 +369,15 @@ pub fn get_or_scan_installed_apps() -> Vec<InstalledAppInfo> {
             display_name: "Rhythmbox".to_string(),
             launch_target: "rhythmbox".to_string(),
             is_uwp: false,
+            description: Some("lecteur audio et musique".to_string()),
             keywords: vec!["music".into(), "musique".into(), "audio".into()],
+        });
+        discovered.push(InstalledAppInfo {
+            display_name: "Photos".to_string(),
+            launch_target: "Photos".to_string(),
+            is_uwp: false,
+            description: Some("visualiseur d'images et galerie photos".to_string()),
+            keywords: vec!["photo".into(), "photos".into(), "image".into(), "images".into()],
         });
     }
 
@@ -227,6 +388,38 @@ pub fn get_or_scan_installed_apps() -> Vec<InstalledAppInfo> {
     });
 
     discovered
+}
+
+/// Génère la liste des applications installées et détectées avec descriptions pour injection dans le prompt du LLM
+pub fn get_detected_apps_prompt_context() -> String {
+    let apps = get_or_scan_installed_apps();
+    if apps.is_empty() {
+        return String::new();
+    }
+    let mut map: std::collections::BTreeMap<String, &InstalledAppInfo> = std::collections::BTreeMap::new();
+    for app in &apps {
+        map.entry(app.display_name.to_lowercase()).or_insert(app);
+    }
+
+    let mut entries = Vec::new();
+    for app in map.values() {
+        if let Some(ref desc) = app.description {
+            if !desc.trim().is_empty() {
+                entries.push(format!("{} ({})", app.display_name, desc.trim()));
+                continue;
+            }
+        }
+        if !app.keywords.is_empty() {
+            entries.push(format!("{} ({})", app.display_name, app.keywords.join(", ")));
+        } else {
+            entries.push(app.display_name.clone());
+        }
+    }
+
+    format!(
+        "\n[Applications installées et détectées sur ce système] :\n{}\n",
+        entries.join(", ")
+    )
 }
 
 /// Évalue la pertinence d'une application pour une requête donnée (score de 0 à 100)
@@ -281,6 +474,50 @@ fn launch_os_category_fallback(category: &str) -> Result<String, String> {
             if Command::new("calc.exe").spawn().is_ok() {
                 return Ok("Lancement de la calculatrice.".to_string());
             }
+        } else if cat.contains("nettoyage") || cat.contains("clean") || cat.contains("maintenance") {
+            if Command::new("cleanmgr.exe").spawn().is_ok() {
+                return Ok("Lancement de l'outil de nettoyage de disque Windows.".to_string());
+            }
+        } else if cat.contains("photo") || cat.contains("image") {
+            if Command::new("cmd").args(["/C", "start", "", "ms-photos:"]).spawn().is_ok() {
+                return Ok("Lancement de l'application Photos.".to_string());
+            }
+        } else if cat.contains("meteo") || cat.contains("weather") {
+            if Command::new("cmd").args(["/C", "start", "", "bingweather:"]).spawn().is_ok() {
+                return Ok("Lancement de l'application Météo.".to_string());
+            }
+        } else if cat.contains("mail") || cat.contains("courrier") || cat.contains("email") {
+            if Command::new("cmd").args(["/C", "start", "", "outlookmail:"]).spawn().is_ok() {
+                return Ok("Lancement de l'application Courrier.".to_string());
+            }
+        } else if cat.contains("calendar") || cat.contains("agenda") || cat.contains("calendrier") {
+            if Command::new("cmd").args(["/C", "start", "", "outlookcal:"]).spawn().is_ok() {
+                return Ok("Lancement du Calendrier.".to_string());
+            }
+        } else if cat.contains("horloge") || cat.contains("alarme") || cat.contains("minuteur") || cat.contains("clock") {
+            if Command::new("cmd").args(["/C", "start", "", "ms-clock:"]).spawn().is_ok() {
+                return Ok("Lancement de l'Horloge.".to_string());
+            }
+        } else if cat.contains("capture") || cat.contains("screenshot") || cat.contains("snip") {
+            if Command::new("cmd").args(["/C", "start", "", "ms-screenclip:"]).spawn().is_ok() {
+                return Ok("Lancement de l'Outil Capture.".to_string());
+            }
+        } else if cat.contains("notes") || cat.contains("pense-bete") || cat.contains("pense-bête") || cat.contains("memo") {
+            if Command::new("cmd").args(["/C", "start", "", "ms-stickynotes:"]).spawn().is_ok() {
+                return Ok("Lancement des Pense-bêtes.".to_string());
+            }
+        } else if cat.contains("enregistreur") || cat.contains("dictaphone") {
+            if Command::new("cmd").args(["/C", "start", "", "ms-soundrecorder:"]).spawn().is_ok() {
+                return Ok("Lancement de l'Enregistreur de son.".to_string());
+            }
+        } else if cat.contains("store") || cat.contains("magasin") {
+            if Command::new("cmd").args(["/C", "start", "", "ms-windows-store:"]).spawn().is_ok() {
+                return Ok("Lancement du Microsoft Store.".to_string());
+            }
+        } else if cat.contains("cartes") || cat.contains("maps") || cat.contains("gps") {
+            if Command::new("cmd").args(["/C", "start", "", "bingmaps:"]).spawn().is_ok() {
+                return Ok("Lancement des Cartes.".to_string());
+            }
         } else if cat.contains("browser") || cat.contains("navigateur") || cat.contains("web") {
             if Command::new("cmd").args(["/C", "start", "", "https://www.google.com"]).spawn().is_ok() {
                 return Ok("Lancement du navigateur par défaut.".to_string());
@@ -305,6 +542,10 @@ fn launch_os_category_fallback(category: &str) -> Result<String, String> {
             if Command::new("open").arg("https://www.google.com").spawn().is_ok() {
                 return Ok("Lancement du navigateur Safari.".to_string());
             }
+        } else if cat.contains("photo") || cat.contains("image") {
+            if Command::new("open").args(["-a", "Photos"]).spawn().is_ok() {
+                return Ok("Lancement de l'application Photos.".to_string());
+            }
         }
     }
 
@@ -321,6 +562,12 @@ fn launch_os_category_fallback(category: &str) -> Result<String, String> {
             if Command::new("xdg-open").arg("https://www.google.com").spawn().is_ok() {
                 return Ok("Lancement du navigateur web.".to_string());
             }
+        } else if cat.contains("photo") || cat.contains("image") {
+            for cmd in &["eog", "gwenview", "shotwell", "gthumb"] {
+                if Command::new(cmd).spawn().is_ok() {
+                    return Ok(format!("Lancement de {cmd}."));
+                }
+            }
         }
     }
 
@@ -329,7 +576,12 @@ fn launch_os_category_fallback(category: &str) -> Result<String, String> {
 
 /// Résout et exécute l'application la plus certaine
 pub fn resolve_and_launch_app(query: &str) -> Result<String, String> {
-    let query_clean = normalize_token(query);
+    let clean_query = if let Some((before, _)) = query.split_once('(') {
+        before.trim()
+    } else {
+        query.trim()
+    };
+    let query_clean = normalize_token(clean_query);
     if query_clean.is_empty() {
         return Err("Nom d'application vide.".to_string());
     }

@@ -324,7 +324,7 @@ impl OverlayApp {
     }
 
     pub fn reset_disability_parameters_to_default(&mut self, ctx: &egui::Context) {
-        self.set_theme(AppTheme::CyberCyan);
+        self.set_theme(AppTheme::EmeraldGreen);
         self.set_zoom_factor(1.0);
         ctx.set_zoom_factor(1.0);
         self.auto_read_agent_messages = true;

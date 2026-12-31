@@ -2985,8 +2985,22 @@ pub fn run_system_command(command: &str) -> bool {
     }
 
     // Si la commande commence par explorer ou explorer.exe, la lancer avec son chemin complet sans console parasite
-    if cur.to_lowercase().starts_with("explorer.exe") || cur.to_lowercase().starts_with("explorer ") {
-        let _ = open_path_with_default_app(cur.strip_prefix("explorer.exe").or_else(|| cur.strip_prefix("explorer")).unwrap_or(cur).trim());
+    let lower_cur = cur.to_lowercase();
+    if lower_cur == "explorer"
+        || lower_cur == "explorer.exe"
+        || lower_cur.starts_with("explorer ")
+        || lower_cur.starts_with("explorer.exe ")
+    {
+        let target = if lower_cur.starts_with("explorer.exe") {
+            cur["explorer.exe".len()..].trim()
+        } else {
+            cur["explorer".len()..].trim()
+        };
+        if target.is_empty() {
+            let _ = std::process::Command::new("explorer.exe").spawn();
+        } else {
+            let _ = std::process::Command::new("explorer.exe").arg(target).spawn();
+        }
         return true;
     }
 

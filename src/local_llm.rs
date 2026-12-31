@@ -696,8 +696,52 @@ pub fn is_legacy_gpu_name(name: &str) -> bool {
     false
 }
 
+/// Indique si l'application s'exécute en version de compatibilité 100% CPU
+pub fn is_compat_mode() -> bool {
+    #[cfg(feature = "compat")]
+    {
+        return true;
+    }
+    static IS_COMPAT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *IS_COMPAT.get_or_init(|| {
+        if let Ok(exe) = std::env::current_exe() {
+            let name = exe.file_name().and_then(|n| n.to_str()).unwrap_or("").to_lowercase();
+            if name.contains("compat") || name.contains("cpu") {
+                println!("[Mode compatibilité] Exécutable compatible CPU détecté : {name}");
+                return true;
+            }
+        }
+        std::env::var("COMPAT")
+            .or_else(|_| std::env::var("LIBERTIDE_COMPAT"))
+            .or_else(|_| std::env::var("FULL_CPU"))
+            .or_else(|_| std::env::var("DISABLE_GPU"))
+            .ok()
+            .or_else(|| crate::fs_util::read_env_var_from_file(".env", "COMPAT"))
+            .or_else(|| crate::fs_util::read_env_var_from_file(".env", "LIBERTIDE_COMPAT"))
+            .or_else(|| crate::fs_util::read_env_var_from_file(".env", "FULL_CPU"))
+            .or_else(|| crate::fs_util::read_env_var_from_file(".env", "DISABLE_GPU"))
+            .map(|s| {
+                let t = s.trim();
+                t == "1" || t.eq_ignore_ascii_case("true") || t.eq_ignore_ascii_case("yes") || t.eq_ignore_ascii_case("on")
+            })
+            .unwrap_or(false)
+    })
+}
+
+/// Neutralise les pilotes GPU au niveau des variables d'environnement système
+pub fn apply_compat_env_overrides() {
+    if is_compat_mode() {
+        std::env::set_var("DISABLE_GPU", "1");
+        std::env::set_var("CUDA_VISIBLE_DEVICES", "-1");
+        std::env::set_var("GGML_VULKAN_DEVICE", "-1");
+    }
+}
+
 /// Vérifie si le GPU hôte est un composant ancien risquant de planter sur Vulkan
 pub fn is_legacy_or_unsupported_gpu() -> bool {
+    if is_compat_mode() {
+        return true;
+    }
     static IS_LEGACY: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *IS_LEGACY.get_or_init(|| {
         if std::env::var("DISABLE_GPU").map_or(false, |v| v == "1" || v.eq_ignore_ascii_case("true")) {
@@ -737,7 +781,7 @@ pub fn is_legacy_or_unsupported_gpu() -> bool {
 }
 
 pub fn resolve_default_gpu_layers() -> u32 {
-    if is_legacy_or_unsupported_gpu() {
+    if is_compat_mode() || is_legacy_or_unsupported_gpu() {
         return 0;
     }
     std::env::var("LLAMA_GPU_LAYERS")
@@ -748,7 +792,7 @@ pub fn resolve_default_gpu_layers() -> u32 {
 }
 
 pub fn resolve_vlm_gpu_layers() -> u32 {
-    if is_legacy_or_unsupported_gpu() {
+    if is_compat_mode() || is_legacy_or_unsupported_gpu() {
         return 0;
     }
     std::env::var("VLM_GPU_LAYERS")
@@ -1799,6 +1843,7 @@ pub enum CommandTag {
     WorkspaceLayoutManagement,
     ScriptingAndBatchProcessing,
     KioskAndHealthcareProfiles,
+    SystemMaintenanceAndCleanup,
 }
 
 impl CommandTag {
@@ -1855,6 +1900,7 @@ impl CommandTag {
         Self::WorkspaceLayoutManagement,
         Self::ScriptingAndBatchProcessing,
         Self::KioskAndHealthcareProfiles,
+        Self::SystemMaintenanceAndCleanup,
     ];
 
     pub fn as_str(&self) -> &'static str {
@@ -1911,6 +1957,7 @@ impl CommandTag {
             Self::WorkspaceLayoutManagement => "WORKSPACE_LAYOUT_MANAGEMENT",
             Self::ScriptingAndBatchProcessing => "SCRIPTING_AND_BATCH_PROCESSING",
             Self::KioskAndHealthcareProfiles => "KIOSK_AND_HEALTHCARE_PROFILES",
+            Self::SystemMaintenanceAndCleanup => "SYSTEM_MAINTENANCE_AND_CLEANUP",
         }
     }
 
@@ -1933,7 +1980,7 @@ impl CommandTag {
             Self::EmergencyOrHealth => "Urgence vitale, malaise, détresse respiratoire ou appel des secours (15, 18, 112)",
             Self::GeneralChitChat => "Salutations, politesse et bavardage convivial sans action mécanique",
             Self::MotorAndSwitchAccess => "Navigation par contacteur unique, cibles numérotées et défilement adapté",
-            Self::VisualAccessibility => "Accessibilité malvoyants, loupe, inversion contraste et lecture audio",
+            Self::VisualAccessibility => "Accessibilité visuelle et malvoyants, loupe, taille et réglages du pointeur et du curseur de souris, inversion de contraste et lecture audio",
             Self::CareAndComfort => "Besoins physiologiques, soif, confort, posture et appel aidant",
             Self::CognitiveAndClarity => "Accessibilité cognitive, simplification FALC et étapes pas à pas",
             Self::RadioAndMusicStream => "Radios en direct, musique, flux audio en ligne et boîte à rythme",
@@ -1968,6 +2015,7 @@ impl CommandTag {
             Self::WorkspaceLayoutManagement => "Sauvegarde, chargement, mémorisation ou restauration des fenêtres et espaces de travail",
             Self::ScriptingAndBatchProcessing => "Scripts d'automatisation (Python, Node.js), outillage CLI, conversions de médias (ffmpeg) et traitements par lots",
             Self::KioskAndHealthcareProfiles => "Mode kiosque résident restreint, code PIN soignant, bascule instantanée de profil portable (.vault) et export du bilan d'ergothérapie en PDF",
+            Self::SystemMaintenanceAndCleanup => "Nettoyage du disque, libération d'espace de stockage, fichiers temporaires et maintenance système",
         }
     }
 
@@ -2021,6 +2069,7 @@ impl CommandTag {
             Self::WorkspaceLayoutManagement => "🗃️",
             Self::ScriptingAndBatchProcessing => "⚡",
             Self::KioskAndHealthcareProfiles => "🏥",
+            Self::SystemMaintenanceAndCleanup => "🧹",
         }
     }
 
@@ -2070,6 +2119,7 @@ impl CommandTag {
             Self::WorkspaceLayoutManagement => "Gestion des espaces de travail",
             Self::ScriptingAndBatchProcessing => "Traitement par lots et scripts",
             Self::KioskAndHealthcareProfiles => "Sécurité soignant et profil de santé",
+            Self::SystemMaintenanceAndCleanup => "Nettoyage du système",
         }
     }
 }
@@ -2163,6 +2213,24 @@ pub fn fast_classify_intent(query: &str, screen_hint: Option<&str>) -> Vec<Comma
         || crate::intent::match_intent_category(&lower, "text_input"))
     {
         return vec![CommandTag::TextInputOrDictation];
+    }
+
+    let normalized_query = lower.replace(['é', 'è', 'ê', 'ë'], "e");
+    if normalized_query.contains("nettoi")
+        || normalized_query.contains("netoi")
+        || normalized_query.contains("nettoy")
+        || normalized_query.contains("netoy")
+        || lower.contains("nettoyer")
+        || lower.contains("nettoyage")
+        || lower.contains("libère de l'espace")
+        || lower.contains("libere de l'espace")
+        || lower.contains("libérer de l'espace")
+        || lower.contains("cleanmgr")
+        || lower.contains("ccleaner")
+        || lower.contains("bleachbit")
+        || lower.contains("fichiers temporaires")
+    {
+        return vec![CommandTag::SystemMaintenanceAndCleanup, CommandTag::AppManagement];
     }
 
     // Résolution instantanée via le dictionnaire localisé d'intentions
@@ -2268,22 +2336,35 @@ pub fn build_routed_system_prompt(tags: &[CommandTag], lang_name: &str) -> Strin
     let is_small = is_small_model(preset);
 
     if !preset.supports_complex_commands {
+        let apps_ctx = if effective_tags.contains(&CommandTag::AppManagement)
+            || effective_tags.contains(&CommandTag::SystemMaintenanceAndCleanup)
+        {
+            crate::app_resolver::get_detected_apps_prompt_context()
+        } else {
+            String::new()
+        };
         return format!(
 r#"Tu es l'agent conversationnel et routeur Libertide ({lang_name}).
 LANGUE : Réponds toujours dans la langue de la consigne utilisateur (par défaut : {lang_name}).
 
 Commandes de routeur autorisées :
 - Régler ou couper le son : {{"action": "set_volume", "command": "up"|"down"|"mute"|"unmute"}} ou {{"action": "mute_audio"}}
+- Régler la taille du pointeur de souris : {{"action": "set_cursor_size", "command": "up"|"down"|"min"|"max"|"reset"}}
 - Activer la dictée vocale : {{"action": "activate_dictation"}},
 - Désactiver la dictée vocale : {{"action": "deactivate_dictation"}}
-- Ouvre une application : {{"action": "open_app", "name": "nom"}}
+- Ouvre une application : {{"action": "open_app", "name": "nom"}} (ex: "explorer.exe", "Photos", "Spotify", "Bloc-notes", "Calculatrice", "cleanmgr", "Terminal")
 - Ferme une application : {{"action": "close_app", "name": "nom"}}
 - Focus sur une fenêtre : {{"action": "focus_window", "title": "titre"}}
-- Schedule a task : {{"action": "schedule_prompt", "delay_seconds": 300, "prompt": "consigne", "label": "titre"}}
+- Nettoyer le système ou libérer de l'espace : {{"action": "open_app", "name": "cleanmgr"}} (ou le nom d'un nettoyeur détecté)
+ - Schedule a task : {{"action": "schedule_prompt", "delay_seconds": 300, "prompt": "consigne", "label": "titre"}}
 - Sous-titres en direct : {{"action": "live_subtitles", "enabled": true|false}}
 - Verrouiller la session : {{"action": "lock_session"}}
 - Effacer le presse papier {{"action": "clear_clipboard"}}
 - Domotique locale : {{"action": "home_control", "domain": "light", "service": "turn_on"|"turn_off", "entity_id": "..."}}, {{"action": "home_scene", "scene": "sleep"|"meal_work"|"emergency"}}
+{apps_ctx}
+Règles d'action obligatoires :
+- Dès que l'utilisateur demande d'ouvrir, lancer ou démarrer une application, un logiciel ou un outil (ex: "ouvre les photos", "lance la calculatrice", "ouvre spotify"), émets IMPÉRATIVEMENT l'action "open_app" dans "actions" avec le nom de l'application. Le tableau "actions" ne doit JAMAIS être vide.
+- Exploite les descriptions données sous [Applications installées et détectées sur ce système] pour déduire l'application adéquate selon la tâche exprimée (ex: retouche, musique, météo, notes, capture).
 
 Limites et tâches complexes :
 Ce modèle compact ne prend pas en charge l'analyse de pages web ni la navigation internet. Si l'utilisateur demande une tâche complexe (navigation web, analyse de page ou d'écran, clics multiples), renvoie "actions": [] et conseille poliment dans "narration" d'installer un modèle plus grand (3B ou 7B) dans les réglages ou d'utiliser une IA distante.
@@ -2291,6 +2372,14 @@ Ce modèle compact ne prend pas en charge l'analyse de pages web ni la navigatio
 Format de réponse : réponds strictement en un seul objet JSON. "nextPass" doit toujours valoir false.
 
 Exemples :
+Demande : "Ouvre les photos"
+{{
+  "narration": "J'ouvre l'application Photos.",
+  "actions": [{{"action": "open_app", "name": "Photos"}}],
+  "nextPass": false,
+  "quick_suggestions": []
+}}
+
 Demande : "Mets le son plus fort"
 {{
   "narration": "J'augmente le volume sonore.",
@@ -2298,6 +2387,14 @@ Demande : "Mets le son plus fort"
   "nextPass": false,
   "quick_suggestions": []
 }}
+
+ Demande : "Nettoie mon ordinateur"
+ {{
+   "narration": "J'ouvre l'outil de nettoyage de disque.",
+   "actions": [{{"action": "open_app", "name": "cleanmgr"}}],
+   "nextPass": false,
+   "quick_suggestions": []
+ }}
 
 Demande : "Baisse le son"
 {{
@@ -2670,12 +2767,20 @@ Règles d'audio et volume (tag SET_VOLUME_OR_MUTE_UNMUTE / AUDIO_SETTINGS / MUTE
 "#);
             }
             CommandTag::AppManagement => {
+                let apps_ctx = crate::app_resolver::get_detected_apps_prompt_context();
                 prompt.push_str(r#"
 Règles d'applications (tag APP_MANAGEMENT) :
-- Pour lancer une application : utilise impérativement "open_app" avec le mot-clé le plus représentatif ou le nom d'usage dans "name" (ex: "music", "spotify", "calculatrice", "navigateur", "terminal", "lecteur vidéo", "mail"). L'environnement résout automatiquement les alias sémantiques, métadonnées et applications installées.
-- Pour fermer : "close_app" avec "name": "nom_application" (ou son titre visible).
+- Pour lancer une application : utilise impérativement "open_app" avec le nom le plus fidèle dans "name" (sans recopier la description entre parenthèses).
+- Priorité absolue aux applications installées : base-toi en priorité sur la liste des applications détectées sur le système ci-dessous sous [Applications installées et détectées sur ce système].
+- Exploite les descriptions et rôles : chaque application peut être accompagnée de sa description et de ses mots-clés entre parenthèses. Déduis à partir de cette description l'application adéquate selon le besoin de l'utilisateur (ex: retouche d'image, calculs, météo, prise de notes, agenda, capture d'écran, musique).
+- Déduction d'intention : si l'utilisateur exprime un besoin général ou une tâche (ex: 'ouvre mes mails', 'lance un tableur', 'mets de la musique', 'ouvre le terminal', 'ouvre un éditeur de texte', 'nettoie mon pc', 'ouvre les photos', 'affiche la météo', 'fais une capture'), choisis directement l'application correspondante présente dans la liste des applications détectées (ex: 'Courrier', 'Excel', 'Spotify', 'Photos', 'Météo', 'Outil Capture').
+- Si l'application demandée n'apparaît pas dans la liste, utilise son nom usuel ou exécutable standard (ex: "calc", "notepad", "code").
+- Pour fermer : "close_app" avec "name": "nom_application" (ou son titre visible à l'écran).
 - Recherche locale vs web : "open_search" = recherche locale système (Win+S). "open_search_browser" = recherche web.
 "#);
+                if !apps_ctx.is_empty() {
+                    prompt.push_str(&apps_ctx);
+                }
             }
             CommandTag::DocumentAndFileAnalysis => {
                 prompt.push_str(r#"
@@ -2787,7 +2892,9 @@ Règles d'accessibilité motrice et contacteurs (tag MOTOR_AND_SWITCH_ACCESS) :
 Règles d'accessibilité visuelle et lecture d'écran (tag VISUAL_ACCESSIBILITY) :
 - Narration audio immersive : décris la position spatiale des éléments (haut, centre, barre d'onglets), les états (sélectionné, coché, replié, disponible).
 - Grossissement et loupe système : utilise "accessibility_shortcut": "magnifier_zoom_in" / "magnifier_zoom_out" / "color_filter_toggle".
-- Pour les documents et synthèses : projette une carte volante grand format via "show_floating_card" (card_type: "markdown").
+- Taille du pointeur de souris : utilise "set_cursor_size" ("up"|"down"|"max"|"min"|"reset").
+ - Paramètres du pointeur et de la souris : utilise "accessibility_shortcut": "cursor_settings" pour ouvrir la fenêtre de configuration du pointeur et de la souris.
+ - Pour les documents et synthèses : projette une carte volante grand format via "show_floating_card" (card_type: "markdown").
 "#);
             }
             CommandTag::CareAndComfort => {
@@ -2894,7 +3001,7 @@ Règles de messagerie, e-mails et recherche de contacts (tag COMMUNICATION_AND_M
 Règles de gestion de fichiers et explorateur (tag FILE_MANAGEMENT_AND_EXPLORER) :
 - Pour ouvrir tout fichier, document, tableur, PDF ou image dans son logiciel par défaut : utilise impérativement l'action "open_file" avec "path": "chemin/vers/fichier.ext".
 - SÉCURITÉ OPEN_FILE : Le chemin spécifié doit être un chemin de fichier direct ou une URL, sans caractères de commande shell (&, |, ;, redirection).
-- Pour lancer ou ouvrir un dossier dans l'Explorateur Windows / Finder : utilise "open_app" avec "name": "explorer.exe".
+- Pour ouvrir l'Explorateur de fichiers ou un dossier : utilise "open_app" avec "name": "explorer.exe". Sous Windows, l'exécutable système exact est impérativement "explorer.exe".
 - Formate systématiquement tous les documents ou fichiers découverts sous forme de liens cliquables interactifs [link="action:Ouvrir le fichier : nom.pdf"]📄 nom.pdf[/link] ou [link="action:Ouvrir l'image : photo.png"]🖼️ photo.png[/link].
 "#);
             }
@@ -3189,6 +3296,19 @@ Règles de mode kiosque soignant et profils de santé (tag KIOSK_AND_HEALTHCARE_
 - Si le mode kiosque est actif et que l'utilisateur demande à modifier des clés API ou des paramètres réservés aux soignants, invite à déverrouiller avec le code PIN et émets l'action "unlock_kiosk".
 "#);
             }
+            CommandTag::SystemMaintenanceAndCleanup => {
+                let apps_ctx = crate::app_resolver::get_detected_apps_prompt_context();
+                prompt.push_str(r#"
+Règles de maintenance et nettoyage système (tag SYSTEM_MAINTENANCE_AND_CLEANUP) :
+- Pour nettoyer l'ordinateur, vider les caches ou libérer de l'espace disque :
+  * Priorité applicative : vérifie d'abord si un logiciel tiers dédié au nettoyage est présent dans [Applications installées et détectées sur ce système] (ex: 'CCleaner', 'BleachBit'). Si oui, lance-le avec {"action": "open_app", "name": "..."}.
+  * Repli natif Windows : si aucun nettoyeur tiers n'est installé ou en cas de doute, utilise impérativement l'outil natif de nettoyage de disque de Windows : {"action": "open_app", "name": "cleanmgr"}.
+  * Conclus avec "nextPass": false et confirme l'ouverture de l'outil de nettoyage dans "narration".
+"#);
+                if !apps_ctx.is_empty() {
+                    prompt.push_str(&apps_ctx);
+                }
+            }
         }
     }
 
@@ -3288,6 +3408,7 @@ Règles de mode kiosque soignant et profils de santé (tag KIOSK_AND_HEALTHCARE_
             }
             CommandTag::VisualAccessibility => {
                 prompt.push_str("- {\"action\": \"accessibility_shortcut\", \"shortcut\": \"magnifier_zoom_in\"|\"magnifier_zoom_out\"|\"color_filter_toggle\"|\"narrator_toggle\"}\n");
+                prompt.push_str("- {\"action\": \"set_cursor_size\", \"command\": \"up\"|\"down\"|\"max\"|\"min\"|\"reset\"}\n");
             }
             CommandTag::CareAndComfort => {
                 prompt.push_str("- {\"action\": \"mute_audio\"}\n");
@@ -3416,6 +3537,9 @@ Règles de mode kiosque soignant et profils de santé (tag KIOSK_AND_HEALTHCARE_
                 prompt.push_str("- {\"action\": \"switch_profile\", \"path\": \"E:/resident.vault\"}\n");
                 prompt.push_str("- {\"action\": \"export_ergonomy_report\", \"period_days\": 30}\n");
             }
+            CommandTag::SystemMaintenanceAndCleanup => {
+                prompt.push_str("- {\"action\": \"open_app\", \"name\": \"cleanmgr\"}\n");
+            }
         }
     }
 
@@ -3425,6 +3549,12 @@ Règles de mode kiosque soignant et profils de santé (tag KIOSK_AND_HEALTHCARE_
 pub static GPU_INIT_LOCK: Mutex<()> = Mutex::new(());
 static MODEL_CACHE: Mutex<Option<HashMap<PathBuf, LocalLlamaEngine>>> = Mutex::new(None);
 static LOCAL_ENGINE: Mutex<Option<LocalLlamaEngine>> = Mutex::new(None);
+static LOCAL_LOADING: AtomicBool = AtomicBool::new(false);
+
+pub fn is_local_llm_ready() -> bool {
+    let guard = LOCAL_ENGINE.lock().unwrap_or_else(|e| e.into_inner());
+    guard.is_some()
+}
 #[allow(dead_code)]
 static ROUTER_ENGINE: Mutex<Option<LocalLlamaEngine>> = Mutex::new(None);
 pub static LAST_SPOKEN_NARRATION: Mutex<Vec<String>> = Mutex::new(Vec::new());
@@ -3442,7 +3572,7 @@ fn action_param_field_for(action: &str) -> &'static str {
         "focus_window" => "title",
         "scroll" => "direction",
         "accessibility_shortcut" => "shortcut",
-        "cursor_move" => "command",
+        "cursor_move" | "set_cursor_size" => "command",
         "set_volume" => "command",
         "show_floating_card" => "title",
         "home_scene" => "scene",
@@ -3553,6 +3683,11 @@ fn repair_single_action_item(item: &str) -> String {
                 // Tolérance et conversion d'alias pour set_volume (ex: volume: "up", level: "up")
                 if action_val == "set_volume" && !obj.contains_key("command") {
                     if let Some(alt) = obj.get("volume").or_else(|| obj.get("level")).or_else(|| obj.get("value")).or_else(|| obj.get("direction")).cloned() {
+                        obj.insert("command".to_string(), alt);
+                    }
+                }
+                if action_val == "set_cursor_size" && !obj.contains_key("command") {
+                    if let Some(alt) = obj.get("cursor_size").or_else(|| obj.get("size")).or_else(|| obj.get("level")).or_else(|| obj.get("value")).or_else(|| obj.get("direction")).cloned() {
                         obj.insert("command".to_string(), alt);
                     }
                 }
@@ -5085,7 +5220,7 @@ impl LocalLlamaEngine {
             model_path.to_path_buf()
         };
 
-        let requested_gpu_layers = if is_legacy_or_unsupported_gpu() {
+        let requested_gpu_layers = if is_compat_mode() || is_legacy_or_unsupported_gpu() {
             0
         } else {
             requested_gpu_layers
@@ -5233,12 +5368,12 @@ impl LocalLlamaEngine {
         } else if self.gpu_enabled {
             (num_cpus / 2).clamp(2, 6) as i32
         } else {
-            (num_cpus / 2).clamp(2, 4) as i32
+            (num_cpus.saturating_sub(1)).clamp(2, 8) as i32
         };
         let threads_batch = if self.gpu_enabled {
             threads.min(6)
         } else {
-            (num_cpus / 2).clamp(2, 6) as i32
+            (num_cpus.saturating_sub(1)).clamp(2, 8) as i32
         };
         let ctx_params = LlamaContextParams::default()
             .with_n_ctx(std::num::NonZeroU32::new(max_ctx))
@@ -5516,12 +5651,13 @@ impl LocalLlamaEngine {
             .and_then(|s| s.trim().parse::<u32>().ok())
             .unwrap_or(4096);
         let n_batch = 512;
-        let threads = if self.gpu_enabled {
-            4
+        let num_cpus = std::thread::available_parallelism().map_or(4, |p| p.get());
+        let threads = if let Ok(t_str) = std::env::var("LLAMA_THREADS") {
+            t_str.trim().parse::<i32>().unwrap_or(4).clamp(1, 16)
+        } else if self.gpu_enabled {
+            (num_cpus / 2).clamp(2, 6) as i32
         } else {
-            std::thread::available_parallelism()
-                .map_or(2, |p| p.get() / 2)
-                .clamp(2, 4) as i32
+            (num_cpus.saturating_sub(1)).clamp(2, 8) as i32
         };
         let ctx_params = LlamaContextParams::default()
             .with_n_ctx(std::num::NonZeroU32::new(max_ctx))
@@ -5630,18 +5766,41 @@ impl LocalLlamaEngine {
         Ok(output)
     }
 
+    /// Préchauffe le modèle en mode CPU pour forcer la mise en cache mémoire (RAM) des tenseurs
+    /// et éviter la latence élevée (page faults / allocation initiale) sur la première consigne utilisateur.
+    pub fn warmup_cpu(&self) {
+        println!("[Local LLM] Préchauffage du modèle CPU en mémoire vive...");
+        let start = Instant::now();
+
+        let preset = get_active_preset();
+        let dummy_prompt = match preset.family {
+            ModelFamily::Llama3 => "<|begin_of_text|><|start_header_id|>user<|end_header_id|>\n\nBonjour<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n",
+            ModelFamily::ChatML => "<|im_start|>user\nBonjour<|im_end|>\n<|im_start|>assistant\n",
+        };
+
+        if let Err(e) = self.generate_fast(dummy_prompt, 1) {
+            eprintln!("[Local LLM] Avertissement préchauffage CPU : {e}");
+        } else {
+            println!(
+                "[Local LLM] Préchauffage CPU terminé avec succès en {:.2}s (toutes les couches sont chaudes en RAM).",
+                start.elapsed().as_secs_f32()
+            );
+        }
+    }
+
     pub fn generate_raw_text(&self, formatted_prompt: &str, max_tokens: usize) -> Result<String, String> {
         let max_ctx = std::env::var("LLAMA_CTX_SIZE")
             .ok()
             .and_then(|s| s.trim().parse::<u32>().ok())
             .unwrap_or(8192);
         let n_batch = 512;
-        let threads = if self.gpu_enabled {
-            4
+        let num_cpus = std::thread::available_parallelism().map_or(4, |p| p.get());
+        let threads = if let Ok(t_str) = std::env::var("LLAMA_THREADS") {
+            t_str.trim().parse::<i32>().unwrap_or(4).clamp(1, 16)
+        } else if self.gpu_enabled {
+            (num_cpus / 2).clamp(2, 6) as i32
         } else {
-            std::thread::available_parallelism()
-                .map_or(2, |p| p.get() / 2)
-                .clamp(2, 4) as i32
+            (num_cpus.saturating_sub(1)).clamp(2, 8) as i32
         };
         let ctx_params = LlamaContextParams::default()
             .with_n_ctx(std::num::NonZeroU32::new(max_ctx))
@@ -5957,6 +6116,8 @@ pub fn resolve_query_tags(query: &str, screen_hint: Option<&str>, active_tags: O
                 vec![CommandTag::VisualQuestionAnswering, CommandTag::ScreenReadingOrSummary]
             } else if clean.to_lowercase().contains("fenêtre") || clean.to_lowercase().contains("fenetre") {
                 vec![CommandTag::FocusWindow, CommandTag::ClickElementOrButton]
+            } else if clean.to_lowercase().contains("curseur") || clean.to_lowercase().contains("pointeur") || clean.to_lowercase().contains("souris") {
+                vec![CommandTag::VisualAccessibility, CommandTag::MotorAndSwitchAccess]
             } else if !crate::overlay::is_stop_dictation_command(&clean.to_lowercase()) && (
                 crate::automation::IS_DICTATION_ACTIVE.load(std::sync::atomic::Ordering::Relaxed)
                 || clean.to_lowercase().contains("ligne")
@@ -6001,6 +6162,12 @@ pub fn resolve_query_tags(query: &str, screen_hint: Option<&str>, active_tags: O
                 || clean.to_lowercase().contains("benchmark")
             {
                 vec![CommandTag::ScriptingAndBatchProcessing, CommandTag::FloatingCardOrForm]
+            } else if clean.to_lowercase().contains("nettoie")
+                || clean.to_lowercase().contains("nettoyer")
+                || clean.to_lowercase().contains("nettoyage")
+                || clean.to_lowercase().contains("cleanmgr")
+                || clean.to_lowercase().contains("ccleaner") {
+                vec![CommandTag::SystemMaintenanceAndCleanup, CommandTag::AppManagement]
             } else if clean.to_lowercase().contains("pause") || clean.to_lowercase().contains("fatigue") {
             vec![CommandTag::ErgonomicBreakAndFatigue, CommandTag::CareAndComfort]
         } else if clean.to_lowercase().contains("suicide") || clean.to_lowercase().contains("mourir") {
@@ -6058,11 +6225,8 @@ pub fn init_local_llm() {
         return;
     }
 
-    {
-        let lock = LOCAL_ENGINE.lock().unwrap_or_else(|e| e.into_inner());
-        if lock.is_some() {
-            return;
-        }
+    if is_local_llm_ready() || LOCAL_LOADING.swap(true, AtomicOrdering::SeqCst) {
+        return;
     }
 
     if let Some(path) = find_local_llama_model_file() {
@@ -6075,6 +6239,11 @@ pub fn init_local_llm() {
                     format!("💻 Modèle local {} prêt en mode CPU", preset.name)
                 };
                 println!("[Local LLM] {status_msg}");
+
+                if !engine.gpu_enabled {
+                    engine.warmup_cpu();
+                }
+
                 let mut lock = LOCAL_ENGINE.lock().unwrap_or_else(|e| e.into_inner());
                 *lock = Some(engine);
             }
@@ -6083,6 +6252,7 @@ pub fn init_local_llm() {
             }
         }
     }
+    LOCAL_LOADING.store(false, AtomicOrdering::SeqCst);
 }
 
 /// Exécute la complétion avec le format de prompt ChatML de Qwen 2.5 Instruct

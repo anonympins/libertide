@@ -944,6 +944,11 @@ pub enum AgentAction {
         #[serde(default, alias = "level", alias = "value", alias = "type", alias = "mode")]
         command: String,
     },
+    #[serde(alias = "cursor_size", alias = "taille_curseur", alias = "pointer_size", alias = "adjust_cursor_size")]
+    SetCursorSize {
+        #[serde(default, alias = "size", alias = "level", alias = "value", alias = "direction")]
+        command: String,
+    },
     #[serde(alias = "open_document", alias = "launch_file", alias = "open_media")]
     OpenFile {
         path: String,
@@ -1149,6 +1154,7 @@ impl QuickSuggestionItem {
                 AgentAction::CancelScheduledTasks => Some("Annuler les commandes différées".to_string()),
                 AgentAction::MuteAudio => Some("Couper les flux audio parasites".to_string()),
                 AgentAction::SetVolume { command } => Some(format!("Volume : {command}")),
+                AgentAction::SetCursorSize { command } => Some(format!("Taille du curseur : {command}")),
                 AgentAction::ShowFloatingCard { title, .. } => Some(format!("Afficher : {title}")),
                 AgentAction::CloseFloatingCard { id } => Some(format!("Fermer {id}")),
                 AgentAction::ToggleNumberedTargets { enabled } => match enabled {
