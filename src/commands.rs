@@ -8,6 +8,8 @@ use std::os::windows::process::CommandExt;
 use windows::core::{w, Interface};
 #[cfg(windows)]
 use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
+#[cfg(not(windows))]
+use crate::ocr::HWND;
 #[cfg(windows)]
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     mouse_event, MOUSEEVENTF_WHEEL, VIRTUAL_KEY,
@@ -70,6 +72,7 @@ fn restore_overlay_after_actions(overlay_hwnd: HWND) {
 }
 
 #[cfg(not(windows))]
+#[allow(dead_code)]
 fn restore_overlay_after_actions(_overlay_hwnd: HWND) {}
 
 #[cfg(windows)]
