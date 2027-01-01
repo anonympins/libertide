@@ -1856,19 +1856,12 @@ fn run_overlay_gui(
         viewport = viewport.with_icon(Arc::new(icon));
     }
 
-    let mut wgpu_options = eframe::egui_wgpu::WgpuConfiguration::default();
-    wgpu_options.on_surface_error = std::sync::Arc::new(|err| {
-        eprintln!("[WGPU] Erreur de surface ignorée : {:?}", err);
-        eframe::egui_wgpu::SurfaceErrorAction::SkipFrame
-    });
-
     let native_options = eframe::NativeOptions {
         renderer: if local_llm::is_compat_mode() {
             eframe::Renderer::Wgpu
         } else {
             eframe::Renderer::Glow
         },
-        wgpu_options,
         viewport,
         ..Default::default()
     };
