@@ -2203,11 +2203,6 @@
             return true;
         }
 
-        // Détection des processeurs anciens (2 cœurs ou moins : Core 2 Duo, Pentium Dual-Core, Athlon 64 X2)
-        if (navigator.hardwareConcurrency && navigator.hardwareConcurrency <= 2) {
-            return true;
-        }
-
         try {
             const canvas = document.createElement('canvas');
             const gl = canvas.getContext('webgl') || canvas.getContext('experimental-webgl');
@@ -2222,6 +2217,16 @@
             const debugInfo = gl.getExtension('WEBGL_debug_renderer_info');
             if (debugInfo) {
                 const renderer = (gl.getParameter(debugInfo.UNMASKED_RENDERER_WEBGL) || '').toLowerCase();
+
+                // Détection prioritaire des GPU modernes (Nvidia RTX/GTX récents, AMD Radeon RX/Vega, Intel UHD/Iris/Arc)
+                if (/rtx|gtx\s*(?:[1234]\d{3}|9[5-8]0)|radeon\s*(?:rx|vega|[5-9]\d{3})|intel.*?(?:uhd|iris|arc)/i.test(renderer)) {
+                    return false;
+                }
+
+                // Détection des processeurs anciens (2 cœurs ou moins sans GPU moderne détecté)
+                if (navigator.hardwareConcurrency && navigator.hardwareConcurrency <= 2) {
+                    return true;
+                }
 
                 // Processeurs anciens sans AVX/AVX2 exposés dans les pilotes logiciels ou ANGLE
                 if (/core\(tm\)2|pentium|celeron|athlon|phenom|sempron|turion|atom/i.test(renderer)) {
@@ -2242,7 +2247,7 @@
                 if (/gma|express chipset/i.test(renderer)) {
                     return true;
                 }
-                if (/intel.*hd graphics(\s*(2000|2500|3000|4000|4200|4400|4600|5000|5100|5200|p3000|p4000))?(\b|$)/i.test(renderer)) {
+                if (/\bintel(?:\(r\))?\s+(?!uhd\b)hd graphics(\s*(2000|2500|3000|4000|4200|4400|4600|5000|5100|5200|p3000|p4000))?(\b|$)/i.test(renderer)) {
                     return true;
                 }
                 if (/intel.*(bay trail|braswell|cherry trail|clover trail|cedar trail|poulsbo|pineview|silverthorne)/i.test(renderer)) {
@@ -2287,16 +2292,19 @@
         if (navigator.gpu && detectOS().startsWith('windows')) {
             try {
                 const adapter = await navigator.gpu.requestAdapter();
-                // Si aucun GPU DirectX12 / Vulkan matériel n'est détecté ou si seul un rasterizer de repli existe
-                if ((!adapter || adapter.isFallbackAdapter) && !isCompatRecommended) {
-                    isCompatRecommended = true;
-                    updateDownloadLinks();
+                if (adapter) {
+                    // Seul un rasterizer logiciel de secours justifie le mode compat
+                    if (adapter.isFallbackAdapter && !isCompatRecommended) {
+                        isCompatRecommended = true;
+                        updateDownloadLinks();
+                    } else if (!adapter.isFallbackAdapter && isCompatRecommended) {
+                        // Un GPU matériel DirectX 12 / Vulkan est confirmé : annule tout faux positif
+                        isCompatRecommended = false;
+                        updateDownloadLinks();
+                    }
                 }
             } catch (e) {
-                if (!isCompatRecommended) {
-                    isCompatRecommended = true;
-                    updateDownloadLinks();
-                }
+                // Un refus ou une désactivation de WebGPU dans le navigateur ne signifie pas l'absence de DirectX 12
             }
         }
     }
