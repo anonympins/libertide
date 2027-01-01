@@ -24,6 +24,46 @@ struct AppCache {
 
 static APP_CACHE: LazyLock<RwLock<Option<AppCache>>> = LazyLock::new(|| RwLock::new(None));
 static SCAN_IN_PROGRESS: AtomicBool = AtomicBool::new(false);
+static APP_USAGE_CACHE: LazyLock<RwLock<HashMap<String, u32>>> = LazyLock::new(|| RwLock::new(load_app_usage_cache()));
+
+fn get_app_usage_cache_path() -> PathBuf {
+    if let Ok(cwd) = std::env::current_dir() {
+        cwd.join("app_usage_cache.json")
+    } else if let Ok(exe) = std::env::current_exe() {
+        exe.parent().map(|p| p.join("app_usage_cache.json")).unwrap_or_else(|| PathBuf::from("app_usage_cache.json"))
+    } else {
+        PathBuf::from("app_usage_cache.json")
+    }
+}
+
+fn load_app_usage_cache() -> HashMap<String, u32> {
+    let path = get_app_usage_cache_path();
+    if let Ok(content) = std::fs::read_to_string(&path) {
+        serde_json::from_str::<HashMap<String, u32>>(&content).unwrap_or_default()
+    } else {
+        HashMap::new()
+    }
+}
+
+fn save_app_usage_cache(cache: &HashMap<String, u32>) {
+    let path = get_app_usage_cache_path();
+    if let Ok(json) = serde_json::to_string_pretty(cache) {
+        let _ = std::fs::write(&path, json);
+    }
+}
+
+/// Enregistre l'utilisation d'une application pour prioriser le contexte futur
+pub fn record_app_usage(app_name: &str) {
+    let trimmed = app_name.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    let norm = trimmed.to_lowercase();
+    let mut map = APP_USAGE_CACHE.write().unwrap();
+    let count = map.entry(norm).or_insert(0);
+    *count = count.saturating_add(1);
+    save_app_usage_cache(&map);
+}
 
 /// Taille d'un lot d'applications soumises au modèle (évite les répétitions et hallucinations)
 const BATCH_LLM_SIZE: usize = 3;
@@ -239,15 +279,15 @@ fn query_agent_for_app_descriptions(apps: &[String]) -> Result<HashMap<String, S
     let config = crate::overlay::resolve_llm_config();
     let app_list_str = apps.iter().map(|a| format!("\"{}\"", a)).collect::<Vec<_>>().join(", ");
     let prompt = format!(
-        "Tu es l'agent d'analyse de Libertide.\n\
-         Pour chaque application installée, décris son utilité concrète et distincte en 5 à 10 mots en français sans copier la description d'une autre application :\n\
+        "Pour chaque application de la liste suivante, indique son utilité concrète en 5 à 10 mots en français :\n\
          [{app_list_str}]\n\n\
-         Réponds STRICTEMENT par un objet JSON au format :\n\
-         {{\"NomApplication\": \"rôle fonctionnel spécifique et mots-clés\", ...}}"
+         Exemple de format attendu :\n\
+         {{\n  \"Bloc-notes\": \"éditeur de texte brut et mémos rapides\"\n}}\n\n\
+         Réponds STRICTEMENT par cet objet JSON complet, sans explications ni balises Markdown."
     );
 
     let raw_text = if config.provider == crate::types::LlmProvider::Local {
-        crate::local_llm::LocalLlamaEngine::generate_local_text(&prompt, 256)?
+        crate::local_llm::LocalLlamaEngine::generate_local_json(&prompt, 384)?
     } else {
         let rt = tokio::runtime::Builder::new_current_thread()
             .enable_all()
@@ -268,22 +308,47 @@ fn query_agent_for_app_descriptions(apps: &[String]) -> Result<HashMap<String, S
                 "Tu es un assistant qui génère uniquement du JSON valide.",
                 &messages,
                 0.2,
-                256,
-                false,
+                384,
+                true,
                 false,
             ).await.map_err(|e| e.to_string())?;
             crate::agent_backend::parse_llm_response_text(resp, config.provider).await
         })?
     };
 
-    let cleaned = raw_text.trim().trim_matches(|c| c == '`' || c == ' ' || c == '\n');
-    let json_str = if let (Some(s), Some(e)) = (cleaned.find('{'), cleaned.rfind('}')) {
-        &cleaned[s..=e]
-    } else {
-        cleaned
-    };
+    let sanitized = crate::local_llm::sanitize_json_output(&raw_text);
+    let parsed_val: serde_json::Value = serde_json::from_str(&sanitized)
+        .or_else(|_| {
+            let cleaned = raw_text.trim();
+            let start = cleaned.find('{').unwrap_or(0);
+            let end = cleaned.rfind('}').map(|idx| idx + 1).unwrap_or(cleaned.len());
+            let slice = if start < end { &cleaned[start..end] } else { cleaned };
+            serde_json::from_str(slice)
+        })
+        .map_err(|e| format!("{e} (sortie brute: {raw_text:?})"))?;
 
-    let mut result = serde_json::from_str::<HashMap<String, String>>(json_str).map_err(|e| e.to_string())?;
+    let mut result = HashMap::new();
+    if let Some(obj) = parsed_val.as_object() {
+        for (k, v) in obj {
+            let desc_str = match v {
+                serde_json::Value::String(s) => s.clone(),
+                serde_json::Value::Object(inner) => inner
+                    .get("description")
+                    .or_else(|| inner.get("role"))
+                    .or_else(|| inner.values().next())
+                    .and_then(|val| val.as_str())
+                    .unwrap_or("")
+                    .to_string(),
+                _ => v.to_string(),
+            };
+            let trimmed = desc_str.trim().to_string();
+            if !trimmed.is_empty() {
+                result.insert(k.clone(), trimmed);
+            }
+        }
+    } else {
+        return Err(format!("Le format JSON retourné n'est pas un objet (sortie: {raw_text:?})"));
+    }
 
     // Filtrage anti-hallucination : élimine les descriptions dupliquées mot pour mot au sein d'un même lot
     let mut seen_descriptions = std::collections::HashSet::new();
@@ -589,6 +654,14 @@ pub fn get_or_scan_installed_apps() -> Vec<InstalledAppInfo> {
             last_modified: SystemTime::now(),
         });
         discovered.push(InstalledAppInfo {
+            display_name: "Gestionnaire des tâches".to_string(),
+            launch_target: "taskmgr.exe".to_string(),
+            is_uwp: false,
+            description: Some("surveillance des performances, processeur, mémoire vive et arrêt forcé des processus".to_string()),
+            keywords: vec!["processus".into(), "taches".into(), "taskmgr".into(), "performances".into(), "cpu".into(), "ram".into()],
+            last_modified: SystemTime::now(),
+        });
+        discovered.push(InstalledAppInfo {
             display_name: "Terminal".to_string(),
             launch_target: "wt.exe".to_string(),
             is_uwp: false,
@@ -712,6 +785,14 @@ pub fn get_or_scan_installed_apps() -> Vec<InstalledAppInfo> {
             keywords: vec!["music".into(), "musique".into(), "audio".into()],
             last_modified: SystemTime::now(),
         });
+        discovered.push(InstalledAppInfo {
+            display_name: "Moniteur d'activité".to_string(),
+            launch_target: "Activity Monitor".to_string(),
+            is_uwp: false,
+            description: Some("surveillance des processus, processeur, mémoire vive et arrêt des applications".to_string()),
+            keywords: vec!["processus".into(), "taches".into(), "performances".into(), "cpu".into(), "ram".into()],
+            last_modified: SystemTime::now(),
+        });
     }
 
     #[cfg(target_os = "linux")]
@@ -809,6 +890,67 @@ pub fn get_detected_apps_prompt_context() -> String {
         "\n[Applications installées et détectées sur ce système] :\n{}\n",
         entries.join(", ")
     )
+}
+
+/// Génère la liste des applications les plus utilisées pour injection ciblée dans le prompt
+pub fn get_frequent_apps_prompt_context() -> String {
+    get_frequent_apps_prompt_context_with_limit(60)
+}
+
+/// Génère la liste des applications fréquentes avec limite configurable
+pub fn get_frequent_apps_prompt_context_with_limit(limit: usize) -> String {
+    let apps = get_or_scan_installed_apps();
+    if apps.is_empty() {
+        return String::new();
+    }
+
+    let usage_map = APP_USAGE_CACHE.read().unwrap();
+    let mut scored_apps: Vec<(&InstalledAppInfo, u32)> = apps
+        .iter()
+        .map(|app| {
+            let count = usage_map.get(&app.display_name.to_lowercase()).copied().unwrap_or(0);
+            (app, count)
+        })
+        .collect();
+
+    // Tri par fréquence d'utilisation puis par récence de modification
+    scored_apps.sort_by(|(a, count_a), (b, count_b)| {
+        count_b.cmp(count_a).then_with(|| b.last_modified.cmp(&a.last_modified))
+    });
+
+    let mut seen = std::collections::HashSet::new();
+    let mut entries = Vec::new();
+
+    for (app, _) in scored_apps {
+        let key = app.display_name.to_lowercase();
+        if seen.insert(key) {
+            if let Some(ref desc) = app.description {
+                if !desc.trim().is_empty() {
+                    entries.push(format!("{} ({})", app.display_name, desc.trim()));
+                } else if !app.keywords.is_empty() {
+                    entries.push(format!("{} ({})", app.display_name, app.keywords.join(", ")));
+                } else {
+                    entries.push(app.display_name.clone());
+                }
+            } else if !app.keywords.is_empty() {
+                entries.push(format!("{} ({})", app.display_name, app.keywords.join(", ")));
+            } else {
+                entries.push(app.display_name.clone());
+            }
+            if entries.len() >= limit {
+                break;
+            }
+        }
+    }
+
+    if entries.is_empty() {
+        String::new()
+    } else {
+        format!(
+            "\n[Applications fréquentes sur ce système] :\n{}\n",
+            entries.join(", ")
+        )
+    }
 }
 
 /// Évalue la pertinence d'une application pour une requête donnée (score de 0 à 100)
@@ -1006,6 +1148,7 @@ pub fn resolve_and_launch_app(query: &str) -> Result<String, String> {
             };
 
             if spawn_res.is_ok() {
+                record_app_usage(&best_app.display_name);
                 return Ok(format!("Application « {} » lancée.", best_app.display_name));
             }
         }

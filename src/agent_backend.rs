@@ -1108,6 +1108,31 @@ pub async fn call_llm_prompt(
         let mut actions_to_run = payload.actions;
 
         let lower_user_cmd = safe_user_instruction.to_lowercase();
+        let is_bw_requested = lower_user_cmd.contains("noir et blanc")
+            || lower_user_cmd.contains("noir & blanc")
+            || lower_user_cmd.contains("niveaux de gris")
+            || lower_user_cmd.contains("grayscale")
+            || lower_user_cmd.contains("greyscale")
+            || lower_user_cmd.contains("monochrome");
+
+        for act in &mut actions_to_run {
+            if let AgentAction::AdjustImage { grayscale, brightness, contrast, .. } = act {
+                if !is_bw_requested && grayscale.unwrap_or(false) {
+                    println!("[Garde-fou Image] Grayscale désactivé : non demandé par l'utilisateur.");
+                    *grayscale = Some(false);
+                }
+                if let Some(b) = brightness {
+                    let val = if b.abs() > 1.0 && b.abs() <= 100.0 { *b / 100.0 } else { *b };
+                    *brightness = Some(val.clamp(-1.0, 1.0));
+                }
+                if let Some(c) = contrast {
+                    let val = if c.abs() > 1.0 && c.abs() <= 100.0 { *c / 100.0 } else { *c };
+                    *contrast = Some(val.clamp(-1.0, 1.0));
+                }
+            }
+        }
+
+        let lower_user_cmd = safe_user_instruction.to_lowercase();
         let is_media_request = lower_user_cmd.contains("radio")
             || lower_user_cmd.contains("radio france")
             || lower_user_cmd.contains("musique")
@@ -1239,6 +1264,12 @@ pub async fn call_llm_prompt(
 
         if is_request_cancelled(request_id) {
             return;
+        }
+
+        if let Ok(mut lock) = crate::commands::LAST_ADJUSTED_IMAGE.lock() {
+            if let Some(adjusted_path) = lock.take() {
+                let _ = event_tx.send(AgentEvent::AttachImageToLastAgentMessage(adjusted_path));
+            }
         }
 
         // Si un lot de requêtes HTTP vient de s'exécuter et qu'aucune fenêtre volante de rapport n'a été spécifiée
@@ -1770,16 +1801,26 @@ pub fn spawn_agent_backend(
                                     }
                                 }
 
-                                let is_visual_or_file_read = !has_attached_directory && (has_attached_image
-                                    || (detected_tags.contains(&local_llm::CommandTag::VisualQuestionAnswering)
-                                        && (clean_prompt.to_lowercase().contains("image")
-                                            || clean_prompt.to_lowercase().contains("photo")
-                                            || clean_prompt.to_lowercase().contains("vois")
-                                            || clean_prompt.to_lowercase().contains("regarde"))));
+                                let is_image_manipulation = detected_tags.contains(&local_llm::CommandTag::ImageBlackAndWhite)
+                                    || detected_tags.contains(&local_llm::CommandTag::ImageAdjustment)
+                                    || detected_tags.contains(&local_llm::CommandTag::ImageRotationAndFlip);
+
+                                if is_image_manipulation {
+                                    detected_tags.retain(|t| *t != local_llm::CommandTag::VisualQuestionAnswering);
+                                }
+
+                                let is_visual_or_file_read = !has_attached_directory
+                                    && !is_image_manipulation
+                                    && (has_attached_image
+                                        || (detected_tags.contains(&local_llm::CommandTag::VisualQuestionAnswering)
+                                            && (clean_prompt.to_lowercase().contains("image")
+                                                || clean_prompt.to_lowercase().contains("photo")
+                                                || clean_prompt.to_lowercase().contains("vois")
+                                                || clean_prompt.to_lowercase().contains("regarde"))));
 
                                 if is_visual_or_file_read {
                                     println!("[VLM] Requête identifiée comme visuelle (has_attached_image: {has_attached_image})");
-                                    if !detected_tags.contains(&local_llm::CommandTag::VisualQuestionAnswering) {
+                                    if detected_tags.contains(&local_llm::CommandTag::VisualQuestionAnswering) {
                                         detected_tags.push(local_llm::CommandTag::VisualQuestionAnswering);
                                     }
                                 }

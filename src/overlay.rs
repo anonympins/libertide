@@ -1987,6 +1987,186 @@ pub fn restart_application() {
     }
 }
 
+/// Ouvre une URL, un fichier ou un protocole direct (ex: ms-photos, file://, https://)
+#[cfg(windows)]
+pub fn trigger_photos_edit_shortcut() {
+    std::thread::spawn(move || {
+        use windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY;
+        use windows::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, FindWindowW, ShowWindow, SW_MINIMIZE};
+        use windows::core::w;
+
+        // Minimiser la fenêtre Libertide pour laisser place à la retouche dans Windows Photos
+        if let Ok(overlay) = unsafe { FindWindowW(None, w!("Libertide overlay")) } {
+            if !overlay.0.is_null() {
+                unsafe { ShowWindow(overlay, SW_MINIMIZE) };
+            }
+        }
+
+        let start = std::time::Instant::now();
+        let timeout = std::time::Duration::from_millis(5000);
+
+        // Attente initiale minimale pour laisser le temps au processus de démarrer
+        std::thread::sleep(std::time::Duration::from_millis(350));
+
+        while start.elapsed() < timeout {
+            let fg = unsafe { GetForegroundWindow() };
+            if !fg.0.is_null() {
+                let title = get_window_title(fg).to_lowercase();
+                let (_pid, exe_name) = get_window_process_info(fg);
+                let exe_lower = exe_name.to_lowercase();
+
+                let is_photos_win = exe_lower.contains("photos")
+                    || title.contains("photos")
+                    || title.contains("photo")
+                    || title.contains("foto");
+
+                if is_photos_win {
+                    // Laisser à Photos le temps d'initialiser le canevas et ses écouteurs de raccourcis
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                    // Ctrl+E : 0x11 = VK_CONTROL, 0x45 = 'E'
+                    send_hotkey(&[VIRTUAL_KEY(0x11)], VIRTUAL_KEY(0x45));
+                    break;
+                }
+            }
+            std::thread::sleep(std::time::Duration::from_millis(150));
+        }
+    });
+}
+
+#[cfg(not(windows))]
+pub fn trigger_photos_edit_shortcut() {}
+
+pub fn open_url_or_protocol(target: &str) -> bool {
+    let trimmed = target.trim();
+    if trimmed.is_empty() {
+        return false;
+    }
+
+    // Extraction du chemin réel si la cible est un protocole ms-photos: avec fileName= ou un file://
+    let mut file_candidate: Option<String> = None;
+    let mut is_photos_request = false;
+    let lower = trimmed.to_lowercase();
+
+    if lower.starts_with("ms-photos:") || lower.starts_with("msphotos:") {
+        is_photos_request = true;
+        if let Some(pos) = trimmed.find("fileName=").or_else(|| trimmed.find("filename=")) {
+            let raw = &trimmed[pos + 9..];
+            let clean = raw.trim().trim_end_matches(')').trim_matches(['"', '\'', ' ']);
+            if !clean.is_empty() {
+                file_candidate = Some(clean.to_string());
+            }
+        }
+    } else if let Some(stripped) = trimmed.strip_prefix("file:///") {
+        let clean = stripped.trim();
+        if !clean.is_empty() {
+            file_candidate = Some(clean.to_string());
+        }
+    } else if let Some(stripped) = trimmed.strip_prefix("file://") {
+        let clean = stripped.trim_start_matches('/');
+        if !clean.is_empty() {
+            file_candidate = Some(clean.to_string());
+        }
+    } else if let Some(stripped) = trimmed.strip_prefix("file:") {
+        let clean = stripped.trim_start_matches('/');
+        if !clean.is_empty() {
+            file_candidate = Some(clean.to_string());
+        }
+    } else if std::path::Path::new(trimmed).is_file() {
+        file_candidate = Some(trimmed.to_string());
+    }
+
+    if let Some(raw_path) = file_candidate {
+        let decoded = if raw_path.contains('%') {
+            let mut s = String::with_capacity(raw_path.len());
+            let mut chars = raw_path.chars().peekable();
+            while let Some(c) = chars.next() {
+                if c == '%' {
+                    let h1 = chars.next();
+                    let h2 = chars.next();
+                    if let (Some(h1), Some(h2)) = (h1, h2) {
+                        let hex = format!("{h1}{h2}");
+                        if let Ok(b) = u8::from_str_radix(&hex, 16) {
+                            s.push(b as char);
+                            continue;
+                        } else {
+                            s.push('%');
+                            s.push(h1);
+                            s.push(h2);
+                            continue;
+                        }
+                    } else {
+                        s.push('%');
+                        if let Some(h1) = h1 { s.push(h1); }
+                        continue;
+                    }
+                }
+                s.push(c);
+            }
+            s
+        } else {
+            raw_path
+        };
+
+        let win_path = decoded.replace('/', "\\");
+
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            const CREATE_NO_WINDOW: u32 = 0x08000000;
+            let escaped = win_path.replace('"', "\"\"");
+            let status = std::process::Command::new("cmd.exe")
+                .raw_arg(format!("/C start \"\" \"{}\"", escaped))
+                .creation_flags(CREATE_NO_WINDOW)
+                .status();
+            if status.map_or(false, |s| s.success()) {
+                if is_photos_request {
+                    trigger_photos_edit_shortcut();
+                }
+                return true;
+            }
+        }
+        let _ = crate::fs_util::open_path_with_default_app(&win_path);
+        if is_photos_request {
+            trigger_photos_edit_shortcut();
+        }
+        return true;
+    }
+
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x08000000;
+        let escaped = trimmed.replace('"', "\"\"");
+        let status = std::process::Command::new("cmd.exe")
+            .raw_arg(format!("/C start \"\" \"{}\"", escaped))
+            .creation_flags(CREATE_NO_WINDOW)
+            .status();
+        if status.map_or(false, |s| s.success()) {
+            if is_photos_request {
+                trigger_photos_edit_shortcut();
+            }
+            return true;
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    {
+        if std::process::Command::new("open").arg(trimmed).status().map_or(false, |s| s.success()) {
+            return true;
+        }
+    }
+
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        if std::process::Command::new("xdg-open").arg(trimmed).status().map_or(false, |s| s.success()) {
+            return true;
+        }
+    }
+
+    let _ = crate::fs_util::open_path_with_default_app(trimmed);
+    true
+}
+
 pub fn try_execute_local_navigation_shortcut(prompt: &str) -> Option<&'static str> {
     let norm = normalize_for_command_match(prompt);
     match norm.as_str() {

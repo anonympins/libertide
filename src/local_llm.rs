@@ -1120,6 +1120,9 @@ pub async fn query_vlm_multimodal(
     image_data_uris: &[String],
     event_tx: Option<&Sender<AgentEvent>>,
 ) -> Result<String, String> {
+    if !is_vlm_grounding_enabled() {
+        return Err("Le modèle visuel VLM n'est pas activé dans les réglages.".to_string());
+    }
     println!("[VLM Multimodal] Requête reçue avec {} image(s). Longueur prompt: {} caractères", image_data_uris.len(), prompt.len());
     if image_data_uris.is_empty() {
         eprintln!("[VLM Multimodal Erreur] Aucune image data URI fournie !");
@@ -1859,6 +1862,10 @@ pub enum CommandTag {
     HomeAutomation,
     AutostartManagement,
     VisualQuestionAnswering,
+    ImageAdjustment,
+    ImageBlackAndWhite,
+    ImageRotationAndFlip,
+    ImageAnalysis,
     CrisisSupportAndSafety,
     PrivacyAndDataShield,
     ErgonomicBreakAndFatigue,
@@ -1866,6 +1873,7 @@ pub enum CommandTag {
     ScriptingAndBatchProcessing,
     KioskAndHealthcareProfiles,
     SystemMaintenanceAndCleanup,
+    HandleWindowsProcesses,
 }
 
 impl CommandTag {
@@ -1917,6 +1925,10 @@ impl CommandTag {
         Self::HomeAutomation,
         Self::AutostartManagement,
         Self::VisualQuestionAnswering,
+        Self::ImageAdjustment,
+        Self::ImageBlackAndWhite,
+        Self::ImageRotationAndFlip,
+        Self::ImageAnalysis,
         Self::CrisisSupportAndSafety,
         Self::PrivacyAndDataShield,
         Self::ErgonomicBreakAndFatigue,
@@ -1924,6 +1936,7 @@ impl CommandTag {
         Self::ScriptingAndBatchProcessing,
         Self::KioskAndHealthcareProfiles,
         Self::SystemMaintenanceAndCleanup,
+        Self::HandleWindowsProcesses,
     ];
 
     pub fn as_str(&self) -> &'static str {
@@ -1975,6 +1988,10 @@ impl CommandTag {
             Self::HomeAutomation => "HOME_AUTOMATION",
             Self::AutostartManagement => "AUTOSTART_MANAGEMENT",
             Self::VisualQuestionAnswering => "VISUAL_QUESTION_ANSWERING",
+            Self::ImageAdjustment => "IMAGE_ADJUSTMENT",
+            Self::ImageBlackAndWhite => "IMAGE_BLACK_AND_WHITE",
+            Self::ImageRotationAndFlip => "IMAGE_ROTATION_AND_FLIP",
+            Self::ImageAnalysis => "IMAGE_ANALYSIS",
             Self::CrisisSupportAndSafety => "CRISIS_SUPPORT_AND_SAFETY",
             Self::PrivacyAndDataShield => "PRIVACY_AND_DATA_SHIELD",
             Self::ErgonomicBreakAndFatigue => "ERGONOMIC_BREAK_AND_FATIGUE",
@@ -1982,6 +1999,7 @@ impl CommandTag {
             Self::ScriptingAndBatchProcessing => "SCRIPTING_AND_BATCH_PROCESSING",
             Self::KioskAndHealthcareProfiles => "KIOSK_AND_HEALTHCARE_PROFILES",
             Self::SystemMaintenanceAndCleanup => "SYSTEM_MAINTENANCE_AND_CLEANUP",
+            Self::HandleWindowsProcesses => "HANDLE_WINDOWS_PROCESSES",
         }
     }
 
@@ -2034,6 +2052,10 @@ impl CommandTag {
             Self::HomeAutomation => "Domotique hospitalière et locale (lumières, volets, lit médicalisé, climatisation, appel malade, KNX, BACnet, Matter)",
             Self::AutostartManagement => "Configuration du démarrage automatique au boot du système",
             Self::VisualQuestionAnswering => "Questions sur images, photos, schémas, captchas et coordonnées VLM",
+            Self::ImageAdjustment => "Ajustement visuel, netteté, contraste, luminosité et recadrage d'image",
+            Self::ImageBlackAndWhite => "Conversion d'image en noir et blanc, niveaux de gris et filtres monochromes",
+            Self::ImageRotationAndFlip => "Pivoter une image, rotation de 90 degrés, retournement en miroir horizontal ou vertical",
+            Self::ImageAnalysis => "Analyse d'image, description visuelle de photos, détection de contenu et questions visuelles",
             Self::CrisisSupportAndSafety => "Détresse psychologique grave, idées noires et secours (3114)",
             Self::PrivacyAndDataShield => "Confidentialité, purge presse-papier et verrouillage de session",
             Self::ErgonomicBreakAndFatigue => "Pause ergonomique, fatigue musculaire ou oculaire et étirements",
@@ -2041,6 +2063,7 @@ impl CommandTag {
             Self::ScriptingAndBatchProcessing => "Scripts d'automatisation (Python, Node.js), outillage CLI, conversions de médias (ffmpeg) et traitements par lots",
             Self::KioskAndHealthcareProfiles => "Mode kiosque résident restreint, code PIN soignant, bascule instantanée de profil portable (.vault) et export du bilan d'ergothérapie en PDF",
             Self::SystemMaintenanceAndCleanup => "Nettoyage du disque, libération d'espace de stockage, fichiers temporaires et maintenance système",
+            Self::HandleWindowsProcesses => "Gestionnaire des tâches, moniteur d'activité, arrêt forcé de processus ou programmes bloqués et surveillance des performances (processeur CPU, mémoire RAM)",
         }
     }
 
@@ -2088,6 +2111,10 @@ impl CommandTag {
             Self::HomeAutomation => "🏠",
             Self::AutostartManagement => "⚙️",
             Self::VisualQuestionAnswering => "👁️",
+            Self::ImageAdjustment => "🎨",
+            Self::ImageBlackAndWhite => "⬛",
+            Self::ImageRotationAndFlip => "🔄",
+            Self::ImageAnalysis => "👁️",
             Self::CrisisSupportAndSafety => "🆘",
             Self::PrivacyAndDataShield => "🛡️",
             Self::ErgonomicBreakAndFatigue => "☕",
@@ -2095,6 +2122,7 @@ impl CommandTag {
             Self::ScriptingAndBatchProcessing => "⚡",
             Self::KioskAndHealthcareProfiles => "🏥",
             Self::SystemMaintenanceAndCleanup => "🧹",
+            Self::HandleWindowsProcesses => "📊",
         }
     }
 
@@ -2139,6 +2167,10 @@ impl CommandTag {
             Self::HomeAutomation => "Contrôle domotique",
             Self::AutostartManagement => "Configuration du démarrage",
             Self::VisualQuestionAnswering => "Analyse visuelle",
+            Self::ImageAdjustment => "Ajustement de l'image",
+            Self::ImageBlackAndWhite => "Conversion noir et blanc",
+            Self::ImageRotationAndFlip => "Rotation de l'image",
+            Self::ImageAnalysis => "Analyse de l'image",
             Self::CrisisSupportAndSafety => "Assistance d'urgence",
             Self::PrivacyAndDataShield => "Protection de la vie privée",
             Self::ErgonomicBreakAndFatigue => "Pause ergonomique",
@@ -2146,6 +2178,7 @@ impl CommandTag {
             Self::ScriptingAndBatchProcessing => "Traitement par lots et scripts",
             Self::KioskAndHealthcareProfiles => "Sécurité soignant et profil de santé",
             Self::SystemMaintenanceAndCleanup => "Nettoyage du système",
+            Self::HandleWindowsProcesses => "Gestionnaire des tâches et processus",
         }
     }
 }
@@ -2176,6 +2209,17 @@ pub fn detect_ui_attached_content(text: &str) -> bool {
 pub fn fast_classify_intent(query: &str, screen_hint: Option<&str>) -> Vec<CommandTag> {
     let lower = query.to_lowercase();
 
+    if lower.contains("ms-photos:") || lower.contains("msphotos:") || lower.contains("filename=") {
+        if let Some(pos) = query.find("fileName=").or_else(|| query.find("filename=")) {
+            let candidate = &query[pos + 9..];
+            let clean_candidate = candidate.trim().trim_end_matches(')').trim_matches(['"', '\'', ' ']);
+            if !clean_candidate.is_empty() {
+                let p = std::path::PathBuf::from(clean_candidate);
+                crate::fs_util::set_last_attached_image_path(Some(p));
+            }
+        }
+        return vec![CommandTag::FileManagementAndExplorer, CommandTag::AppManagement];
+    }
 
     let is_img_ext = |s: &str| -> bool {
         s.contains(".png")
@@ -2195,28 +2239,133 @@ pub fn fast_classify_intent(query: &str, screen_hint: Option<&str>) -> Vec<Comma
     let has_image_ext = is_img_ext(&lower);
     let hint_has_image = screen_hint.map_or(false, |h| is_img_ext(&h.to_lowercase()));
 
-    let has_local_image_file = query
-        .split(['"', '\'', ' ', '\t', '\n', '«', '»'])
-        .any(|part| {
-            let trimmed = part.trim_matches(|c: char| c == ',' || c == ';' || c == '(' || c == ')' || c == '<' || c == '>');
-            if trimmed.len() >= 4 {
-                let p = std::path::Path::new(trimmed);
-                if p.is_file() {
-                    if let Some(ext) = p.extension().and_then(|e| e.to_str()) {
-                        let el = ext.to_lowercase();
-                        return matches!(
-                            el.as_str(),
-                            "png" | "jpg" | "jpeg" | "webp" | "bmp" | "svg" | "gif" | "tiff" | "tif" | "ico" | "jfif" | "avif"
-                        );
+    let mut detected_image_file = None;
+    let check_candidate_path = |raw: &str| -> Option<std::path::PathBuf> {
+        let trimmed = raw.trim_matches(|c: char| {
+            c == ',' || c == ';' || c == '(' || c == ')' || c == '<' || c == '>' || c == '"' || c == '\'' || c == '«' || c == '»'
+        });
+        if trimmed.len() >= 4 {
+            let p = std::path::Path::new(trimmed);
+            if p.is_file() {
+                if let Some(ext) = p.extension().and_then(|e| e.to_str()) {
+                    let el = ext.to_lowercase();
+                    if matches!(
+                        el.as_str(),
+                        "png" | "jpg" | "jpeg" | "webp" | "bmp" | "svg" | "gif" | "tiff" | "tif" | "ico" | "jfif" | "avif"
+                    ) {
+                        let canon = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+                        let clean = canon.to_string_lossy().replace(r"\\?\", "");
+                        return Some(std::path::PathBuf::from(clean));
                     }
                 }
             }
-            false
-        });
+        }
+        None
+    };
 
-    if has_image_ext || hint_has_image || has_local_image_file || lower.contains("image jointe") || screen_hint.map_or(false, |h| {
+    for quote_char in ['"', '\'', '«'] {
+        let mut rest = query;
+        while let Some(start) = rest.find(quote_char) {
+            let after = &rest[start + quote_char.len_utf8()..];
+            let end_char = if quote_char == '«' { '»' } else { quote_char };
+            if let Some(end) = after.find(end_char) {
+                let candidate = &after[..end];
+                if let Some(path) = check_candidate_path(candidate) {
+                    detected_image_file = Some(path);
+                    break;
+                }
+                rest = &after[end + end_char.len_utf8()..];
+            } else {
+                break;
+            }
+        }
+        if detected_image_file.is_some() {
+            break;
+        }
+    }
+
+    if detected_image_file.is_none() {
+        for part in query.split(['"', '\'', ' ', '\t', '\n', '«', '»']) {
+            if let Some(path) = check_candidate_path(part) {
+                detected_image_file = Some(path);
+                break;
+            }
+        }
+    }
+
+    if let Some(ref img_path) = detected_image_file {
+        crate::fs_util::set_last_attached_image_path(Some(img_path.clone()));
+    }
+
+    let has_local_image_file = detected_image_file.is_some();
+
+    let query_mentions_image = lower.contains("image")
+        || lower.contains("photo")
+        || lower.contains("capture")
+        || lower.contains("visuel")
+        || lower.contains("screen")
+        || lower.contains("fond d'écran")
+        || lower.contains("fond d'ecran");
+
+    let is_explicit_image_query = has_image_ext || has_local_image_file || query_mentions_image || lower.contains("image jointe");
+    let has_any_image = is_explicit_image_query || (hint_has_image && (query_mentions_image || lower.contains("analyse") || lower.contains("décris") || lower.contains("decris") || lower.contains("regarde") || lower.contains("vois")));
+    let _has_screen_hint_img = screen_hint.map_or(false, |h| {
         let hl = h.to_lowercase(); hl.contains("image jointe")
-    }) {
+    });
+
+    if has_any_image {
+        let is_black_and_white = lower.contains("noir et blanc")
+            || lower.contains("noir & blanc")
+            || lower.contains("niveaux de gris")
+            || lower.contains("grayscale")
+            || lower.contains("greyscale")
+            || lower.contains("monochrome");
+
+        if is_black_and_white {
+            return vec![CommandTag::ImageBlackAndWhite];
+        }
+
+        let is_adjustment = lower.contains("netteté")
+            || lower.contains("nettete")
+            || lower.contains("contraste")
+            || lower.contains("luminosité")
+            || lower.contains("luminosite")
+            || lower.contains("éclaircir")
+            || lower.contains("eclaircir")
+            || lower.contains("assombrir")
+            || lower.contains("recadrer")
+            || lower.contains("recadre")
+            || lower.contains("recadrage")
+            || lower.contains("retoucher")
+            || lower.contains("retouche")
+            || lower.contains("ajuster")
+            || lower.contains("ajuste")
+            || lower.contains("crop");
+
+        let is_rotation_flip = lower.contains("pivoter")
+            || lower.contains("pivote")
+            || lower.contains("tourner")
+            || lower.contains("tourne")
+            || lower.contains("rotation")
+            || lower.contains("90 deg")
+            || lower.contains("90°")
+            || lower.contains("180")
+            || lower.contains("270")
+            || lower.contains("miroir")
+            || lower.contains("retourner")
+            || lower.contains("retourne")
+            || lower.contains("inverser")
+            || lower.contains("flip");
+
+        if is_adjustment && is_rotation_flip {
+            return vec![CommandTag::ImageAdjustment, CommandTag::ImageRotationAndFlip];
+        } else if is_adjustment {
+            return vec![CommandTag::ImageAdjustment];
+        } else if is_rotation_flip {
+            return vec![CommandTag::ImageRotationAndFlip];
+        } else if lower.contains("analyse") || lower.contains("décris") || lower.contains("decris") || lower.contains("vois") || lower.contains("regarde") {
+            return vec![CommandTag::ImageAnalysis, CommandTag::VisualQuestionAnswering];
+        }
         return vec![CommandTag::VisualQuestionAnswering, CommandTag::ScreenReadingOrSummary];
     }
 
@@ -2406,6 +2555,7 @@ Commandes de routeur autorisées :
 - Verrouiller la session : {{"action": "lock_session"}}
 - Effacer le presse papier {{"action": "clear_clipboard"}}
 - Domotique locale : {{"action": "home_control", "domain": "light", "service": "turn_on"|"turn_off", "entity_id": "..."}}, {{"action": "home_scene", "scene": "sleep"|"meal_work"|"emergency"}}
+- Gestionnaire des tâches et processus : {{"action": "accessibility_shortcut", "shortcut": "task_manager"}}, {{"action": "accessibility_shortcut", "shortcut": "force_quit"}}, ou {{"action": "kill_process", "name": "nom.exe"}}
 {apps_ctx}
 Règles d'action obligatoires :
 - Action prioritaire par défaut (open_app) : L'action "open_app" est le choix par défaut absolu de Libertide pour toute tâche, analyse, diagnostic, outil ou manipulation logicielle. Dès que la demande concerne une fonction réalisable sur l'ordinateur, consulte [Applications installées et détectées sur ce système], choisis l'application dont le rôle correspond et émets {{"action": "open_app", "name": "NomExact"}}. N'émets jamais de recherche web quand un logiciel local correspond au besoin.
@@ -2514,6 +2664,22 @@ Demande : "Analyse cette page web et clique sur le premier lien"
   "nextPass": false,
   "quick_suggestions": ["Ouvrir les réglages"]
 }}
+
+Demande : "Ouvre le gestionnaire des tâches"
+{{
+  "narration": "J'ouvre le Gestionnaire des tâches.",
+  "actions": [{{"action": "accessibility_shortcut", "shortcut": "task_manager"}}],
+  "nextPass": false,
+  "quick_suggestions": []
+}}
+
+Demande : "Ferme le programme qui ne répond plus"
+{{
+  "narration": "Je force la fermeture du programme bloqué.",
+  "actions": [{{"action": "kill_process"}}],
+  "nextPass": false,
+  "quick_suggestions": []
+}}
 "#
         );
     }
@@ -2525,6 +2691,7 @@ Demande : "Analyse cette page web et clique sur le premier lien"
             CommandTag::WebpageAnalysis
                 | CommandTag::ScreenReadingOrSummary
                 | CommandTag::VisualQuestionAnswering
+                | CommandTag::ImageAnalysis
                 | CommandTag::CrisisSupportAndSafety
                 | CommandTag::EmergencyOrHealth
                 | CommandTag::VitalCareAndCaregiverAlert
@@ -2537,6 +2704,7 @@ Demande : "Analyse cette page web et clique sur le premier lien"
                 | CommandTag::HomeAutomation
                 | CommandTag::ScheduleTask
                 | CommandTag::KioskAndHealthcareProfiles
+                | CommandTag::HandleWindowsProcesses
         )
     });
 
@@ -3139,6 +3307,7 @@ Règles de messagerie, e-mails et recherche de contacts (tag COMMUNICATION_AND_M
             CommandTag::FileManagementAndExplorer => {
                 prompt.push_str(r#"
 Règles de gestion de fichiers et explorateur (tag FILE_MANAGEMENT_AND_EXPLORER) :
+- Pour ouvrir directement une image dans l'application Photos de Windows : utilise "open_file" avec "path": "ms-photos:viewer?fileName=chemin/vers/image.png".
 - Pour ouvrir tout fichier, document, tableur, PDF ou image dans son logiciel par défaut : utilise impérativement l'action "open_file" avec "path": "chemin/vers/fichier.ext".
 - SÉCURITÉ OPEN_FILE : Le chemin spécifié doit être un chemin de fichier direct ou une URL, sans caractères de commande shell (&, |, ;, redirection).
 - Pour ouvrir l'Explorateur de fichiers ou un dossier : utilise "open_app" avec "name": "explorer.exe". Sous Windows, l'exécutable système exact est impérativement "explorer.exe".
@@ -3332,6 +3501,62 @@ Règles de démarrage automatique du système (tag AUTOSTART_MANAGEMENT) :
 - Conclus dans "narration" en confirmant à l'utilisateur la prise en compte de la configuration du démarrage.
 "#);
             }
+            CommandTag::ImageAdjustment => {
+                prompt.push_str(r#"
+Règles d'ajustement et filtres d'image (tag IMAGE_ADJUSTMENT) :
+- INTERDICTION FORMELLE D'ÉMETTRE open_file OU ouvrir_fichier : Ne génère JAMAIS "open_file" ni "ouvrir_fichier" pour modifier, ajuster ou retoucher une image. L'action unique et obligatoire est "adjust_image".
+- INTERDICTION FORMELLE D'ÉMETTRE run_command : Ne lance JAMAIS de commande shell ou console (comme "dir", "ls", etc.) pour les images.
+- Pour modifier ou ajuster l'image active (netteté, contraste, luminosité, recadrage) :
+  Utilise impérativement l'action "adjust_image" avec "grayscale": false :
+  {"action": "adjust_image", "path": "C:/chemin/image.png", "brightness": 0.0, "contrast": 0.2, "sharpness": 1.2, "refinement": 0.5, "grayscale": false, "rotate_deg": null, "flip_horizontal": false, "flip_vertical": false}.
+- CHEMIN DE FICHIER DANS PATH : Si un chemin de fichier image est mentionné dans la demande, renseigne-le directement dans "path" (ex: "path": "C:/chemin/image.png"). Si aucun chemin n'est précisé, utilise "path": null pour cibler automatiquement l'image jointe active.
+- GARDE-FOU COULEURS : "grayscale" DOIT OBLIGATOIREMENT être false sauf si l'utilisateur demande explicitement le noir et blanc. Ne retire JAMAIS les couleurs pour une simple demande de contraste, netteté ou lisibilité !
+- Plage des valeurs : "brightness" et "contrast" sont des décimaux strictement compris entre -1.0 et 1.0 (ex: 0.15 ou -0.1, JAMAIS -20 ni 50).
+- Dans "quick_suggestions", propose l'ouverture dans Photos avec le protocole masqué : {{"label": "Ouvrir dans Photos", "url": "ms-photos:viewer?fileName=<chemin>"}}.
+- Pour renforcer le contraste et la lisibilité : {"action": "adjust_image", "path": "C:/chemin/image.png", "contrast": 0.25, "sharpness": 1.2, "refinement": 0.5, "grayscale": false}.
+- Pour renforcer la netteté : {"action": "adjust_image", "path": "C:/chemin/image.png", "sharpness": 1.5, "refinement": 0.5, "grayscale": false}.
+- Dans "narration", confirme brièvement la transformation appliquée et termine avec "nextPass": false.
+"#);
+            }
+            CommandTag::ImageBlackAndWhite => {
+                prompt.push_str(r#"
+Règles de conversion en noir et blanc (tag IMAGE_BLACK_AND_WHITE) :
+- INTERDICTION FORMELLE D'ÉMETTRE open_file OU ouvrir_fichier : Ne génère JAMAIS "open_file" ni "ouvrir_fichier" pour passer une image en noir et blanc ou niveaux de gris. L'action unique et obligatoire est "adjust_image".
+- INTERDICTION FORMELLE D'ÉMETTRE run_command : Ne génère JAMAIS "run_command" (ni commande shell "dir", "ls", etc.) pour les images.
+- Pour convertir une image en noir et blanc ou en niveaux de gris :
+  Utilise impérativement l'action "adjust_image" avec "grayscale": true :
+  {"action": "adjust_image", "path": "C:/chemin/image.png", "grayscale": true}.
+- OBLIGATION STRICTE DU PARAMÈTRE GRAYSCALE : Tu DOIS obligatoirement inclure "grayscale": true dans l'objet d'action "adjust_image". Exemple : {"action": "adjust_image", "path": "C:/chemin/image.png", "grayscale": true}.
+- CHEMIN DE FICHIER DANS PATH : Si un chemin de fichier image est mentionné dans la demande, renseigne-le directement dans "path" (ex: "path": "C:/chemin/image.png"). Si aucun chemin n'est précisé, utilise "path": null pour cibler automatiquement l'image jointe active.
+- Si un ajustement de contraste ou de luminosité accompagne le noir et blanc :
+  {"action": "adjust_image", "path": "C:/chemin/image.png", "grayscale": true, "contrast": 0.2, "brightness": 0.0}.
+- Dans "quick_suggestions", propose l'ouverture dans Photos avec le protocole masqué : {{"label": "Ouvrir dans Photos", "url": "ms-photos:viewer?fileName=<chemin>"}}.
+- Dans "narration", confirme clairement la conversion en noir et blanc et termine avec "nextPass": false.
+"#);
+            }
+            CommandTag::ImageRotationAndFlip => {
+                prompt.push_str(r#"
+Règles de rotation et miroir d'image (tag IMAGE_ROTATION_AND_FLIP) :
+- INTERDICTION FORMELLE D'ÉMETTRE open_file OU ouvrir_fichier : Ne génère JAMAIS "open_file" ni "ouvrir_fichier" pour faire pivoter ou retourner une image. Utilise exclusivement "rotate_image" ou "flip_image".
+- INTERDICTION FORMELLE D'ÉMETTRE run_command : Ne génère JAMAIS "run_command" (ni commande shell "dir", "ls", etc.) pour les images.
+- Pour faire pivoter l'image de 90° : {"action": "rotate_image", "path": null, "angle_deg": 90}.
+- Pour retourner l'image en miroir : {"action": "flip_image", "path": null, "horizontal": true, "vertical": false}.
+- CHEMIN DE FICHIER DANS PATH : Si un chemin de fichier image est mentionné dans la demande, renseigne-le directement dans "path" (ex: "path": "C:/chemin/image.png"). Si aucun chemin n'est précisé, utilise "path": null pour cibler automatiquement l'image jointe active.
+- Dans "quick_suggestions", propose l'ouverture dans Photos avec le protocole masqué : {{"label": "Ouvrir dans Photos", "url": "ms-photos:viewer?fileName=<chemin>"}}.
+- Dans "narration", confirme brièvement la transformation et termine avec "nextPass": false.
+"#);
+            }
+            CommandTag::ImageAnalysis => {
+                prompt.push_str(r#"
+Règles d'analyse et description d'image (tag IMAGE_ANALYSIS) :
+- L'utilisateur te demande d'analyser, décrire ou identifier le contenu d'une image, d'une photo ou d'un fichier visuel joint.
+- Tu disposes ci-dessous dans le prompt d'une section [Description Visuelle Détaillée VLM (Qwen2-VL)] ou [Fiche d'analyse visuelle de l'image] / OCR.
+- Base toute ta réponse sur ces éléments visuels concrets sans prétendre que tu ne peux pas voir l'image.
+- Décris la scène avec naturel, clarté et précision, sans formules d'annonce robotiques ("Voici la description de l'image...").
+- INTERDICTION FORMELLE D'ÉMETTRE run_command : Ne lance JAMAIS de commande shell ou console (comme "dir", "ls") pour chercher ou lister les images.
+- S'il s'agit d'une analyse ou question purement descriptive sans retouche d'image demandée : réponds directement dans "narration" avec "actions": [] et "nextPass": false.
+"#);
+            }
             CommandTag::VisualQuestionAnswering => {
                 prompt.push_str(r#"
 Règles d'analyse visuelle conversationnelle, grounding et coordonnées (tag VISUAL_QUESTION_ANSWERING) :
@@ -3347,6 +3572,23 @@ Règles d'analyse visuelle conversationnelle, grounding et coordonnées (tag VIS
   * Décris avec bienveillance et précision le contenu en structurant l'espace avec des repères clairs : "En haut à gauche...", "Au centre...", "En bas à droite...".
   * Pour un graphique : énonce clairement les axes, les grandeurs et les tendances observées.
   * Pour un captcha ou texte manuscrit : retranscris fidèlement les caractères lus mot à mot.
+- Retouche et ajustement visuel de l'image jointe ("adjust_image") :
+  * Pour augmenter ou diminuer la netteté, la luminosité, le contraste, passer en noir et blanc, ou faire pivoter/retourner l'image : utilise impérativement l'action {{"action": "adjust_image", "path": null, "brightness": 0.2, "contrast": 0.1, "sharpness": 1.2, "refinement": 0.5, "grayscale": false, "rotate_deg": null, "flip_horizontal": false, "flip_vertical": false}}.
+  * Un aperçu de l'image modifiée est automatiquement affiché dans le chat après l'action, permettant à l'utilisateur de comparer l'image d'origine et la version retouchée.
+  * Dans "narration", décris brièvement les paramètres appliqués (ex: netteté renforcée, conversion noir et blanc, rotation de 90°) et invite l'utilisateur à comparer l'aperçu avec l'image précédente.
+  * Paramètres d'affinage :
+    - "path" : chemin du fichier image ou null pour cibler automatiquement l'image jointe active.
+    - "brightness" : variation de luminosité (-1.0 à 1.0, ex: 0.2 pour éclaircir, -0.2 pour assombrir).
+    - "contrast" : variation de contraste (-1.0 à 1.0, ex: 0.3 pour renforcer le contraste, -0.3 pour l'adoucir).
+    - "sharpness" : ajustement de netteté (-2.0 à 5.0, ex: 1.2 pour augmenter la netteté, -1.0 pour adoucir ou lisser).
+    - "refinement" : paramètre d'affinage de netteté (0.1 à 2.0, seuil et rayon de micro-détails, valeur par défaut : 0.5).
+    - "grayscale" : booléen optionnel (true pour convertir l'image en noir et blanc / niveaux de gris).
+    - "rotate_deg" : angle optionnel en degrés (90, 180, 270 ou -90, ex: 90 pour pivoter vers la droite).
+    - "flip_horizontal" : booléen optionnel (true pour inverser en miroir horizontal gauche-droite).
+    - "flip_vertical" : booléen optionnel (true pour inverser en miroir vertical haut-bas).
+- Rotation et miroir dédiés :
+  * Rotation : {{"action": "rotate_image", "path": null, "angle_deg": 90}}
+  * Miroir / Retournement : {{"action": "flip_image", "path": null, "horizontal": true, "vertical": false}}
 "#);
             }
             CommandTag::CrisisSupportAndSafety => {
@@ -3441,6 +3683,7 @@ Règles de mode kiosque soignant et profils de santé (tag KIOSK_AND_HEALTHCARE_
                 let apps_ctx = crate::app_resolver::get_detected_apps_prompt_context();
                 prompt.push_str(r#"
 Règles de maintenance et nettoyage système (tag SYSTEM_MAINTENANCE_AND_CLEANUP) :
+- INTERDICTION FORMELLE D'ÉMETTRE run_command : Ne génère JAMAIS "run_command" ni de commande shell/console ("dir", "del", "cleanmgr", "powershell") pour nettoyer ou chercher des fichiers.
 - Pour nettoyer l'ordinateur, vider les caches ou libérer de l'espace disque :
   * Prévalence absolue du logiciel tiers installé : consulte la section [Applications installées et détectées sur ce système]. Si une application dédiée au nettoyage figure dans la liste avec sa description (ex: 'CCleaner', 'BleachBit'), choisis IMPÉRATIVEMENT cette application : {"action": "open_app", "name": "NomApplication"}.
   * Repli Windows uniquement en absence d'outil tiers : n'utilise l'outil natif de nettoyage de Windows ({"action": "open_app", "name": "cleanmgr"}) qu'en dernier recours, STRICTEMENT si aucun logiciel de nettoyage tiers n'est détecté dans la liste. Dans tous les cas de commandes, les applications locales installées prévalent toujours sur les utilitaires par défaut de Windows.
@@ -3449,6 +3692,17 @@ Règles de maintenance et nettoyage système (tag SYSTEM_MAINTENANCE_AND_CLEANUP
                 if !apps_ctx.is_empty() {
                     prompt.push_str(&apps_ctx);
                 }
+            }
+            CommandTag::HandleWindowsProcesses => {
+                prompt.push_str(r#"
+Règles de gestion des processus et gestionnaire des tâches (tag HANDLE_WINDOWS_PROCESSES) :
+- Pour ouvrir le Gestionnaire des tâches (Windows : Ctrl+Maj+Échap) ou le Moniteur d'activité (Mac) : utilise impérativement l'action {"action": "accessibility_shortcut", "shortcut": "task_manager"} ou {"action": "open_app", "name": "taskmgr.exe"}.
+- Pour forcer à quitter ou fermer une application qui ne répond pas, est bloquée ou figée :
+  * Si l'application ou fenêtre est nommée : {"action": "kill_process", "name": "nom_programme.exe"}.
+  * Pour ouvrir la boîte de dialogue pour forcer à quitter (Cmd+Opt+Échap sous Mac) ou fermer l'application au premier plan : {"action": "accessibility_shortcut", "shortcut": "force_quit"} ou {"action": "kill_process"}.
+- Pour surveiller les performances du système (processeur CPU, mémoire vive RAM, disque) : ouvre le Gestionnaire des tâches avec {"action": "accessibility_shortcut", "shortcut": "task_manager"}.
+- RÈGLE D'ARRÊT : Une fois l'action émise, termine avec "nextPass": false et confirme l'action dans "narration".
+"#);
             }
         }
     }
@@ -3640,8 +3894,26 @@ Règles de maintenance et nettoyage système (tag SYSTEM_MAINTENANCE_AND_CLEANUP
             CommandTag::AgentIdentityAndCapabilities => {}
             CommandTag::EmotionalSupportAndEmpathy => {}
             CommandTag::ChattyAndEthicalCompanion => {}
+            CommandTag::ImageAdjustment => {
+                prompt.push_str("- {\"action\": \"adjust_image\", \"path\": \"C:/chemin/image.png\", \"brightness\": 0.0, \"contrast\": 0.2, \"sharpness\": 1.2, \"refinement\": 0.5, \"grayscale\": false, \"rotate_deg\": null, \"flip_horizontal\": false, \"flip_vertical\": false}\n");
+                prompt.push_str("- {\"action\": \"adjust_image\", \"path\": null, \"brightness\": 0.0, \"contrast\": 0.2, \"sharpness\": 1.2, \"refinement\": 0.5, \"grayscale\": false}\n");
+            }
+            CommandTag::ImageBlackAndWhite => {
+                prompt.push_str("- {\"action\": \"adjust_image\", \"path\": \"C:/chemin/image.png\", \"grayscale\": true}\n");
+                prompt.push_str("- {\"action\": \"adjust_image\", \"path\": null, \"grayscale\": true, \"contrast\": 0.2}\n");
+            }
+            CommandTag::ImageRotationAndFlip => {
+                prompt.push_str("- {\"action\": \"rotate_image\", \"path\": \"C:/chemin/image.png\", \"angle_deg\": 90}\n");
+                prompt.push_str("- {\"action\": \"flip_image\", \"path\": \"C:/chemin/image.png\", \"horizontal\": true, \"vertical\": false}\n");
+            }
+            CommandTag::ImageAnalysis => {
+                prompt.push_str("- {\"action\": \"adjust_image\", \"path\": null, \"brightness\": 0.2, \"contrast\": 0.1, \"sharpness\": 1.5, \"refinement\": 0.5, \"grayscale\": true, \"rotate_deg\": 90, \"flip_horizontal\": false, \"flip_vertical\": false}\n");
+            }
             CommandTag::VisualQuestionAnswering => {
                 prompt.push_str("- {\"action\": \"click_coordinates\", \"x\": 500, \"y\": 300, \"label\": \"Bouton jouer\", \"subgoal\": \"Démarrer le jeu\"}\n");
+                prompt.push_str("- {\"action\": \"adjust_image\", \"path\": null, \"brightness\": 0.2, \"contrast\": 0.1, \"sharpness\": 1.5, \"refinement\": 0.5, \"grayscale\": false, \"rotate_deg\": 90, \"flip_horizontal\": false, \"flip_vertical\": false}\n");
+                prompt.push_str("- {\"action\": \"rotate_image\", \"path\": null, \"angle_deg\": 90}\n");
+                prompt.push_str("- {\"action\": \"flip_image\", \"path\": null, \"horizontal\": true, \"vertical\": false}\n");
             }
             CommandTag::HomeAutomation => {
                 prompt.push_str("- {\"action\": \"home_control\", \"domain\": \"light\", \"service\": \"turn_on\", \"entity_id\": \"light.salon\"}\n");
@@ -3691,6 +3963,12 @@ Règles de maintenance et nettoyage système (tag SYSTEM_MAINTENANCE_AND_CLEANUP
             CommandTag::SystemMaintenanceAndCleanup => {
                 prompt.push_str("- {\"action\": \"open_app\", \"name\": \"NomApplicationNettoyage\"}\n");
             }
+            CommandTag::HandleWindowsProcesses => {
+                prompt.push_str("- {\"action\": \"accessibility_shortcut\", \"shortcut\": \"task_manager\"|\"force_quit\"}\n");
+                prompt.push_str("- {\"action\": \"kill_process\", \"name\": \"nom_application.exe\"}\n");
+                prompt.push_str("- {\"action\": \"kill_process\", \"pid\": 1234}\n");
+                prompt.push_str("- {\"action\": \"open_app\", \"name\": \"taskmgr.exe\"}\n");
+            }
         }
     }
 
@@ -3739,6 +4017,8 @@ fn action_param_field_for(action: &str) -> &'static str {
         "batch_http_request" => "requests",
         "unlock_kiosk" | "set_kiosk_pin" => "pin",
         "switch_profile" => "path",
+        "open_file" => "path",
+        "adjust_image" | "rotate_image" | "flip_image" => "path",
         _ => "target_name",
     }
 }
@@ -3833,7 +4113,16 @@ fn repair_single_action_item(item: &str) -> String {
         return String::new();
     }
 
-    if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(trimmed) {
+    let converted = convert_single_quoted_json(trimmed);
+    let normalized = converted
+        .replace(": True", ": true")
+        .replace(":True", ": true")
+        .replace(": False", ": false")
+        .replace(":False", ": false")
+        .replace(": None", ": null")
+        .replace(":None", ": null");
+
+    if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&normalized) {
         if let Some(obj) = val.as_object_mut() {
             if let Some(action_val) = obj.get("action").and_then(|a| a.as_str()).map(str::to_string) {
                 // Tolérance et conversion d'alias pour set_volume (ex: volume: "up", level: "up")
@@ -3861,7 +4150,7 @@ fn repair_single_action_item(item: &str) -> String {
                     let cleaned = clean_action_target_str(&val_str);
                     obj.insert(target_field.to_string(), serde_json::Value::String(cleaned));
                 }
-                return serde_json::to_string(obj).unwrap_or_else(|_| trimmed.to_string());
+                return serde_json::to_string(obj).unwrap_or_else(|_| normalized);
             } else if obj.len() == 1 {
                 let (act_key, act_arg) = obj.iter().next().unwrap();
                 let act_name = act_key.clone();
@@ -3873,7 +4162,7 @@ fn repair_single_action_item(item: &str) -> String {
                 let mut new_obj = serde_json::Map::new();
                 new_obj.insert("action".to_string(), serde_json::Value::String(act_name));
                 new_obj.insert(param_name.to_string(), cleaned_arg);
-                return serde_json::to_string(&new_obj).unwrap_or_else(|_| trimmed.to_string());
+                return serde_json::to_string(&new_obj).unwrap_or_else(|_| normalized);
             }
         }
     }
@@ -3926,7 +4215,7 @@ fn repair_single_action_item(item: &str) -> String {
 }
 
 fn repair_actions_field(json_str: &str) -> String {
-    let Some(actions_pos) = json_str.find("\"actions\"") else {
+    let Some(actions_pos) = json_str.find("\"actions\"").or_else(|| json_str.find("'actions'")) else {
         return json_str.to_string();
     };
 
@@ -4049,7 +4338,7 @@ fn repair_actions_field(json_str: &str) -> String {
 
 /// Récupère et répare un champ "narration" non fermé, avec guillemets internes ou sauts de ligne bruts
 fn repair_narration_field(json_str: &str) -> String {
-    let Some(narr_pos) = json_str.find("\"narration\"") else {
+    let Some(narr_pos) = json_str.find("\"narration\"").or_else(|| json_str.find("'narration'")) else {
         return json_str.to_string();
     };
 
@@ -4066,7 +4355,10 @@ fn repair_narration_field(json_str: &str) -> String {
     let val_start = narr_pos + 11 + colon_offset + 1 + quote_offset + 1;
     let after_val_start = &json_str[val_start..];
 
-    let keys = ["\"actions\"", "\"nextPass\"", "\"next_pass\"", "\"next_passes\"", "\"quick_suggestions\""];
+    let keys = [
+        "\"actions\"", "'actions'", "\"nextPass\"", "'nextPass'",
+        "\"next_pass\"", "'next_pass'", "\"next_passes\"", "'next_passes'", "\"quick_suggestions\"", "'quick_suggestions'",
+    ];
     let mut next_key_idx = None;
     for key in &keys {
         if let Some(pos) = after_val_start.find(key) {
@@ -4129,13 +4421,17 @@ fn quote_unquoted_keys(s: &str) -> String {
             "narration", "nextPass", "next_pass", "next_passes", "actions", "quick_suggestions",
             "action", "button_name", "target_name", "window",
             "command", "commands", "requests", "stop_on_error", "delay_ms", "method", "headers", "body", "title", "url", "delay_seconds", "prompt", "label",
-            "x", "y", "subgoal", "name", "pin", "path",
+            "x", "y", "subgoal", "name", "pin", "path", "brightness", "contrast", "sharpness", "refinement", "grayscale", "rotate_deg", "flip_horizontal", "flip_vertical", "angle_deg", "horizontal", "vertical",
         ] {
             let unquoted_colon = format!("{}:", key);
             let unquoted_space = format!("{} :", key);
+            let single_quoted_colon = format!("'{}:", key);
+            let single_quoted_space = format!("'{} :", key);
+            let full_single_quoted = format!("'{}':", key);
             let quoted = format!("\"{}\":", key);
-            if (trimmed_line.starts_with(&unquoted_colon) || trimmed_line.starts_with(&unquoted_space))
-                && !trimmed_line.starts_with(&quoted)
+            if (trimmed_line.starts_with(&unquoted_colon) || trimmed_line.starts_with(&unquoted_space)
+                || trimmed_line.starts_with(&single_quoted_colon) || trimmed_line.starts_with(&single_quoted_space)
+                || trimmed_line.starts_with(&full_single_quoted)) && !trimmed_line.starts_with(&quoted)
             {
                 if let Some(pos) = line_to_add.find(key) {
                     if let Some(colon_offset) = line_to_add[pos + key.len()..].find(':') {
@@ -4178,12 +4474,16 @@ fn fix_missing_commas(s: &str) -> String {
 }
 
 fn extract_actions_fallback(s: &str) -> serde_json::Value {
-    if let Some(pos) = s.find("\"actions\"").or_else(|| s.find("actions")) {
+    if let Some(pos) = s.find("\"actions\"").or_else(|| s.find("'actions'")).or_else(|| s.find("actions")) {
         let after = &s[pos..];
         if let Some(open) = after.find('[') {
-            if let Some(close) = after[open..].find(']') {
+            if let Some(close) = after[open..].rfind(']') {
                 let inner = &after[open..=open + close];
                 if let Ok(val) = serde_json::from_str::<serde_json::Value>(inner) {
+                    return val;
+                }
+                let converted = convert_single_quoted_json(inner);
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(&converted) {
                     return val;
                 }
             }
@@ -4210,8 +4510,12 @@ fn extract_next_pass_fallback(s: &str) -> (bool, i64) {
     let lower = s.to_lowercase();
     let has_true = lower.contains("\"nextpass\": true")
         || lower.contains("\"nextpass\":true")
+        || lower.contains("'nextpass': true")
+        || lower.contains("'nextpass':true")
         || lower.contains("\"next_pass\": true")
         || lower.contains("\"next_pass\":true")
+        || lower.contains("'next_pass': true")
+        || lower.contains("'next_pass':true")
         || lower.contains("nextpass: true")
         || lower.contains("next_pass: true")
         || extract_next_passes_fallback(s) > 0;
@@ -4245,7 +4549,154 @@ fn sync_next_pass_fields(val: &mut serde_json::Value) {
         obj.insert("nextPass".to_string(), serde_json::Value::Bool(is_next_pass));
         obj.insert("next_pass".to_string(), serde_json::Value::Bool(is_next_pass));
         obj.insert("next_passes".to_string(), serde_json::json!(passes_count));
+
+        let narration_lower = obj
+            .get("narration")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_lowercase();
+
+        let is_bw_intent = narration_lower.contains("noir et blanc")
+            || narration_lower.contains("noir & blanc")
+            || narration_lower.contains("niveaux de gris")
+            || narration_lower.contains("grayscale")
+            || narration_lower.contains("greyscale")
+            || narration_lower.contains("monochrome");
+
+        let mut has_img_action = false;
+        let mut image_manipulation_path: Option<String> = None;
+
+        if let Some(actions_arr) = obj.get_mut("actions").and_then(|a| a.as_array_mut()) {
+            for act in actions_arr.iter_mut() {
+                if let Some(act_obj) = act.as_object_mut() {
+                    let act_name = act_obj.get("action").and_then(|a| a.as_str()).map(str::to_string).unwrap_or_default();
+                    if matches!(act_name.as_str(), "adjust_image" | "rotate_image" | "flip_image") {
+                        has_img_action = true;
+                        if act_obj.get("path").map_or(true, |p| p.is_null()) {
+                            if let Some(cached_path) = crate::fs_util::get_last_attached_image_path() {
+                                let path_str = cached_path.to_string_lossy().to_string();
+                                act_obj.insert("path".to_string(), serde_json::Value::String(path_str.clone()));
+                                if image_manipulation_path.is_none() {
+                                    image_manipulation_path = Some(path_str);
+                                }
+                            }
+                        } else if let Some(p_str) = act_obj.get("path").and_then(|p| p.as_str()) {
+                            if image_manipulation_path.is_none() && !p_str.trim().is_empty() {
+                                image_manipulation_path = Some(p_str.trim().to_string());
+                            }
+                        }
+                    }
+                    if act_name == "adjust_image" {
+                        if is_bw_intent && !act_obj.get("grayscale").and_then(|g| g.as_bool()).unwrap_or(false) {
+                            act_obj.insert("grayscale".to_string(), serde_json::Value::Bool(true));
+                        }
+                    }
+                }
+            }
+        }
+
+        if has_img_action {
+            if let Some(img_path) = image_manipulation_path.or_else(|| {
+                crate::fs_util::get_last_attached_image_path().map(|p| p.to_string_lossy().to_string())
+            }) {
+                let clean_uri = format!("ms-photos:viewer?fileName={}", img_path.replace('\\', "/"));
+                let suggestions = obj.entry("quick_suggestions".to_string()).or_insert_with(|| serde_json::json!([]));
+                if let Some(arr) = suggestions.as_array_mut() {
+                    let already_present = arr.iter().any(|v| {
+                        if let Some(s) = v.as_str() {
+                            s.contains("ms-photos:viewer") || s.contains("Ouvrir dans Photos")
+                        } else if let Some(o) = v.as_object() {
+                            o.get("url").and_then(|u| u.as_str()).map_or(false, |u| u.contains("ms-photos:viewer"))
+                                || o.get("label").and_then(|l| l.as_str()).map_or(false, |l| l.contains("Photos"))
+                        } else {
+                            false
+                        }
+                    });
+                    if !already_present {
+                        arr.insert(0, serde_json::json!({
+                            "label": "Ouvrir dans Photos",
+                            "url": clean_uri
+                        }));
+                    }
+                }
+            }
+        }
     }
+}
+
+/// Purge les résidus d'hallucinations de type (|null) et normalise les chemins Windows dans le JSON brut
+fn sanitize_type_unions_and_paths(s: &str) -> String {
+    let cleaned = s
+        .replace("\"|null", "\"")
+        .replace("\" | null", "\"")
+        .replace("\"| null", "\"")
+        .replace("\"|NULL", "\"")
+        .replace("\" | NULL", "\"")
+        .replace("'|null", "'")
+        .replace("' | null", "'")
+        .replace("'| null", "'")
+        .replace("'|NULL", "'")
+        .replace("' | NULL", "'");
+
+    let mut result = String::with_capacity(cleaned.len());
+    let mut chars = cleaned.chars().peekable();
+    let mut in_quote: Option<char> = None;
+    let mut is_path = false;
+
+    while let Some(c) = chars.next() {
+        if c == '"' || c == '\'' {
+            if in_quote == Some(c) {
+                in_quote = None;
+                is_path = false;
+            } else if in_quote.is_none() {
+                in_quote = Some(c);
+            }
+            result.push(c);
+            continue;
+        }
+
+        if in_quote.is_some() {
+            if c == ':' && result.ends_with(|ch: char| ch.is_ascii_alphabetic()) {
+                if let Some(&next_c) = chars.peek() {
+                    if next_c == '\\' || next_c == '/' {
+                        is_path = true;
+                    }
+                }
+            }
+
+            if is_path && c == '\\' {
+                if let Some(&next_c) = chars.peek() {
+                    if next_c == '\\' {
+                        chars.next();
+                    }
+                }
+                result.push('/');
+                continue;
+            }
+        }
+        result.push(c);
+    }
+    result
+}
+
+/// Convertit une structure dictionnaire Python à guillemets simples en JSON standard à guillemets doubles
+fn convert_single_quoted_json(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 32);
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\'' {
+            let prev_alphanumeric = out.ends_with(|ch: char| ch.is_alphanumeric());
+            let next_alphanumeric = chars.peek().map_or(false, |ch| ch.is_alphanumeric());
+            if prev_alphanumeric && next_alphanumeric {
+                out.push('\'');
+            } else {
+                out.push('"');
+            }
+            continue;
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// Nettoie et fiabilise le JSON généré par le LLM local avant désérialisation
@@ -4264,12 +4715,20 @@ pub fn sanitize_json_output(raw: &str) -> String {
     let end = trimmed.rfind('}').map(|idx| idx + 1).unwrap_or(trimmed.len());
     let slice = if start < end { &trimmed[start..end] } else { trimmed };
 
+    let slice = sanitize_type_unions_and_paths(slice);
+    let slice = slice.as_str();
     if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(slice) {
         sync_next_pass_fields(&mut val);
         return serde_json::to_string(&val).unwrap_or_else(|_| slice.to_string());
     }
 
-    let step1 = quote_unquoted_keys(slice);
+    let converted = convert_single_quoted_json(slice);
+    if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&converted) {
+        sync_next_pass_fields(&mut val);
+        return serde_json::to_string(&val).unwrap_or_else(|_| converted);
+    }
+
+    let step1 = quote_unquoted_keys(&converted);
     let step2 = repair_narration_field(&step1);
     let step3 = repair_actions_field(&step2);
     let step4 = fix_missing_commas(&step3);
@@ -5582,10 +6041,12 @@ impl LocalLlamaEngine {
         } else {
             (num_cpus.saturating_sub(1)).clamp(2, 8) as i32
         };
-        let threads_batch = if self.gpu_enabled {
-            threads.min(6)
+        let threads_batch = if let Ok(tb_str) = std::env::var("LLAMA_THREADS_BATCH") {
+            tb_str.trim().parse::<i32>().unwrap_or(threads).clamp(1, 16)
+        } else if self.gpu_enabled {
+            threads.clamp(2, 8)
         } else {
-            (num_cpus.saturating_sub(1)).clamp(2, 8) as i32
+            num_cpus.clamp(2, 16) as i32
         };
         let ctx_params = LlamaContextParams::default()
             .with_n_ctx(std::num::NonZeroU32::new(max_ctx))
@@ -5871,11 +6332,18 @@ impl LocalLlamaEngine {
         } else {
             (num_cpus.saturating_sub(1)).clamp(2, 8) as i32
         };
+        let threads_batch = if let Ok(tb_str) = std::env::var("LLAMA_THREADS_BATCH") {
+            tb_str.trim().parse::<i32>().unwrap_or(threads).clamp(1, 16)
+        } else if self.gpu_enabled {
+            threads.clamp(2, 8)
+        } else {
+            num_cpus.clamp(2, 16) as i32
+        };
         let ctx_params = LlamaContextParams::default()
             .with_n_ctx(std::num::NonZeroU32::new(max_ctx))
             .with_n_batch(n_batch)
             .with_n_threads(threads)
-            .with_n_threads_batch(threads);
+            .with_n_threads_batch(threads_batch);
 
         let mut ctx = self.model
             .new_context(&self.backend, ctx_params)
@@ -5978,6 +6446,141 @@ impl LocalLlamaEngine {
         Ok(output)
     }
 
+    pub fn generate_fast_json(&self, formatted_prompt: &str, max_tokens: usize) -> Result<String, String> {
+        let max_ctx = std::env::var("LLAMA_CTX_SIZE")
+            .ok()
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .unwrap_or(4096);
+        let n_batch = 512;
+        let num_cpus = std::thread::available_parallelism().map_or(4, |p| p.get());
+        let threads = if let Ok(t_str) = std::env::var("LLAMA_THREADS") {
+            t_str.trim().parse::<i32>().unwrap_or(4).clamp(1, 16)
+        } else if self.gpu_enabled {
+            (num_cpus / 2).clamp(2, 6) as i32
+        } else {
+            (num_cpus.saturating_sub(1)).clamp(2, 8) as i32
+        };
+        let threads_batch = if let Ok(tb_str) = std::env::var("LLAMA_THREADS_BATCH") {
+            tb_str.trim().parse::<i32>().unwrap_or(threads).clamp(1, 16)
+        } else if self.gpu_enabled {
+            threads.clamp(2, 8)
+        } else {
+            num_cpus.clamp(2, 16) as i32
+        };
+        let ctx_params = LlamaContextParams::default()
+            .with_n_ctx(std::num::NonZeroU32::new(max_ctx))
+            .with_n_batch(n_batch)
+            .with_n_threads(threads)
+            .with_n_threads_batch(threads_batch);
+
+        let mut ctx = self.model
+            .new_context(&self.backend, ctx_params)
+            .map_err(|e| format!("Erreur création contexte json: {e}"))?;
+
+        let vocab = self.model.vocab();
+        let mut tokens = vocab.tokenize(formatted_prompt.as_bytes(), false, true);
+
+        if tokens.is_empty() {
+            return Ok("{}".to_string());
+        }
+
+        let max_prompt_tokens = (max_ctx as usize).saturating_sub(max_tokens);
+        if tokens.len() > max_prompt_tokens {
+            let keep_head = 250.min(max_prompt_tokens / 3);
+            let keep_tail = max_prompt_tokens.saturating_sub(keep_head);
+            let excess_start = keep_head;
+            let excess_end = tokens.len().saturating_sub(keep_tail);
+            if excess_end > excess_start {
+                tokens.drain(excess_start..excess_end);
+            }
+        }
+
+        let total_tokens = tokens.len();
+        let chunk_size = (n_batch as usize).min(total_tokens).max(1);
+        let mut batch = LlamaBatch::new(chunk_size, 1);
+        let mut current_pos = 0i32;
+
+        for chunk in tokens.chunks(chunk_size) {
+            batch.clear();
+            for token in chunk {
+                if current_pos >= max_ctx as i32 {
+                    break;
+                }
+                let is_last = (current_pos as usize + 1) == total_tokens;
+                batch.add(*token, current_pos, &[0], is_last).map_err(|e| e.to_string())?;
+                current_pos += 1;
+            }
+            ctx.decode(&mut batch).map_err(|e| format!("Erreur décodage prompt json: {e}"))?;
+        }
+
+        let mut output = String::new();
+        let mut n_cur = total_tokens as i32;
+        let mut decoder_buf = Vec::new();
+        let mut json_depth: i32 = 0;
+        let mut json_started = false;
+
+        for _ in 0..max_tokens {
+            if n_cur >= max_ctx as i32 {
+                break;
+            }
+            let candidates = ctx.candidates_ith(batch.n_tokens() - 1);
+            let mut best_token = None;
+            let mut best_logit = f32::NEG_INFINITY;
+            for c in candidates {
+                let logit = c.logit();
+                if logit > best_logit {
+                    best_logit = logit;
+                    best_token = Some(c.id());
+                }
+            }
+            let next_token = match best_token {
+                Some(t) => t,
+                None => break,
+            };
+
+            if vocab.is_eog(next_token) {
+                break;
+            }
+
+            let piece = vocab.token_to_piece(next_token, false, None);
+            let piece_str = decode_utf8_buffer(&mut decoder_buf, &piece);
+            if piece_str.is_empty() {
+                batch.clear();
+                batch.add(next_token, n_cur, &[0], true).map_err(|e| e.to_string())?;
+                ctx.decode(&mut batch).map_err(|e| e.to_string())?;
+                n_cur += 1;
+                continue;
+            }
+            if piece_str.contains("<|im_end|>") || piece_str.contains("<|eot_id|>") {
+                break;
+            }
+
+            output.push_str(&piece_str);
+
+            for b in piece_str.bytes() {
+                if b == b'{' || b == b'[' {
+                    json_depth += 1;
+                    json_started = true;
+                } else if b == b'}' || b == b']' {
+                    json_depth -= 1;
+                }
+            }
+            if json_started && json_depth <= 0 {
+                break;
+            }
+
+            batch.clear();
+            batch.add(next_token, n_cur, &[0], true).map_err(|e| e.to_string())?;
+            ctx.decode(&mut batch).map_err(|e| e.to_string())?;
+            n_cur += 1;
+        }
+
+        let flushed = flush_utf8_buffer(&mut decoder_buf);
+        output.push_str(&flushed);
+
+        Ok(sanitize_json_output(&output))
+    }
+
     /// Préchauffe le modèle en mode CPU pour forcer la mise en cache mémoire (RAM) des tenseurs
     /// et éviter la latence élevée (page faults / allocation initiale) sur la première consigne utilisateur.
     pub fn warmup_cpu(&self) {
@@ -6014,11 +6617,18 @@ impl LocalLlamaEngine {
         } else {
             (num_cpus.saturating_sub(1)).clamp(2, 8) as i32
         };
+        let threads_batch = if let Ok(tb_str) = std::env::var("LLAMA_THREADS_BATCH") {
+            tb_str.trim().parse::<i32>().unwrap_or(threads).clamp(1, 16)
+        } else if self.gpu_enabled {
+            threads.clamp(2, 8)
+        } else {
+            num_cpus.clamp(2, 16) as i32
+        };
         let ctx_params = LlamaContextParams::default()
             .with_n_ctx(std::num::NonZeroU32::new(max_ctx))
             .with_n_batch(n_batch)
             .with_n_threads(threads)
-            .with_n_threads_batch(threads);
+            .with_n_threads_batch(threads_batch);
 
         let mut ctx = self.model
             .new_context(&self.backend, ctx_params)
@@ -6133,6 +6743,30 @@ impl LocalLlamaEngine {
         engine.generate_fast(&formatted, max_tokens)
     }
 
+    pub fn generate_local_json(prompt: &str, max_tokens: usize) -> Result<String, String> {
+        {
+            let lock = LOCAL_ENGINE.lock().unwrap_or_else(|e| e.into_inner());
+            if lock.is_none() {
+                drop(lock);
+                init_local_llm();
+            }
+        }
+        let lock = LOCAL_ENGINE.lock().unwrap_or_else(|e| e.into_inner());
+        let engine = lock.as_ref().ok_or_else(|| "Moteur local non initialisé".to_string())?;
+        let preset = get_active_preset();
+        let formatted = match preset.family {
+            ModelFamily::Llama3 => format!(
+                "<|begin_of_text|><|start_header_id|>system<|end_header_id|>\n\nTu es un assistant qui répond STRICTEMENT par un objet ou tableau JSON valide, sans balises Markdown.<|eot_id|><|start_header_id|>user<|end_header_id|>\n\n{}<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n",
+                prompt
+            ),
+            ModelFamily::ChatML => format!(
+                "<|im_start|>system\nTu es un assistant qui répond STRICTEMENT par un objet ou tableau JSON valide, sans balises Markdown.<|im_end|>\n<|im_start|>user\n{}<|im_end|>\n<|im_start|>assistant\n",
+                prompt
+            ),
+        };
+        engine.generate_fast_json(&formatted, max_tokens)
+    }
+
     pub fn classify_intent(&self, user_query: &str, screen_hint: Option<&str>, active_tags: Option<&[CommandTag]>) -> Vec<CommandTag> {
         self.classify_intent_with_family(user_query, screen_hint, active_tags, None)
     }
@@ -6171,7 +6805,16 @@ impl LocalLlamaEngine {
             - \"debug mon application\" -> APP_MANAGEMENT\n\
             - \"> cargo test\" -> CODE_AND_DEVELOPMENT\n\
             - \"nettoie mon pc\" -> APP_MANAGEMENT\n\
+            - \"mets l'image en noir et blanc\" -> IMAGE_ADJUSTMENT\n\
+            - \"mets l'image en noir et blanc\" -> IMAGE_BLACK_AND_WHITE\n\
+            - \"convertis en noir et blanc\" -> IMAGE_BLACK_AND_WHITE\n\
+            - \"augmente le contraste de l'image\" -> IMAGE_ADJUSTMENT\n\
+            - \"fais pivoter l'image de 90 degrés\" -> IMAGE_ROTATION_AND_FLIP\n\
+            - \"retourne l'image en miroir\" -> IMAGE_ROTATION_AND_FLIP\n\
+            - \"décris cette image\" -> IMAGE_ANALYSIS\n\
             - \"baisse le volume\" -> SET_VOLUME_OR_MUTE_UNMUTE\n\
+            - \"ouvre le gestionnaire des tâches\" -> HANDLE_WINDOWS_PROCESSES\n\
+            - \"force à quitter le programme bloqué\" -> HANDLE_WINDOWS_PROCESSES\n\
             - \"cherche sur google la météo de demain\" -> WEB_NAVIGATE_OR_SEARCH\n\n\
             Réponds STRICTEMENT par les identifiants en majuscules séparés par une virgule (ex: WORKSPACE_LAYOUT_MANAGEMENT), sans aucun autre texte.\n\n\
             Tags disponibles :\n{}",
@@ -6303,7 +6946,7 @@ pub fn predict_target_priorities(window_title: &str, targets: &[(&str, &str, usi
 
 /// Génère le prompt système dédié à l'analyse d'écran et à la navigation
 pub fn build_screen_navigation_prompt(user_intent: &str, _screen_summary: &str, lang_name: &str) -> String {
-    let apps_ctx = crate::app_resolver::get_detected_apps_prompt_context();
+    let apps_ctx = crate::app_resolver::get_frequent_apps_prompt_context();
     format!(
 r#"Tu es l'agent de navigation et d'analyse d'écran de Libertide ({lang_name}).
 LANGUE : Réponds toujours dans la langue de la consigne utilisateur (par défaut : {lang_name}).
@@ -6428,7 +7071,7 @@ pub fn get_or_load_router_engine(event_tx: Option<&Sender<AgentEvent>>) -> Optio
 /// Résout les tags sémantiques pertinents pour n'importe quelle requête (utilisable par tous les LLM)
 pub fn resolve_query_tags(query: &str, screen_hint: Option<&str>, active_tags: Option<&[CommandTag]>) -> Vec<CommandTag> {
     let clean = query.trim();
-
+/*
     if crate::overlay::ui_has_attached_file()
         || detect_ui_attached_content(clean)
         || screen_hint.map_or(false, detect_ui_attached_content)
@@ -6438,7 +7081,7 @@ pub fn resolve_query_tags(query: &str, screen_hint: Option<&str>, active_tags: O
             CommandTag::DocumentAndFileAnalysis,
             CommandTag::CodeAndDevelopment,
         ];
-    }
+    }*/
 
         let fast = fast_classify_intent(clean, screen_hint);
         if !fast.is_empty() {
@@ -6490,6 +7133,12 @@ pub fn resolve_query_tags(query: &str, screen_hint: Option<&str>, active_tags: O
                 vec![CommandTag::TextInputOrDictation]
             } else if clean.to_lowercase().contains("focus") {
                 vec![CommandTag::FocusWindow, CommandTag::ClickOrNavigate]
+            } else if clean.to_lowercase().contains("noir et blanc")
+                || clean.to_lowercase().contains("noir & blanc")
+                || clean.to_lowercase().contains("niveaux de gris")
+                || clean.to_lowercase().contains("grayscale")
+            {
+                vec![CommandTag::ImageBlackAndWhite]
             } else if clean.to_lowercase().contains("rythme")
                 || clean.to_lowercase().contains("rhythm")
                 || clean.to_lowercase().contains("instrument")

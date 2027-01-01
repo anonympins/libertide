@@ -19,6 +19,19 @@ pub const KEYRING_VAULT_KEY_NAME: &str = "profile_vault_master_key";
 
 static KIOSK_LOCKED: AtomicBool = AtomicBool::new(true);
 static LAST_SEEN_USB_VAULTS: OnceLock<std::sync::Mutex<Vec<PathBuf>>> = OnceLock::new();
+static CURRENT_ATTACHED_IMAGE_PATH: OnceLock<std::sync::Mutex<Option<PathBuf>>> = OnceLock::new();
+
+pub fn set_last_attached_image_path(path: Option<PathBuf>) {
+    let cell = CURRENT_ATTACHED_IMAGE_PATH.get_or_init(|| std::sync::Mutex::new(None));
+    if let Ok(mut lock) = cell.lock() {
+        *lock = path;
+    }
+}
+
+pub fn get_last_attached_image_path() -> Option<PathBuf> {
+    let cell = CURRENT_ATTACHED_IMAGE_PATH.get_or_init(|| std::sync::Mutex::new(None));
+    cell.lock().ok().and_then(|g| g.clone())
+}
 
 /// Stocke un secret ou une clé API dans le trousseau natif de l'OS (Credential Manager / Keychain / Secret Service).
 pub fn store_in_keyring(key: &str, secret: &str) -> Result<(), String> {
@@ -499,6 +512,208 @@ pub fn read_folder_summary_and_files(
     }
 
     (out, image_files)
+}
+
+/// Ajuste la netteté (avec paramètres d'affinage), la luminosité et le contraste d'une image
+pub fn adjust_image_properties(
+    path: &Path,
+    brightness: Option<f32>,
+    contrast: Option<f32>,
+    sharpness: Option<f32>,
+    refinement: Option<f32>,
+) -> Result<PathBuf, String> {
+    adjust_image_properties_full(path, brightness, contrast, sharpness, refinement, None, None, None, None)
+}
+
+/// Ajuste la netteté, luminosité, contraste, niveaux de gris, rotation et retournement miroir d'une image
+pub fn adjust_image_properties_full(
+    path: &Path,
+    brightness: Option<f32>,
+    contrast: Option<f32>,
+    sharpness: Option<f32>,
+    refinement: Option<f32>,
+    grayscale: Option<bool>,
+    rotate_deg: Option<i32>,
+    flip_horizontal: Option<bool>,
+    flip_vertical: Option<bool>,
+) -> Result<PathBuf, String> {
+    if !path.is_file() {
+        return Err(format!("Fichier image introuvable : {}", path.display()));
+    }
+
+    let loaded = crate::ocr::load_image_file_rgba(path)
+        .ok_or_else(|| format!("Impossible de charger l'image : {}", path.display()))?;
+
+    let (mut pixels, mut w, mut h) = loaded;
+    let mut w_usize = w as usize;
+    let mut h_usize = h as usize;
+
+    #[cfg(windows)]
+    {
+        for chunk in pixels[..(w_usize * h_usize * 4)].chunks_exact_mut(4) {
+            chunk.swap(0, 2);
+            if chunk[3] == 0 {
+                chunk[3] = 255;
+            }
+        }
+    }
+
+    // 1. Luminosité et contraste
+    let b_delta = brightness.unwrap_or(0.0) * 255.0;
+    let c_val = (contrast.unwrap_or(0.0) * 255.0).clamp(-254.0, 254.0);
+    let c_factor = if c_val.abs() > 0.001 {
+        (259.0 * (c_val + 255.0)) / (255.0 * (259.0 - c_val))
+    } else {
+        1.0
+    };
+
+    if b_delta.abs() > 0.001 || (c_factor - 1.0).abs() > 0.001 {
+        for chunk in pixels[..(w_usize * h_usize * 4)].chunks_exact_mut(4) {
+            for c in 0..3 {
+                let mut val = chunk[c] as f32 + b_delta;
+                if (c_factor - 1.0).abs() > 0.001 {
+                    val = c_factor * (val - 128.0) + 128.0;
+                }
+                chunk[c] = val.clamp(0.0, 255.0) as u8;
+            }
+        }
+    }
+
+    // 1b. Niveaux de gris / Noir et blanc
+    if grayscale.unwrap_or(false) {
+        for chunk in pixels[..(w_usize * h_usize * 4)].chunks_exact_mut(4) {
+            let gray = (chunk[0] as f32 * 0.299 + chunk[1] as f32 * 0.587 + chunk[2] as f32 * 0.114).clamp(0.0, 255.0) as u8;
+            chunk[0] = gray;
+            chunk[1] = gray;
+            chunk[2] = gray;
+        }
+    }
+
+    // 2. Netteté avec affinage par masque flou (Unsharp Masking avec noyau 3x3 paramétrable)
+    if let Some(s) = sharpness {
+        if s.abs() > 0.001 {
+            let strength = s;
+            let refine = refinement.unwrap_or(0.5).clamp(0.0, 2.0);
+            let mut output = pixels.clone();
+
+            for y in 1..h_usize.saturating_sub(1) {
+                for x in 1..w_usize.saturating_sub(1) {
+                    let center_idx = (y * w_usize + x) * 4;
+
+                    for c in 0..3 {
+                        let orig = pixels[center_idx + c] as f32;
+                        let up = pixels[((y - 1) * w_usize + x) * 4 + c] as f32;
+                        let down = pixels[((y + 1) * w_usize + x) * 4 + c] as f32;
+                        let left = pixels[(y * w_usize + (x - 1)) * 4 + c] as f32;
+                        let right = pixels[(y * w_usize + (x + 1)) * 4 + c] as f32;
+
+                        let ul = pixels[((y - 1) * w_usize + (x - 1)) * 4 + c] as f32;
+                        let ur = pixels[((y - 1) * w_usize + (x + 1)) * 4 + c] as f32;
+                        let dl = pixels[((y + 1) * w_usize + (x - 1)) * 4 + c] as f32;
+                        let dr = pixels[((y + 1) * w_usize + (x + 1)) * 4 + c] as f32;
+
+                        let cross_sum = up + down + left + right;
+                        let diag_sum = ul + ur + dl + dr;
+                        let total_weight = 4.0 + 4.0 * refine;
+                        let blur_val = (cross_sum + diag_sum * refine) / total_weight;
+                        let detail = orig - blur_val;
+
+                        let new_val = orig + strength * detail;
+                        output[center_idx + c] = new_val.clamp(0.0, 255.0) as u8;
+                    }
+                }
+            }
+            pixels = output;
+        }
+    }
+
+    // 3. Rotation en degrés (90, 180, 270 ou -90)
+    if let Some(deg) = rotate_deg {
+        let normalized_deg = ((deg % 360) + 360) % 360;
+        match normalized_deg {
+            90 => {
+                let mut rotated = vec![0u8; w_usize * h_usize * 4];
+                for y in 0..h_usize {
+                    for x in 0..w_usize {
+                        let src_idx = (y * w_usize + x) * 4;
+                        let dst_idx = (x * h_usize + (h_usize - 1 - y)) * 4;
+                        rotated[dst_idx..dst_idx + 4].copy_from_slice(&pixels[src_idx..src_idx + 4]);
+                    }
+                }
+                pixels = rotated;
+                std::mem::swap(&mut w, &mut h);
+                std::mem::swap(&mut w_usize, &mut h_usize);
+            }
+            180 => {
+                let mut rotated = vec![0u8; w_usize * h_usize * 4];
+                for y in 0..h_usize {
+                    for x in 0..w_usize {
+                        let src_idx = (y * w_usize + x) * 4;
+                        let dst_idx = ((h_usize - 1 - y) * w_usize + (w_usize - 1 - x)) * 4;
+                        rotated[dst_idx..dst_idx + 4].copy_from_slice(&pixels[src_idx..src_idx + 4]);
+                    }
+                }
+                pixels = rotated;
+            }
+            270 => {
+                let mut rotated = vec![0u8; w_usize * h_usize * 4];
+                for y in 0..h_usize {
+                    for x in 0..w_usize {
+                        let src_idx = (y * w_usize + x) * 4;
+                        let dst_idx = ((w_usize - 1 - x) * h_usize + y) * 4;
+                        rotated[dst_idx..dst_idx + 4].copy_from_slice(&pixels[src_idx..src_idx + 4]);
+                    }
+                }
+                pixels = rotated;
+                std::mem::swap(&mut w, &mut h);
+                std::mem::swap(&mut w_usize, &mut h_usize);
+            }
+            _ => {}
+        }
+    }
+
+    // 4. Inversion en miroir horizontal ou vertical
+    if flip_horizontal.unwrap_or(false) {
+        for y in 0..h_usize {
+            for x in 0..(w_usize / 2) {
+                let left_idx = (y * w_usize + x) * 4;
+                let right_idx = (y * w_usize + (w_usize - 1 - x)) * 4;
+                for c in 0..4 {
+                    pixels.swap(left_idx + c, right_idx + c);
+                }
+            }
+        }
+    }
+    if flip_vertical.unwrap_or(false) {
+        for y in 0..(h_usize / 2) {
+            let top_row = y * w_usize * 4;
+            let bottom_row = (h_usize - 1 - y) * w_usize * 4;
+            for i in 0..(w_usize * 4) {
+                pixels.swap(top_row + i, bottom_row + i);
+            }
+        }
+    }
+
+    static ADJUST_COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let count = ADJUST_COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let file_stem = path.file_stem().and_then(|s| s.to_str()).unwrap_or("image");
+    let base_stem = file_stem.split("_adjusted").next().unwrap_or(file_stem);
+    let out_path = path.with_file_name(format!("{base_stem}_adjusted_{count}.bmp"));
+    let bmp_bytes = crate::ocr::rgba_to_bmp(&pixels, w, h);
+    std::fs::write(&out_path, bmp_bytes)
+        .map_err(|e| format!("Impossible d'enregistrer l'image ajustée : {e}"))?;
+
+    Ok(out_path)
+}
+
+/// Fait pivoter une image selon l'angle spécifié en degrés
+pub fn rotate_image_file(path: &Path, angle_deg: i32) -> Result<PathBuf, String> {
+    adjust_image_properties_full(path, None, None, None, None, None, Some(angle_deg), None, None)
+}
+
+/// Retourne une image en miroir horizontal et/ou vertical
+pub fn flip_image_file(path: &Path, horizontal: bool, vertical: bool) -> Result<PathBuf, String> {
+    adjust_image_properties_full(path, None, None, None, None, None, None, Some(horizontal), Some(vertical))
 }
 
 // ============================================================================
@@ -2104,17 +2319,17 @@ pub fn open_path_with_default_app(path: &str) -> Result<(), String> {
         return Err("Caractères non autorisés détectés dans le chemin".to_string());
     }
 
-    // Gestion directe des URIs Windows (ex: ms-settings:sound) sans invite de commande
-    if trimmed.starts_with("ms-settings:") {
+    // Gestion directe des URIs Windows (ex: ms-settings:sound, ms-photos:) sans invite de commande
+    if trimmed.starts_with("ms-settings:") || trimmed.starts_with("ms-photos:") || trimmed.starts_with("msphotos:") {
         let explorer_path = std::env::var("SystemRoot")
             .map(|r| format!(r"{}\explorer.exe", r))
             .unwrap_or_else(|_| r"C:\Windows\explorer.exe".to_string());
-        let status = std::process::Command::new(explorer_path)
+        std::process::Command::new(explorer_path)
             .arg(trimmed)
             .creation_flags(CREATE_NO_WINDOW)
-            .status()
+            .spawn()
             .map_err(|e| format!("Erreur lors du lancement de explorer.exe: {e}"))?;
-        return if status.success() { Ok(()) } else { Err("Code retour non nul".into()) };
+        return Ok(());
     }
 
     let p = std::path::Path::new(trimmed);
