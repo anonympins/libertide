@@ -518,6 +518,16 @@ pub fn is_small_model(preset: &ModelPreset) -> bool {
     preset.id == "qwen-0.5b" || preset.id == "qwen-1.5b" || preset.id == "llama-1b"
 }
 
+pub fn is_small_model_file(path: &Path) -> bool {
+    let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_lowercase();
+    for preset in TEXT_PRESETS {
+        if is_small_model(preset) && fname == preset.filename.to_lowercase() {
+            return true;
+        }
+    }
+    fname.contains("0.5b") || fname.contains("1.5b") || fname.contains("-1b") || fname.contains("_1b")
+}
+
 pub fn get_active_preset() -> &'static ModelPreset {
     let preset_var = std::env::var("LOCAL_LLAMA_PRESET")
         .ok()
@@ -705,6 +715,10 @@ pub fn is_compat_mode() -> bool {
     }
     static IS_COMPAT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *IS_COMPAT.get_or_init(|| {
+        if !is_avx_supported() {
+            println!("[Mode compatibilité] Processeur sans support AVX détecté : bascule automatique en mode 100% CPU.");
+            return true;
+        }
         if let Ok(exe) = std::env::current_exe() {
             let name = exe.file_name().and_then(|n| n.to_str()).unwrap_or("").to_lowercase();
             if name.contains("compat") || name.contains("cpu") {
@@ -714,11 +728,15 @@ pub fn is_compat_mode() -> bool {
         }
         std::env::var("COMPAT")
             .or_else(|_| std::env::var("LIBERTIDE_COMPAT"))
+            .or_else(|_| std::env::var("COMPAT_MODE"))
+            .or_else(|_| std::env::var("MODE_COMPAT"))
             .or_else(|_| std::env::var("FULL_CPU"))
             .or_else(|_| std::env::var("DISABLE_GPU"))
             .ok()
             .or_else(|| crate::fs_util::read_env_var_from_file(".env", "COMPAT"))
             .or_else(|| crate::fs_util::read_env_var_from_file(".env", "LIBERTIDE_COMPAT"))
+            .or_else(|| crate::fs_util::read_env_var_from_file(".env", "COMPAT_MODE"))
+            .or_else(|| crate::fs_util::read_env_var_from_file(".env", "MODE_COMPAT"))
             .or_else(|| crate::fs_util::read_env_var_from_file(".env", "FULL_CPU"))
             .or_else(|| crate::fs_util::read_env_var_from_file(".env", "DISABLE_GPU"))
             .map(|s| {
@@ -802,14 +820,15 @@ pub fn is_legacy_or_unsupported_gpu() -> bool {
 }
 
 pub fn resolve_default_gpu_layers() -> u32 {
-    if is_compat_mode() || is_legacy_or_unsupported_gpu() {
+    let preset = get_active_preset();
+    if is_compat_mode() || is_legacy_or_unsupported_gpu() || is_small_model(preset) {
         return 0;
     }
     std::env::var("LLAMA_GPU_LAYERS")
         .ok()
         .or_else(|| crate::fs_util::read_env_var_from_file(".env", "LLAMA_GPU_LAYERS"))
         .and_then(|s| s.trim().parse::<u32>().ok())
-        .unwrap_or(4)
+        .unwrap_or(99)
 }
 
 pub fn resolve_vlm_gpu_layers() -> u32 {
@@ -2231,13 +2250,18 @@ pub fn fast_classify_intent(query: &str, screen_hint: Option<&str>) -> Vec<Comma
             || s.contains(".gif")
             || s.contains(".tiff")
             || s.contains(".tif")
-            || s.contains(".ico")
             || s.contains(".jfif")
             || s.contains(".avif")
     };
 
     let has_image_ext = is_img_ext(&lower);
-    let hint_has_image = screen_hint.map_or(false, |h| is_img_ext(&h.to_lowercase()));
+    let hint_has_image = screen_hint.map_or(false, |h| {
+        let hl = h.to_lowercase();
+        hl.contains("[image jointe")
+            || hl.contains("[description visuelle détaillée vlm")
+            || hl.contains("[fiche d'analyse visuelle de l'image")
+            || hl.contains("ms-photos:viewer")
+    });
 
     let mut detected_image_file = None;
     let check_candidate_path = |raw: &str| -> Option<std::path::PathBuf> {
@@ -2370,6 +2394,44 @@ pub fn fast_classify_intent(query: &str, screen_hint: Option<&str>) -> Vec<Comma
     }
 
     let normalized_query = lower.replace(['é', 'è', 'ê', 'ë'], "e");
+
+    // Détection prioritaire des demandes de lecture, d'analyse ou de résumé d'écran et de fenêtre
+    let is_screen_summary_request = (normalized_query.contains("ecran")
+        || normalized_query.contains("fenetre")
+        || normalized_query.contains("en cours")
+        || normalized_query.contains("page")
+        || normalized_query.contains("site")
+        || normalized_query.contains("web"))
+        && (normalized_query.contains("analyse")
+            || normalized_query.contains("resume")
+            || normalized_query.contains("decris")
+            || normalized_query.contains("lecture")
+            || normalized_query.contains("lit")
+            || normalized_query.contains("que fait"));
+    if is_screen_summary_request && !has_local_image_file && !hint_has_image {
+        let is_web_context = normalized_query.contains("page")
+            || normalized_query.contains("site")
+            || normalized_query.contains("web")
+            || screen_hint.map_or(false, |h| {
+                let hl = h.to_lowercase();
+                hl.contains("chrome")
+                    || hl.contains("edge")
+                    || hl.contains("firefox")
+                    || hl.contains("brave")
+                    || hl.contains("opera")
+                    || hl.contains("safari")
+                    || hl.contains("browser")
+                    || hl.contains("[page web")
+                    || hl.contains("corps textuel")
+                    || hl.contains("http://")
+                    || hl.contains("https://")
+                    || hl.contains("www.")
+            });
+        if is_web_context {
+            return vec![CommandTag::WebpageAnalysis, CommandTag::ScreenReadingOrSummary];
+        }
+        return vec![CommandTag::ScreenReadingOrSummary];
+    }
     let has_click_intent = normalized_query.contains("clique")
         || normalized_query.contains("cliquer")
         || normalized_query.contains("appuie")
@@ -2535,7 +2597,48 @@ pub fn build_routed_system_prompt(tags: &[CommandTag], lang_name: &str) -> Strin
     let preset = get_active_preset();
     let is_small = is_small_model(preset);
 
-    if !preset.supports_complex_commands {
+    let is_summary_or_analysis = effective_tags.iter().any(|t| {
+        matches!(
+            t,
+            CommandTag::WebpageAnalysis
+                | CommandTag::ScreenReadingOrSummary
+                | CommandTag::DocumentAndFileAnalysis
+        )
+    });
+
+    if is_small && is_summary_or_analysis {
+        return format!(
+r#"Tu es l'assistant d'accessibilité Libertide ({lang_name}).
+L'utilisateur te demande d'analyser, résumer ou expliquer la page web ou la fenêtre active à l'écran.
+
+Règles impératives :
+- Décris et résume directement le contenu informatif de la page ou de la fenêtre en français (titres, articles, données, sujet principal).
+- Ne cite jamais de balises techniques, de noms de menus ou de fenêtres système.
+- Ne répète JAMAIS de phrases méta ou d'instructions du système comme "Analyzing the page...", "Je me focalise sur...". Entre immédiatement dans la synthèse du sujet !
+- AUCUNE ACTION : Pour une demande d'analyse, d'explication ou de résumé, "actions" DOIT ÊTRE STRICTEMENT VIDE ([]).
+- "nextPass" DOIT ÊTRE STRICTEMENT false.
+
+Format JSON strict :
+{{
+  "narration": "Synthèse détaillée et naturelle en français du contenu affiché...",
+  "actions": [],
+  "nextPass": false,
+  "quick_suggestions": ["Plus de détails", "Que puis-je faire d'autre ?"]
+}}
+
+Exemple :
+Demande : "Analyse l'écran et résume ce que fait la fenêtre en cours"
+{{
+  "narration": "La fenêtre active affiche le site web avec un article détaillé sur l'accessibilité numérique et les nouvelles technologies d'assistance.",
+  "actions": [],
+  "nextPass": false,
+  "quick_suggestions": ["Résumer les points clés", "Lire la suite"]
+}}
+"#
+        );
+    }
+
+    if !preset.supports_complex_commands && !is_summary_or_analysis {
         let apps_ctx = crate::app_resolver::get_detected_apps_prompt_context();
         return format!(
 r#"Tu es l'agent conversationnel et routeur Libertide ({lang_name}).
@@ -2550,6 +2653,7 @@ Commandes de routeur autorisées :
 - Ferme une application : {{"action": "close_app", "name": "nom"}}
 - Focus sur une fenêtre : {{"action": "focus_window", "title": "titre"}}
 - Cliquer sur un bouton ou contrôler une fenêtre : {{"action": "click_button", "button_name": "nom", "window": "titre_optionnel"}} ou {{"action": "click_element", "target_name": "nom", "window": "titre_optionnel"}} (ex: "Fermer", "Réduire", "Agrandir", "Valider", "OK")
+- Résumer ou analyser l'écran ou la fenêtre : {{"narration": "Résumé substantiel du rôle et du contenu de la fenêtre...", "actions": [], "nextPass": false}}
  - Schedule a task : {{"action": "schedule_prompt", "delay_seconds": 300, "prompt": "consigne", "label": "titre"}}
 - Sous-titres en direct : {{"action": "live_subtitles", "enabled": true|false}}
 - Verrouiller la session : {{"action": "lock_session"}}
@@ -2865,6 +2969,8 @@ Demande : "Ferme le programme qui ne répond plus"
     let header = format!(
 r#"Tu es l'agent d'exploration Libertide multiplateforme (Windows, macOS, Linux).
 LANGUE : Réponds toujours dans la langue de la consigne utilisateur (par défaut : {lang_name}).
+RÈGLE JSON STRICTE : N'utilise JAMAIS de guillemets simples ('...') pour délimiter les clés ou les chaînes JSON. Toutes les clés et chaînes doivent OBLIGATOIREMENT être entourées de guillemets doubles (\"...\").
+N'émets JAMAIS d'union de types ou de barres obliques (ex: 'left'|'right'). Choisis toujours une seule valeur concrète (ex: \"left\").
 
 Règle d'or : réponse directe prioritaire à la demande de l'utilisateur :
 - PRIORITÉ ABSOLUE À LA DEMANDE : L'intention et la consigne de l'utilisateur priment sur tout le reste. Réponds directement, fidèlement et sans détour à sa question.
@@ -2898,7 +3004,7 @@ Réponse strictement en un seul objet JSON (sans balises Markdown) :
     {{"action": "navigate_to_url", "url": "https://www.google.com/search?q=...", "target": "new_tab"}}
   ],
   "nextPass": true,
-  "quick_suggestions": ["...", "..."]
+  "quick_suggestions": ["Recherche associée", "Étape suivante"]
 }}
 
 Avec comme règles JSON :
@@ -3721,7 +3827,7 @@ Règles de gestion des processus et gestionnaire des tâches (tag HANDLE_WINDOWS
                 if !is_small {
                     prompt.push_str("- {\"action\": \"show_floating_card\", \"id\": \"analyse_page\", \"title\": \"Analyse\", \"card_type\": \"markdown\", \"data\": {\"text\": \"...\"}}\n");
                 }
-                prompt.push_str("- {\"action\": \"scroll\", \"direction\": \"down\"|\"up\", \"amount\": 1}\n");
+                prompt.push_str("- {\"action\": \"scroll\", \"direction\": \"down\", \"amount\": 1}\n");
             }
             CommandTag::NavigateInWebpage => {
                 prompt.push_str("- {\"action\": \"click_element\", \"target_name\": \"Écouter le direct\"}\n");
@@ -3777,7 +3883,7 @@ Règles de gestion des processus et gestionnaire des tâches (tag HANDLE_WINDOWS
                 prompt.push_str("- {\"action\": \"focus_window\", \"title\": \"Titre ou nom exact de la fenêtre\"}\n");
             }
             CommandTag::WindowManagementOrImmersion => {
-                prompt.push_str("- {\"action\": \"arrange_window\", \"title\": \"...\", \"position\": \"left\"|\"right\"|\"maximize\"}\n");
+                prompt.push_str("- {\"action\": \"arrange_window\", \"title\": \"...\", \"position\": \"left\"}\n");
                 prompt.push_str("- {\"action\": \"tile_windows\", \"layout\": \"split_horizontal\"|\"grid\", \"windows\": [...]}\n");
                 prompt.push_str("- {\"action\": \"activate_immersion\", \"apps\": [...], \"urls\": [...]}\n");
                 prompt.push_str("- {\"action\": \"deactivate_immersion\"}\n");
@@ -3785,7 +3891,7 @@ Règles de gestion des processus et gestionnaire des tâches (tag HANDLE_WINDOWS
             }
             CommandTag::ScreenReadingOrSummary => {
                 prompt.push_str("- {\"action\": \"read_editor_content\", \"window\": null, \"target\": null}\n");
-                prompt.push_str("- {\"action\": \"scroll\", \"direction\": \"down\"|\"up\", \"amount\": 1}\n");
+                prompt.push_str("- {\"action\": \"scroll\", \"direction\": \"down\", \"amount\": 1}\n");
             }
             CommandTag::ScheduleTask => {
                 prompt.push_str("- {\"action\": \"schedule_prompt\", \"delay_seconds\": 300, \"prompt\": \"consigne à exécuter\", \"label\": \"Nom du rappel\"}\n");
@@ -3972,9 +4078,19 @@ Règles de gestion des processus et gestionnaire des tâches (tag HANDLE_WINDOWS
         }
     }
 
-    let apps_ctx = crate::app_resolver::get_detected_apps_prompt_context();
-    if !apps_ctx.is_empty() && !prompt.contains("[Applications installées et détectées sur ce système]") {
-        prompt.push_str(&apps_ctx);
+    let needs_apps_ctx = effective_tags.iter().any(|t| {
+        matches!(
+            t,
+            CommandTag::AppManagement
+                | CommandTag::SystemMaintenanceAndCleanup
+                | CommandTag::HandleWindowsProcesses
+        )
+    });
+    if needs_apps_ctx {
+        let apps_ctx = crate::app_resolver::get_detected_apps_prompt_context();
+        if !apps_ctx.is_empty() && !prompt.contains("[Applications installées et détectées sur ce système]") {
+            prompt.push_str(&apps_ctx);
+        }
     }
 
     prompt
@@ -4626,7 +4742,27 @@ fn sync_next_pass_fields(val: &mut serde_json::Value) {
 
 /// Purge les résidus d'hallucinations de type (|null) et normalise les chemins Windows dans le JSON brut
 fn sanitize_type_unions_and_paths(s: &str) -> String {
-    let cleaned = s
+    // Remplacement des schémas d'unions de type fréquents copiés par le modèle (ex: 'left'|'right'|...)
+    let mut cleaned = s
+        .replace("'left'|'right'|'maximize'", "'left'")
+        .replace("\"left\"|\"right\"|\"maximize\"", "\"left\"")
+        .replace("'left'|'right'", "'left'")
+        .replace("\"left\"|\"right\"", "\"left\"")
+        .replace("'left'|", "'left'")
+        .replace("\"left\"|", "\"left\"")
+        .replace("'down'|'up'|'top'|'bottom'", "'down'")
+        .replace("\"down\"|\"up\"|\"top\"|\"bottom\"", "\"down\"")
+        .replace("'down'|'up'", "'down'")
+        .replace("\"down\"|\"up\"", "\"down\"")
+        .replace("'down'|", "'down'")
+        .replace("\"down\"|", "\"down\"")
+        .replace("'up'|'down'", "'up'")
+        .replace("\"up\"|\"down\"", "\"up\"")
+        .replace("['...', '...']", "[\"Continuer\", \"Autre\"]")
+        .replace("['...']", "[\"Continuer\"]")
+        .replace("[\"...\", \"...\"]", "[\"Continuer\", \"Autre\"]")
+        .replace("[\"...\"]", "[\"Continuer\"]");
+    cleaned = cleaned
         .replace("\"|null", "\"")
         .replace("\" | null", "\"")
         .replace("\"| null", "\"")
@@ -4685,6 +4821,23 @@ fn convert_single_quoted_json(s: &str) -> String {
     let mut chars = s.chars().peekable();
     while let Some(c) = chars.next() {
         if c == '\'' {
+            let next_c = chars.peek().copied();
+            // Détection des clés JSON entre guillemets simples (ex: 'narration': ou 'action':)
+            let is_at_line_or_token_start = out.trim_end().ends_with(|ch: char| ch == '{' || ch == ',' || ch == '[' || ch == ':');
+            let is_followed_by_colon = if let Some(nc) = next_c {
+                nc.is_ascii_alphabetic()
+            } else {
+                false
+            };
+            if is_at_line_or_token_start && is_followed_by_colon {
+                out.push('"');
+                continue;
+            }
+            if next_c == Some(':') || next_c == Some(',') || next_c == Some('}') || next_c == Some(']') {
+                out.push('"');
+                continue;
+            }
+
             let prev_alphanumeric = out.ends_with(|ch: char| ch.is_alphanumeric());
             let next_alphanumeric = chars.peek().map_or(false, |ch| ch.is_alphanumeric());
             if prev_alphanumeric && next_alphanumeric {
@@ -5891,7 +6044,7 @@ impl LocalLlamaEngine {
             model_path.to_path_buf()
         };
 
-        let requested_gpu_layers = if is_compat_mode() || is_legacy_or_unsupported_gpu() {
+        let requested_gpu_layers = if is_compat_mode() || is_legacy_or_unsupported_gpu() || is_small_model_file(&abs_path) || is_small_model(get_active_preset()) {
             0
         } else {
             requested_gpu_layers
@@ -5910,7 +6063,12 @@ impl LocalLlamaEngine {
             let cache_guard = MODEL_CACHE.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(cache) = cache_guard.as_ref() {
                 if let Some(existing) = cache.get(&cache_key) {
-                    if existing.gpu_enabled || requested_gpu_layers == 0 || existing.gpu_layers >= requested_gpu_layers {
+                    let can_reuse = if requested_gpu_layers == 0 {
+                        !existing.gpu_enabled
+                    } else {
+                        existing.gpu_enabled && existing.gpu_layers >= requested_gpu_layers
+                    };
+                    if can_reuse {
                         println!(
                             "[Local Llama] Réutilisation de l'instance déjà en mémoire pour {:?} (GPU: {}, couches: {})",
                             path_buf.file_name().unwrap_or_default(),
@@ -6031,13 +6189,15 @@ impl LocalLlamaEngine {
             .ok()
             .and_then(|s| s.trim().parse::<u32>().ok())
             .unwrap_or(default_ctx);
-        // Micro-batch standard à 512 tokens : évite le goulet d'étranglement quadratique O(N^2) de 2048 tokens
-        let n_batch = 512;
+        // Micro-batch étendu sur GPU (2048) pour saturer les cœurs de calcul et accélérer le pré-remplissage
+        let n_batch = if self.gpu_enabled { 2048 } else { 512 };
         let num_cpus = std::thread::available_parallelism().map_or(4, |p| p.get());
         let threads = if let Ok(t_str) = std::env::var("LLAMA_THREADS") {
             t_str.trim().parse::<i32>().unwrap_or(4).clamp(1, 16)
         } else if self.gpu_enabled {
             (num_cpus / 2).clamp(2, 6) as i32
+        } else if is_compat_mode() {
+            (num_cpus / 2).clamp(2, 4) as i32
         } else {
             (num_cpus.saturating_sub(1)).clamp(2, 8) as i32
         };
@@ -6323,7 +6483,7 @@ impl LocalLlamaEngine {
             .ok()
             .and_then(|s| s.trim().parse::<u32>().ok())
             .unwrap_or(4096);
-        let n_batch = 512;
+        let n_batch = if self.gpu_enabled { 2048 } else { 512 };
         let num_cpus = std::thread::available_parallelism().map_or(4, |p| p.get());
         let threads = if let Ok(t_str) = std::env::var("LLAMA_THREADS") {
             t_str.trim().parse::<i32>().unwrap_or(4).clamp(1, 16)
@@ -6451,7 +6611,7 @@ impl LocalLlamaEngine {
             .ok()
             .and_then(|s| s.trim().parse::<u32>().ok())
             .unwrap_or(4096);
-        let n_batch = 512;
+        let n_batch = if self.gpu_enabled { 2048 } else { 512 };
         let num_cpus = std::thread::available_parallelism().map_or(4, |p| p.get());
         let threads = if let Ok(t_str) = std::env::var("LLAMA_THREADS") {
             t_str.trim().parse::<i32>().unwrap_or(4).clamp(1, 16)
@@ -6608,7 +6768,7 @@ impl LocalLlamaEngine {
             .ok()
             .and_then(|s| s.trim().parse::<u32>().ok())
             .unwrap_or(8192);
-        let n_batch = 512;
+        let n_batch = if self.gpu_enabled { 2048 } else { 512 };
         let num_cpus = std::thread::available_parallelism().map_or(4, |p| p.get());
         let threads = if let Ok(t_str) = std::env::var("LLAMA_THREADS") {
             t_str.trim().parse::<i32>().unwrap_or(4).clamp(1, 16)
@@ -6796,9 +6956,11 @@ impl LocalLlamaEngine {
         let prompt_text = format!(
             "Tu es le classifieur d'intention de Libertide.\n\
             Sélectionne 1 ou 2 tags dans la liste suivante correspondant à la demande.\n\
-            Règle : Pour toute demande d'action, d'outil, de diagnostic, d'analyse ou de tâche logicielle, choisis APP_MANAGEMENT.\n\
+            Règle : Pour lancer un logiciel ou ouvrir un outil, choisis APP_MANAGEMENT. Pour analyser ou résumer l'écran, une fenêtre ou une page web, choisis WEBPAGE_ANALYSIS ou SCREEN_READING_OR_SUMMARY.\n\
             Règle prioritaire de clic : Si la consigne demande de cliquer, appuyer ou sélectionner un bouton ou élément dans une fenêtre (ex: 'dans ccleaner, clique sur nettoyer et corriger', 'clique sur valider'), choisis impérativement CLICK_OR_NAVIGATE et FOCUS_WINDOW.\n\
             Exemples :\n\
+            - \"analyse l'écran et résume ce que fait la fenêtre en cours\" -> WEBPAGE_ANALYSIS, SCREEN_READING_OR_SUMMARY\n\
+            - \"analyse cette page web\" -> WEBPAGE_ANALYSIS\n\
             - \"ouvre spotify\" -> APP_MANAGEMENT\n\
             - \"dans ccleaner, clique sur nettoyer et corriger\" -> CLICK_OR_NAVIGATE, FOCUS_WINDOW\n\
             - \"analyse les performances de l'appli\" -> APP_MANAGEMENT\n\
@@ -7404,6 +7566,9 @@ pub fn run_local_llama_completion(
 
     let effective_system_prompt = if is_specialized_task {
         system_prompt.trim().to_string()
+    } else if is_small {
+        let (_, lang_name) = crate::locale::get_system_locale_language();
+        build_routed_system_prompt(&tags, &lang_name)
     } else if system_prompt.contains("Tu es l'agent d'exploration Libertide") {
         system_prompt.trim().to_string()
     } else {
@@ -7437,6 +7602,8 @@ pub fn run_local_llama_completion(
     let dynamic_bytes = available_user_tokens * 3;
     let user_byte_budget = if has_attached_content {
         dynamic_bytes.min(24000)
+    } else if is_compat_mode() {
+        dynamic_bytes.min(4000)
     } else if is_small {
         dynamic_bytes.min(12000)
     } else {
@@ -7611,13 +7778,25 @@ pub fn run_local_llama_completion(
         prefill_arg,
     )?;
 
-    if !preset.supports_complex_commands {
+    if !preset.supports_complex_commands || is_small {
         if let Ok(mut current_val) = serde_json::from_str::<serde_json::Value>(&res) {
             if let Some(obj) = current_val.as_object_mut() {
                 obj.insert("nextPass".to_string(), serde_json::Value::Bool(false));
                 obj.insert("next_pass".to_string(), serde_json::Value::Bool(false));
                 obj.insert("next_passes".to_string(), serde_json::json!(0));
                 if let Some(actions_arr) = obj.get_mut("actions").and_then(|a| a.as_array_mut()) {
+                    let goal_lower = clean_goal.to_lowercase();
+                    let is_pure_analysis = (tags.contains(&CommandTag::ScreenReadingOrSummary)
+                        || tags.contains(&CommandTag::WebpageAnalysis)
+                        || tags.contains(&CommandTag::DocumentAndFileAnalysis))
+                        && !goal_lower.contains("clique")
+                        && !goal_lower.contains("ferme")
+                        && !goal_lower.contains("redui")
+                        && !goal_lower.contains("ouvre")
+                        && !goal_lower.contains("lance");
+                    if is_pure_analysis {
+                        actions_arr.clear();
+                    }
                     actions_arr.retain(|act| {
                         let act_name = act.get("action").and_then(|a| a.as_str()).unwrap_or("");
                         !matches!(

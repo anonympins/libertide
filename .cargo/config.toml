@@ -9,8 +9,8 @@ run-vulkan = "run --features vulkan,directml"
 build-vulkan = "build --release --features vulkan,directml"
 
 # Variante compatibilité (processeur ancien CPU pur, sans AVX, AVX2, FMA ni F16C)
-run-compat = "run --config target.'cfg(all())'.rustflags=[\"-C\",\"target-cpu=x86-64\",\"-C\",\"target-feature=-avx,-avx2,-fma,-f16c,-sse4.1,-sse4.2\"]"
-build-compat = "build --release --config target.'cfg(all())'.rustflags=[\"-C\",\"target-cpu=x86-64\",\"-C\",\"target-feature=-avx,-avx2,-fma,-f16c,-sse4.1,-sse4.2\"]"
+run-compat = "run --features compat --config target.'cfg(all())'.rustflags=[\"-C\",\"target-cpu=x86-64\",\"-C\",\"target-feature=-avx,-avx2,-fma,-f16c,-sse4.1,-sse4.2\"]"
+build-compat = "build --release --features compat --config target.'cfg(all())'.rustflags=[\"-C\",\"target-cpu=x86-64\",\"-C\",\"target-feature=-avx,-avx2,-fma,-f16c,-sse4.1,-sse4.2\"]"
 
 # Raccourcis de vérification rapide
 check-vulkan = "check --features vulkan,directml"

@@ -348,6 +348,12 @@ impl OverlayApp {
             ctx_clone.request_repaint();
         });
 
+        if let Some(wgpu_render_state) = &cc.wgpu_render_state {
+            wgpu_render_state.device.on_uncaptured_error(Box::new(|err| {
+                eprintln!("[WGPU] Erreur de validation de surface interceptée (non bloquante) : {err}");
+            }));
+        }
+
         let macros = load_macros();
         load_keybindings();
         let long_press_ms = std::env::var("SWITCH_LONG_PRESS_MS")
@@ -1409,6 +1415,7 @@ impl eframe::App for OverlayApp {
 
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
+        self.restore_window_if_minimized(&ctx);
         crate::keyboard_hook::apply_egui_key_remaps(&ctx);
         ctx.set_zoom_factor(self.zoom_factor);
 
@@ -1795,6 +1802,8 @@ fn spawn_event_wake_watcher(
                          | AgentEvent::ReminderTriggered { .. }
                          | AgentEvent::TranscriptionPartial(_)
                          | AgentEvent::BargeInTriggered
+                         | AgentEvent::ActionCompleted { .. }
+                         | AgentEvent::AllActionsCompleted
                  );
 
                 if should_wake {
@@ -1848,12 +1857,19 @@ fn run_overlay_gui(
         viewport = viewport.with_icon(Arc::new(icon));
     }
 
+    let mut wgpu_options = egui_wgpu::WgpuConfiguration::default();
+    wgpu_options.on_surface_error = std::sync::Arc::new(|err| {
+        eprintln!("[WGPU] Erreur de surface ignorée : {:?}", err);
+        egui_wgpu::SurfaceErrorAction::SkipFrame
+    });
+
     let native_options = eframe::NativeOptions {
         renderer: if local_llm::is_compat_mode() {
             eframe::Renderer::Wgpu
         } else {
             eframe::Renderer::Glow
         },
+        wgpu_options,
         viewport,
         ..Default::default()
     };
