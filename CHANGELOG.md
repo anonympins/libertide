@@ -3,6 +3,38 @@
 All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
+## [1.0.1] - 2026-12-20
+
+### 🎯 Tag ClickOrNavigate et délégation de navigation d'écran (`local_llm.rs`)
+- **Introduction du tag `CommandTag::ClickOrNavigate`** :
+  - Prise en charge dédiée pour prioriser les clics et actions sur les contrôles d'interface sur les simples ouvertures d'applications ou nettoyages.
+  - Délégation automatique vers le planificateur de navigation d'écran (`plan_screen_navigation`) dès que l'intention comporte une action d'interaction sur l'écran.
+
+
+### ⚡ Mode compatibilité 100% CPU et préchauffage en mémoire (`local_llm.rs`, `main.rs`, `rust-windows.yml`, `Cargo.toml`)
+- **Exécution 100% CPU sans appel GPU/Vulkan** :
+  - Introduction de la feature `compat` et détection proactive `is_compat_mode` neutralisant l'allocation de couches VRAM (`0` couche GPU demandée) et court-circuitant les pilotes graphiques (`DISABLE_GPU=1`, `CUDA_VISIBLE_DEVICES="-1"`, `GGML_VULKAN_DEVICE="-1"`).
+  - Résolution des violations d'accès natives (`0xc0000005`, erreurs d'événement Windows 1000 et 1005) sur les composants GPU anciens ou non supportés.
+  - Installation d'un gestionnaire d'exception non gérée (`install_gpu_crash_watchdog`) consignant automatiquement `COMPAT=true` dans le profil pour basculer en mode CPU au redémarrage en cas d'anomalie de pilote.
+- **Préchauffage anticipé du modèle CPU (`warmup_cpu`)** :
+  - Exécution en tâche de fond d'une passe de préchauffage dès le démarrage pour charger physiquement les tenseurs du modèle GGUF en RAM et instancier les graphes de calcul GGML, éliminant les défauts de page (*page faults*) et la latence sur la première consigne utilisateur.
+  - Ajustement dynamique du parallélisme CPU sur les processeurs multi-cœurs.
+
+### 🖱️ Ajustement dynamique de la taille du pointeur (`commands.rs`, `local_llm.rs`)
+- **Contrôle d'accessibilité de la souris** :
+  - Ajout de l'action `set_cursor_size` (`up`, `down`, `min`, `max`, `reset`) pour agrandir ou réduire instantanément le curseur système sous Windows sans passer par des scripts tiers.
+  - Raccourci d'accessibilité `cursor_settings` pour ouvrir directement le panneau de configuration des pointeurs.
+
+### 🎨 Ergonomie visuelle par défaut et thème émeraude (`main.rs`, `theme.rs`)
+- **Amélioration du confort visuel initial** :
+  - Facteur de zoom et échelle de police par défaut ajustés à 135% (`1.35`) pour garantir une lisibilité optimale dès le premier lancement.
+  - Harmonisation des contrastes par défaut sur le thème vert émeraude.
+
+### 💻 Résolution sémantique des applications installées (`app_resolver.rs`, `local_llm.rs`)
+- **Découverte automatique et injection de contexte** :
+  - Intégration du module `app_resolver` répertoriant les logiciels présents sur le système (registre Windows, raccourcis du menu Démarrer, applications UWP et PATH) avec leurs mots-clés et descriptions fonctionnelles.
+  - Injection de la liste des applications détectées directement dans le prompt système du LLM, permettant à l'agent de déduire et lancer le bon exécutable selon le besoin exprimé (musique, retouche d'image, calcul, capture d'écran, prise de notes, etc.) sans dépendre de chemins codés en dur.
+
 ## [1.0.0] - 2026-12-19
 
 ### 📦 Vulkan and DirectML dynamic libraries packaging (`rust-windows.yml`, `Cargo.toml`)

@@ -296,9 +296,11 @@ impl WhisperEngine {
             }
         }
 
-        let use_gpu = std::env::var("WHISPER_USE_GPU")
-            .map(|v| v.trim() != "0" && !v.trim().eq_ignore_ascii_case("false"))
-            .unwrap_or(true);
+        let use_gpu = !crate::local_llm::is_compat_mode()
+            && !crate::local_llm::is_legacy_or_unsupported_gpu()
+            && std::env::var("WHISPER_USE_GPU")
+                .map(|v| v.trim() != "0" && !v.trim().eq_ignore_ascii_case("false"))
+                .unwrap_or(true);
 
         // 1. Tentative avec accélération GPU si demandée
         if use_gpu {

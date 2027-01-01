@@ -7,15 +7,26 @@ use std::os::windows::process::CommandExt;
 #[cfg(windows)]
 use windows::core::{w, Interface};
 #[cfg(windows)]
-use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
+use windows::Win32::Foundation::{HWND, LPARAM, POINT, RECT, WPARAM};
+#[cfg(not(windows))]
+use crate::ocr::HWND;
 #[cfg(windows)]
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     mouse_event, MOUSEEVENTF_WHEEL, VIRTUAL_KEY,
 };
 #[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
-    FindWindowW, GetForegroundWindow, GetWindowRect, PostMessageW,
-    SetCursorPos, ShowWindow, SW_MAXIMIZE, SW_MINIMIZE, WM_CLOSE,
+    AnimateWindow, FindWindowW, GetAncestor, GetForegroundWindow, GetWindowRect, IsIconic,
+    PostMessageW, SetCursorPos, ShowWindow, WindowFromPoint, AW_ACTIVATE, AW_BLEND, GA_ROOT,
+    SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, WM_CLOSE,
+};
+#[cfg(windows)]
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED,
+};
+#[cfg(windows)]
+use windows::Win32::UI::Accessibility::{
+    CUIAutomation, IUIAutomation, IUIAutomationElement, IUIAutomationInvokePattern,
 };
 
 use crate::ui::click_element;
@@ -26,6 +37,88 @@ use crate::fs_util::*;
 use crate::action_history::{undo_time_window, restore_latest_draft_text, save_draft_snapshot};
 use crate::types::{AgentAction};
 use crate::window_util::*;
+
+#[cfg(windows)]
+fn ensure_overlay_minimized_for_click(overlay_hwnd: HWND, minimized_flag: &mut bool) {
+    if !overlay_hwnd.0.is_null() && !unsafe { IsIconic(overlay_hwnd).as_bool() } {
+        println!("[Actions] Minimisation automatique de Libertide pour dégager la cible de clic.");
+        unsafe {
+            let _ = ShowWindow(overlay_hwnd, SW_MINIMIZE);
+        }
+        *minimized_flag = true;
+        // Temporisation pour laisser l'animation DWM de minimisation s'achever et libérer la zone d'écran
+        std::thread::sleep(Duration::from_millis(250));
+    }
+}
+
+#[cfg(windows)]
+fn restore_overlay_after_actions(overlay_hwnd: HWND) {
+    let hwnd = if !overlay_hwnd.0.is_null() {
+        overlay_hwnd
+    } else {
+        unsafe { FindWindowW(None, w!("Libertide overlay")).unwrap_or(HWND(std::ptr::null_mut())) }
+    };
+    if !hwnd.0.is_null() && unsafe { IsIconic(hwnd).as_bool() } {
+        // Laisser le temps à l'application cible de traiter le clic avant de restaurer Libertide
+        std::thread::sleep(Duration::from_millis(600));
+        println!("[Actions] Restauration animée de la fenêtre Libertide à la fin des actions.");
+        unsafe {
+            let _ = ShowWindow(hwnd, SW_RESTORE);
+            // Animation en fondu doux (AW_BLEND) pour réapparition élégante
+            let _ = AnimateWindow(hwnd, 180, AW_BLEND | AW_ACTIVATE);
+        }
+        force_foreground_window(hwnd);
+    }
+}
+
+#[cfg(not(windows))]
+#[allow(dead_code)]
+fn restore_overlay_after_actions(_overlay_hwnd: HWND) {}
+
+#[cfg(windows)]
+fn execute_robust_element_click(
+    click_x: i32,
+    click_y: i32,
+    fallback_hwnd: Option<HWND>,
+    elem_override: Option<&IUIAutomationElement>,
+    pattern_override: Option<&IUIAutomationInvokePattern>,
+) {
+    if let Some(hwnd) = fallback_hwnd {
+        if !hwnd.0.is_null() && !is_window_hung(hwnd) {
+            force_foreground_window(hwnd);
+            restore_if_iconic(hwnd);
+        }
+    }
+    let pt = POINT { x: click_x, y: click_y };
+    unsafe {
+        let target_child = WindowFromPoint(pt);
+        if !target_child.is_invalid() {
+            let root = GetAncestor(target_child, GA_ROOT);
+            let top_hwnd = if !root.is_invalid() { root } else { target_child };
+            if !top_hwnd.0.is_null() && !is_window_hung(top_hwnd) {
+                force_foreground_window(top_hwnd);
+                restore_if_iconic(top_hwnd);
+            }
+        }
+        let _ = SetCursorPos(click_x, click_y);
+    }
+    std::thread::sleep(Duration::from_millis(80));
+
+    let mut uia_elem = elem_override.cloned();
+    if uia_elem.is_none() {
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+        if let Ok(automation) = unsafe {
+            CoCreateInstance::<_, IUIAutomation>(&CUIAutomation, None, CLSCTX_INPROC_SERVER)
+        } {
+            if let Ok(elem) = unsafe { automation.ElementFromPoint(pt) } {
+                unsafe { let _ = elem.SetFocus(); }
+                uia_elem = Some(elem);
+            }
+        }
+    }
+    click_element(click_x, click_y, uia_elem.as_ref(), pattern_override);
+    std::thread::sleep(Duration::from_millis(120));
+}
 
 #[cfg(windows)]
 const CREATE_NEW_CONSOLE: u32 = 0x00000010;
@@ -226,8 +319,6 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
             matches!(
                 a,
                 AgentAction::NavigateToUrl { .. }
-                    | AgentAction::ClickElement { .. }
-                    | AgentAction::ClickButton { .. }
                     | AgentAction::ClickNumberedTarget { .. }
                     | AgentAction::Scroll { .. }
                     | AgentAction::ReplaceFieldText { .. }
@@ -379,6 +470,10 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
     let mut active_user_hwnd = get_active_or_best_window(&user_windows);
     let mut preferred_target_hwnd = newly_spawned_hwnd.or(active_user_hwnd);
     let mut click_executed_in_batch = false;
+    let mut overlay_auto_minimized = false;
+    let overlay_hwnd = unsafe {
+        FindWindowW(None, w!("Libertide overlay")).unwrap_or(HWND(std::ptr::null_mut()))
+    };
 
     for (idx, action) in actions.iter().enumerate() {
         if is_request_cancelled(request_id) {
@@ -389,9 +484,6 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
 
         // Réactualisation dynamique du premier plan réel entre chaque action
         let fg = unsafe { GetForegroundWindow() };
-        let overlay_hwnd = unsafe {
-            FindWindowW(None, w!("Libertide overlay")).unwrap_or(HWND(std::ptr::null_mut()))
-        };
         let current_pid = std::process::id();
         let (fg_pid, _) = get_window_process_info(fg);
         if !fg.0.is_null() && fg != overlay_hwnd && fg_pid != current_pid && !is_window_hung(fg) {
@@ -620,6 +712,14 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
                     continue;
                 }
                 click_executed_in_batch = true;
+                ensure_overlay_minimized_for_click(overlay_hwnd, &mut overlay_auto_minimized);
+                if overlay_auto_minimized {
+                    let fg_now = unsafe { GetForegroundWindow() };
+                    let (fg_pid, _) = get_window_process_info(fg_now);
+                    if !fg_now.0.is_null() && fg_now != overlay_hwnd && fg_pid != current_pid && !is_window_hung(fg_now) {
+                        active_user_hwnd = Some(fg_now);
+                    }
+                }
                 let cleaned_name = sanitize_target_name(target_name);
                 let effective_target = if !cleaned_name.is_empty() { cleaned_name.as_str() } else { target_name.as_str() };
                 let is_browser_target = is_address_bar_target(effective_target) || is_browser_chrome_target(effective_target);
@@ -654,7 +754,24 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
                     println!("[Actions] Clic sur l'élément [HWND {:?}] pour '{}' (nettoyé: '{}')", hwnd.0, target_name, effective_target);
                     force_foreground_window(hwnd);
                     restore_if_iconic(hwnd);
-                    std::thread::sleep(Duration::from_millis(80));
+                    std::thread::sleep(Duration::from_millis(150));
+
+                    let target_num_opt = effective_target
+                        .trim()
+                        .strip_prefix('#')
+                        .unwrap_or(effective_target.trim())
+                        .split_whitespace()
+                        .next()
+                        .and_then(|s| s.parse::<usize>().ok());
+                    if let Some(idx) = target_num_opt {
+                        let numbered = collect_numbered_targets_for_window(hwnd);
+                        if let Some(matched) = numbered.iter().find(|t| t.index == idx) {
+                            println!("[Actions] Élément ciblé par badge #{}: name='{}', clic en ({}, {})", idx, matched.name, matched.click_x, matched.click_y);
+                            execute_robust_element_click(matched.click_x, matched.click_y, Some(hwnd), None, None);
+                            feedback.push(format!("Clic effectué sur le badge #{} ('{}').", idx, matched.name));
+                            continue;
+                        }
+                    }
 
                     let mut elements = list_interactive_elements(hwnd);
                     if elements.is_empty() {
@@ -671,10 +788,27 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
                             continue;
                         }
                         println!("[Actions] Élément/lien trouvé : name='{}', id='{}', type='{}', clic en ({}, {})", elem.name, elem.automation_id, elem.localized_type, elem.click_x, elem.click_y);
-                        unsafe { let _ = elem.element.SetFocus(); }
-                        click_element(elem.click_x, elem.click_y, Some(&elem.element), elem.pattern.as_ref());
+                        execute_robust_element_click(elem.click_x, elem.click_y, Some(hwnd), Some(&elem.element), elem.pattern.as_ref());
                         feedback.push(format!("Clic effectué sur l'élément '{}'.", effective_target));
                     } else {
+                        // Repli OCR : recherche dans les cibles visuelles extraites par OCR
+                        let numbered = collect_numbered_targets_for_window(hwnd);
+                        let e_clean = effective_target.to_lowercase();
+                        let ocr_match = numbered.iter().find(|t| {
+                            let t_clean = t.name.trim().to_lowercase();
+                            if t_clean.is_empty() {
+                                return false;
+                            }
+                            if t_clean == e_clean || t_clean.contains(&e_clean) {
+                                return true;
+                            }
+                            t_clean.len() >= 4 && (e_clean.starts_with(&t_clean) || t_clean.len() * 10 >= e_clean.len() * 7) && e_clean.contains(&t_clean)
+                        });
+                        if let Some(target) = ocr_match {
+                            println!("[Actions] Élément trouvé via OCR : name='{}', clic en ({}, {})", target.name, target.click_x, target.click_y);
+                            execute_robust_element_click(target.click_x, target.click_y, Some(hwnd), None, None);
+                            feedback.push(format!("Clic effectué sur l'élément '{}' (détecté par OCR).", target.name));
+                        } else {
                         // Repli : vérifier si l'élément se trouve dans une notification active
                         let mut found_toast = None;
                         for (w_h, w_t) in &user_windows {
@@ -687,13 +821,39 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
                             }
                         }
                         if let Some((toast_hwnd, elem)) = found_toast {
-                            force_foreground_window(toast_hwnd);
-                            unsafe { let _ = elem.element.SetFocus(); }
-                            click_element(elem.click_x, elem.click_y, Some(&elem.element), elem.pattern.as_ref());
+                            execute_robust_element_click(elem.click_x, elem.click_y, Some(toast_hwnd), Some(&elem.element), elem.pattern.as_ref());
                             feedback.push(format!("Clic effectué sur l'élément '{}' (Notification).", effective_target));
                         } else {
+                            // Repli : si aucune fenêtre explicite n'a été spécifiée, vérifier les autres fenêtres ouvertes
+                            let mut alt_window_target = None;
+                            if window.as_deref().map_or(true, |w| w.trim().is_empty()) {
+                                for &(other_h, ref other_title) in &user_windows {
+                                    if other_h != hwnd && !is_window_hung(other_h) {
+                                        let other_elements = list_interactive_elements(other_h);
+                                        if let Some(elem) = find_best_element(&other_elements, effective_target) {
+                                            alt_window_target = Some((other_h, other_title.clone(), elem.click_x, elem.click_y, Some(elem.element.clone()), elem.pattern.clone()));
+                                            break;
+                                        }
+                                        let other_numbered = collect_numbered_targets_for_window(other_h);
+                                        if let Some(t) = other_numbered.iter().find(|t| {
+                                            let tc = t.name.trim().to_lowercase();
+                                            !tc.is_empty() && (tc == e_clean || tc.contains(&e_clean) || e_clean.contains(&tc))
+                                        }) {
+                                            alt_window_target = Some((other_h, other_title.clone(), t.click_x, t.click_y, None, None));
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            if let Some((alt_h, alt_title, cx, cy, elem_opt, pat_opt)) = alt_window_target {
+                                println!("[Actions] Élément trouvé dans la fenêtre '{}' [HWND {:?}], basculement et clic en ({}, {})", alt_title, alt_h.0, cx, cy);
+                                execute_robust_element_click(cx, cy, Some(alt_h), elem_opt.as_ref(), pat_opt.as_ref());
+                                feedback.push(format!("Clic effectué sur l'élément '{}' dans '{}'.", effective_target, alt_title));
+                            } else {
                             println!("[Actions] Aucun élément/lien correspondant trouvé pour '{}'", effective_target);
                             feedback.push(format!("Élément ou lien '{}' introuvable à l'écran.", effective_target));
+                        }
+                        }
                         }
                     }
                 }
@@ -812,6 +972,14 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
                     continue;
                 }
                 click_executed_in_batch = true;
+                ensure_overlay_minimized_for_click(overlay_hwnd, &mut overlay_auto_minimized);
+                if overlay_auto_minimized {
+                    let fg_now = unsafe { GetForegroundWindow() };
+                    let (fg_pid, _) = get_window_process_info(fg_now);
+                    if !fg_now.0.is_null() && fg_now != overlay_hwnd && fg_pid != current_pid && !is_window_hung(fg_now) {
+                        active_user_hwnd = Some(fg_now);
+                    }
+                }
                 let is_browser_target = is_browser_chrome_target(button_name);
                 let target_hwnd = match window.as_deref() {
                     Some(w) if !w.trim().is_empty() => {
@@ -834,7 +1002,24 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
                     println!("[Actions] Clic sur le bouton [HWND {:?}] pour '{}'", hwnd.0, button_name);
                     force_foreground_window(hwnd);
                     restore_if_iconic(hwnd);
-                    std::thread::sleep(Duration::from_millis(100));
+                    std::thread::sleep(Duration::from_millis(150));
+
+                    let target_num_opt = button_name
+                        .trim()
+                        .strip_prefix('#')
+                        .unwrap_or(button_name.trim())
+                        .split_whitespace()
+                        .next()
+                        .and_then(|s| s.parse::<usize>().ok());
+                    if let Some(idx) = target_num_opt {
+                        let numbered = collect_numbered_targets_for_window(hwnd);
+                        if let Some(matched) = numbered.iter().find(|t| t.index == idx) {
+                            println!("[Actions] Bouton ciblé par badge #{}: name='{}', clic en ({}, {})", idx, matched.name, matched.click_x, matched.click_y);
+                            execute_robust_element_click(matched.click_x, matched.click_y, Some(hwnd), None, None);
+                            feedback.push(format!("Clic effectué sur le badge #{} ('{}').", idx, matched.name));
+                            continue;
+                        }
+                    }
 
                     let mut elements = list_interactive_elements(hwnd);
                     if elements.is_empty() {
@@ -844,10 +1029,27 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
 
                     if let Some(elem) = find_best_button_element(&elements, button_name) {
                         println!("[Actions] Bouton trouvé : name='{}', id='{}', clic en ({}, {})", elem.name, elem.automation_id, elem.click_x, elem.click_y);
-                        unsafe { let _ = elem.element.SetFocus(); }
-                        click_element(elem.click_x, elem.click_y, Some(&elem.element), elem.pattern.as_ref());
+                        execute_robust_element_click(elem.click_x, elem.click_y, Some(hwnd), Some(&elem.element), elem.pattern.as_ref());
                         feedback.push(format!("Clic effectué sur '{}'.", button_name));
                     } else {
+                        // Repli OCR : recherche dans les cibles visuelles extraites par OCR
+                        let numbered = collect_numbered_targets_for_window(hwnd);
+                        let b_clean = button_name.trim().to_lowercase();
+                        let ocr_match = numbered.iter().find(|t| {
+                            let t_clean = t.name.trim().to_lowercase();
+                            if t_clean.is_empty() {
+                                return false;
+                            }
+                            if t_clean == b_clean || t_clean.contains(&b_clean) {
+                                return true;
+                            }
+                            t_clean.len() >= 4 && (b_clean.starts_with(&t_clean) || t_clean.len() * 10 >= b_clean.len() * 7) && b_clean.contains(&t_clean)
+                        });
+                        if let Some(target) = ocr_match {
+                            println!("[Actions] Bouton trouvé via OCR : name='{}', clic en ({}, {})", target.name, target.click_x, target.click_y);
+                            execute_robust_element_click(target.click_x, target.click_y, Some(hwnd), None, None);
+                            feedback.push(format!("Clic effectué sur le bouton '{}' (détecté par OCR).", target.name));
+                        } else {
                         // Repli : vérifier si le bouton se trouve dans une notification active
                         let mut found_toast = None;
                         for (w_h, w_t) in &user_windows {
@@ -860,13 +1062,39 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
                             }
                         }
                         if let Some((toast_hwnd, elem)) = found_toast {
-                            force_foreground_window(toast_hwnd);
-                            unsafe { let _ = elem.element.SetFocus(); }
-                            click_element(elem.click_x, elem.click_y, Some(&elem.element), elem.pattern.as_ref());
+                            execute_robust_element_click(elem.click_x, elem.click_y, Some(toast_hwnd), Some(&elem.element), elem.pattern.as_ref());
                             feedback.push(format!("Clic effectué sur le bouton '{}' de la notification.", button_name));
                         } else {
+                            // Repli : si aucune fenêtre explicite n'a été spécifiée, vérifier les autres fenêtres ouvertes
+                            let mut alt_window_target = None;
+                            if window.as_deref().map_or(true, |w| w.trim().is_empty()) {
+                                for &(other_h, ref other_title) in &user_windows {
+                                    if other_h != hwnd && !is_window_hung(other_h) {
+                                        let other_elements = list_interactive_elements(other_h);
+                                        if let Some(elem) = find_best_button_element(&other_elements, button_name) {
+                                            alt_window_target = Some((other_h, other_title.clone(), elem.click_x, elem.click_y, Some(elem.element.clone()), elem.pattern.clone()));
+                                            break;
+                                        }
+                                        let other_numbered = collect_numbered_targets_for_window(other_h);
+                                        if let Some(t) = other_numbered.iter().find(|t| {
+                                            let tc = t.name.trim().to_lowercase();
+                                            !tc.is_empty() && (tc == b_clean || tc.contains(&b_clean) || b_clean.contains(&tc))
+                                        }) {
+                                            alt_window_target = Some((other_h, other_title.clone(), t.click_x, t.click_y, None, None));
+                                            break;
+                                        }
+                                    }
+                                }
+                            }
+                            if let Some((alt_h, alt_title, cx, cy, elem_opt, pat_opt)) = alt_window_target {
+                                println!("[Actions] Bouton trouvé dans la fenêtre '{}' [HWND {:?}], basculement et clic en ({}, {})", alt_title, alt_h.0, cx, cy);
+                                execute_robust_element_click(cx, cy, Some(alt_h), elem_opt.as_ref(), pat_opt.as_ref());
+                                feedback.push(format!("Clic effectué sur le bouton '{}' dans '{}'.", button_name, alt_title));
+                            } else {
                             println!("[Actions] Aucun bouton correspondant trouvé pour '{}'", button_name);
                             feedback.push(format!("Bouton '{}' introuvable à l'écran.", button_name));
+                        }
+                        }
                         }
                     }
                 }
@@ -1722,7 +1950,15 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
             }
             AgentAction::ArrangeWindow { title, position } => {
                 let targets = find_windows_matching(title, &user_windows, preferred_target_hwnd);
-                if let Some(&hwnd) = targets.first() {
+                let resolved_hwnd = targets.first().copied().or_else(|| {
+                    if title.to_lowercase().contains("libertide") {
+                        let h = unsafe { FindWindowW(None, w!("Libertide overlay")).unwrap_or(HWND(std::ptr::null_mut())) };
+                        if !h.0.is_null() { Some(h) } else { None }
+                    } else {
+                        None
+                    }
+                });
+                if let Some(hwnd) = resolved_hwnd {
                     let pos = position.to_lowercase();
                     let p = pos.trim();
                     let is_right = p == "right" || p == "right_half" || p == "droite" || p == "droit" || p.contains("droit") || p.ends_with("right");
@@ -2934,7 +3170,42 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
                     continue;
                 }
                 click_executed_in_batch = true;
-                feedback.push(format!("Clic sur le badge numéro {index} déclenché."));
+                ensure_overlay_minimized_for_click(overlay_hwnd, &mut overlay_auto_minimized);
+                if overlay_auto_minimized {
+                    let fg_now = unsafe { GetForegroundWindow() };
+                    let (fg_pid, _) = get_window_process_info(fg_now);
+                    if !fg_now.0.is_null() && fg_now != overlay_hwnd && fg_pid != current_pid && !is_window_hung(fg_now) {
+                        active_user_hwnd = Some(fg_now);
+                    }
+                }
+                let target_hwnd = preferred_target_hwnd.or(active_user_hwnd);
+                let mut clicked = false;
+                if let Some(hwnd) = target_hwnd {
+                    let targets = collect_numbered_targets_for_window(hwnd);
+                    if let Some(matched) = targets.iter().find(|t| t.index == *index) {
+                        println!("[Actions] Clic sur le badge #{} : name='{}', clic en ({}, {})", index, matched.name, matched.click_x, matched.click_y);
+                        execute_robust_element_click(matched.click_x, matched.click_y, Some(hwnd), None, None);
+                        feedback.push(format!("Clic effectué sur le contrôle #{} ('{}').", index, matched.name));
+                        clicked = true;
+                    }
+                }
+                if !clicked {
+                    for &(other_h, ref other_title) in &user_windows {
+                        if !is_window_hung(other_h) {
+                            let targets = collect_numbered_targets_for_window(other_h);
+                            if let Some(matched) = targets.iter().find(|t| t.index == *index) {
+                                println!("[Actions] Clic sur le badge #{} dans '{}' : name='{}', clic en ({}, {})", index, other_title, matched.name, matched.click_x, matched.click_y);
+                                execute_robust_element_click(matched.click_x, matched.click_y, Some(other_h), None, None);
+                                feedback.push(format!("Clic effectué sur le contrôle #{} ('{}') dans '{}'.", index, matched.name, other_title));
+                                clicked = true;
+                                break;
+                            }
+                        }
+                    }
+                }
+                if !clicked {
+                    feedback.push(format!("Badge numéro {index} introuvable à l'écran."));
+                }
             }
             AgentAction::LiveSubtitles { target_window, enabled } => {
                 if *enabled {
@@ -2985,6 +3256,10 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
             AgentAction::SaveWorkspaceLayout { .. } => {}
             AgentAction::RestoreWorkspaceLayout { .. } => {}
         }
+    }
+
+    if overlay_auto_minimized {
+        restore_overlay_after_actions(overlay_hwnd);
     }
 
     if feedback.is_empty() {
@@ -3076,8 +3351,6 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
             matches!(
                 a,
                 AgentAction::NavigateToUrl { .. }
-                    | AgentAction::ClickElement { .. }
-                    | AgentAction::ClickButton { .. }
                     | AgentAction::ClickNumberedTarget { .. }
                     | AgentAction::Scroll { .. }
                     | AgentAction::WriteText { .. }

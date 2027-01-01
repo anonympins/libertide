@@ -1849,7 +1849,11 @@ fn run_overlay_gui(
     }
 
     let native_options = eframe::NativeOptions {
-        renderer: eframe::Renderer::Glow,
+        renderer: if local_llm::is_compat_mode() {
+            eframe::Renderer::Wgpu
+        } else {
+            eframe::Renderer::Glow
+        },
         viewport,
         ..Default::default()
     };
@@ -1938,6 +1942,7 @@ fn main() -> eframe::Result<()> {
     local_llm::apply_compat_env_overrides();
     fix_startup_working_directory();
     logger::init_file_logger();
+    app_resolver::init_app_resolver_background();
     crate::fs_util::init_secure_profile();
     load_keybindings();
     crate::autostart::register_vault_file_association();
@@ -1967,9 +1972,11 @@ fn main() -> eframe::Result<()> {
     updater::spawn_background_update_check(event_tx.clone());
 
     // Préchargement asynchrone du modèle de complétion ONNX pour le clavier virtuel
-    {
+    if local_llm::is_avx_supported() {
         let event_tx_kb = event_tx.clone();
         virtual_keyboard::init_keyboard_model_async(event_tx_kb);
+    } else {
+        println!("[Main] Processeur sans AVX détecté : fonctionnalités ONNX désactivées pour prévenir les crashs.");
     }
 
     if llm_config.provider == LlmProvider::Local || local_llm::is_compat_mode() {

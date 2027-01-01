@@ -90,10 +90,21 @@ jobs:
         if: "!matrix.use_vulkan"
         shell: pwsh
         run: |
+          Add-Content -Path $env:GITHUB_ENV -Value "GGML_AVX=OFF" -Encoding utf8
+          Add-Content -Path $env:GITHUB_ENV -Value "GGML_AVX2=OFF" -Encoding utf8
+          Add-Content -Path $env:GITHUB_ENV -Value "GGML_FMA=OFF" -Encoding utf8
+          Add-Content -Path $env:GITHUB_ENV -Value "GGML_F16C=OFF" -Encoding utf8
           Add-Content -Path $env:GITHUB_ENV -Value "CMAKE_GGML_AVX=OFF" -Encoding utf8
           Add-Content -Path $env:GITHUB_ENV -Value "CMAKE_GGML_AVX2=OFF" -Encoding utf8
           Add-Content -Path $env:GITHUB_ENV -Value "CMAKE_GGML_FMA=OFF" -Encoding utf8
           Add-Content -Path $env:GITHUB_ENV -Value "CMAKE_GGML_F16C=OFF" -Encoding utf8
+          Add-Content -Path $env:GITHUB_ENV -Value "LLAMA_AVX=OFF" -Encoding utf8
+          Add-Content -Path $env:GITHUB_ENV -Value "LLAMA_AVX2=OFF" -Encoding utf8
+          Add-Content -Path $env:GITHUB_ENV -Value "LLAMA_FMA=OFF" -Encoding utf8
+          Add-Content -Path $env:GITHUB_ENV -Value "LLAMA_F16C=OFF" -Encoding utf8
+          Add-Content -Path $env:GITHUB_ENV -Value "WHISPER_NO_AVX=ON" -Encoding utf8
+          Add-Content -Path $env:GITHUB_ENV -Value "WHISPER_AVX=OFF" -Encoding utf8
+          Add-Content -Path $env:GITHUB_ENV -Value "WHISPER_AVX2=OFF" -Encoding utf8
           Add-Content -Path $env:GITHUB_ENV -Value "CMAKE_WHISPER_NO_AVX=ON" -Encoding utf8
           Add-Content -Path $env:GITHUB_ENV -Value "CMAKE_WHISPER_AVX=OFF" -Encoding utf8
           Add-Content -Path $env:GITHUB_ENV -Value "CMAKE_WHISPER_AVX2=OFF" -Encoding utf8
@@ -288,7 +299,7 @@ jobs:
             Remove-Item -Force "dist/app/DirectML.dll" -ErrorAction SilentlyContinue
 
             Write-Host "Installation de onnxruntime.dll compatible CPU legacy (sans AVX)..."
-            $ortZipUrl = "https://github.com/microsoft/onnxruntime/releases/download/v1.15.1/onnxruntime-win-x64-1.15.1.zip"
+            $ortZipUrl = "https://github.com/microsoft/onnxruntime/releases/download/v1.19.2/onnxruntime-win-x64-1.19.2.zip"
             $ortZip = "$env:TEMP\ort_legacy.zip"
             $ortExtract = "$env:TEMP\ort_legacy"
             Invoke-WebRequest -Uri $ortZipUrl -OutFile $ortZip
