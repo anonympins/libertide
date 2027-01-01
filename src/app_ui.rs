@@ -162,11 +162,24 @@ pub fn render_attached_image_preview(ui: &mut egui::Ui, path: &std::path::Path, 
                             .corner_radius(egui::CornerRadius::same(5))
                         };
 
+                        let photos_tooltip = {
+                            let tr = t!("ui.img_btn_photos_tooltip").to_string();
+                            if tr.is_empty() || tr == "ui.img_btn_photos_tooltip" {
+                                "Ouvrir dans Photos".to_string()
+                            } else {
+                                tr
+                            }
+                        };
                         if ui.add(mk_icon_btn("✂"))
-                            .on_hover_text(t!("ui.img_btn_crop_tooltip"))
+                            .on_hover_text(photos_tooltip)
                             .clicked()
                         {
-                            clicked_consigne = Some(t!("ui.img_btn_crop_prompt").to_string());
+                            let clean_uri = format!("ms-photos:viewer?fileName={}", path.to_string_lossy().replace('\\', "/"));
+                            if !crate::overlay::open_url_or_protocol(&clean_uri) {
+                                let _ = crate::fs_util::open_path_with_default_app(&path.to_string_lossy());
+                            }
+                            crate::overlay::play_earcon(crate::overlay::Earcon::Success);
+                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                         }
 
                         if ui.add(mk_icon_btn("✨"))
@@ -202,26 +215,6 @@ pub fn render_attached_image_preview(ui: &mut egui::Ui, path: &std::path::Path, 
                             .clicked()
                         {
                             clicked_consigne = Some(t!("ui.img_btn_flip_prompt").to_string());
-                        }
-
-                        let photos_tooltip = {
-                            let tr = t!("ui.img_btn_photos_tooltip").to_string();
-                            if tr.is_empty() || tr == "ui.img_btn_photos_tooltip" {
-                                "Ouvrir dans Photos".to_string()
-                            } else {
-                                tr
-                            }
-                        };
-                        if ui.add(mk_icon_btn("🖼"))
-                            .on_hover_text(photos_tooltip)
-                            .clicked()
-                        {
-                            let clean_uri = format!("ms-photos:viewer?fileName={}", path.to_string_lossy().replace('\\', "/"));
-                            if !crate::overlay::open_url_or_protocol(&clean_uri) {
-                                let _ = crate::fs_util::open_path_with_default_app(&path.to_string_lossy());
-                            }
-                            crate::overlay::play_earcon(crate::overlay::Earcon::Success);
-                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                         }
                     });
                 });
@@ -3390,11 +3383,11 @@ impl OverlayApp {
                                     })
                                 });
                                 let analyze_btn_hit = analyze_resp.clicked() || analyze_dwell || is_analyze_key;
-                                let enter_with_text = enter_hit && !self.input_text.trim().is_empty();
+                                let enter_with_content = enter_hit && (!self.input_text.trim().is_empty() || self.attached_file_path.is_some());
 
-                                if analyze_btn_hit || enter_with_text {
+                                if analyze_btn_hit || enter_with_content {
                                     let typed_raw = std::mem::take(&mut self.input_text).trim().to_string();
-                                    let prompt_raw = if analyze_btn_hit && typed_raw.is_empty() {
+                                    let prompt_raw = if typed_raw.is_empty() {
                                         if self.attached_file_path.is_some() {
                                             String::new()
                                         } else {
@@ -3925,10 +3918,44 @@ impl OverlayApp {
         if let Some(ref attached) = attached_opt {
             let path_str = attached.to_string_lossy();
             crate::fs_util::set_last_attached_image_path(Some(attached.clone()));
+
+            if prompt_raw.trim().is_empty() {
+                play_earcon(Earcon::Success);
+                let clean_uri = format!("ms-photos:viewer?fileName={}", path_str.replace('\\', "/"));
+                let quick_suggestions = if is_image_path(attached) {
+                    vec![
+                        QuickSuggestionItem::Text(format!("[Ouvrir dans Photos]({clean_uri})")),
+                        QuickSuggestionItem::Text("Décris cette image".to_string()),
+                        QuickSuggestionItem::Text("Extrais le texte de cette image".to_string()),
+                    ]
+                } else if attached.is_dir() {
+                    let dname = attached.file_name().and_then(|n| n.to_str()).unwrap_or("dossier");
+                    vec![
+                        QuickSuggestionItem::Text(format!("Analyse et explore le dossier « {dname} »")),
+                    ]
+                } else {
+                    let fname = attached.file_name().and_then(|n| n.to_str()).unwrap_or("document");
+                    vec![
+                        QuickSuggestionItem::Text(format!("Analyse et décris ce fichier ({fname})")),
+                    ]
+                };
+
+                self.chat_history.push(ChatEntry {
+                    role: ChatRole::User,
+                    text: String::new(),
+                    timestamp: current_time_str(),
+                    quick_suggestions,
+                    screen_size_kb: None,
+                    attached_file: attached_opt,
+                });
+                self.status = AgentStatus::Idle;
+                return;
+            }
+
             let is_default_screen = display_text == t!("commands.analyze_screen_prompt").to_string()
                 || display_text.eq_ignore_ascii_case("analyse l'écran")
                 || display_text.eq_ignore_ascii_case("analyze the screen");
-            if display_text.is_empty() || is_default_screen {
+            if is_default_screen {
                 display_text = if attached.is_dir() {
                     let dname = attached.file_name().and_then(|n| n.to_str()).unwrap_or("dossier");
                     format!("Analyse et explore le dossier de code/recherche « {dname} »")
