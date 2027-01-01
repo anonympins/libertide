@@ -349,7 +349,7 @@ impl OverlayApp {
         });
 
         if let Some(wgpu_render_state) = &cc.wgpu_render_state {
-            wgpu_render_state.device.on_uncaptured_error(Box::new(|err| {
+            wgpu_render_state.device.on_uncaptured_error(Arc::new(|err| {
                 eprintln!("[WGPU] Erreur de validation de surface interceptée (non bloquante) : {err}");
             }));
         }
@@ -1314,6 +1314,7 @@ impl OverlayApp {
     }
 
     pub fn restore_window_if_minimized(&mut self, ctx: &egui::Context) {
+        #[allow(unused_mut)]
         let mut is_min = ctx.input(|i| i.viewport().minimized.unwrap_or(false));
         #[cfg(windows)]
         {
@@ -1802,8 +1803,6 @@ fn spawn_event_wake_watcher(
                          | AgentEvent::ReminderTriggered { .. }
                          | AgentEvent::TranscriptionPartial(_)
                          | AgentEvent::BargeInTriggered
-                         | AgentEvent::ActionCompleted { .. }
-                         | AgentEvent::AllActionsCompleted
                  );
 
                 if should_wake {
@@ -1857,10 +1856,10 @@ fn run_overlay_gui(
         viewport = viewport.with_icon(Arc::new(icon));
     }
 
-    let mut wgpu_options = egui_wgpu::WgpuConfiguration::default();
+    let mut wgpu_options = eframe::egui_wgpu::WgpuConfiguration::default();
     wgpu_options.on_surface_error = std::sync::Arc::new(|err| {
         eprintln!("[WGPU] Erreur de surface ignorée : {:?}", err);
-        egui_wgpu::SurfaceErrorAction::SkipFrame
+        eframe::egui_wgpu::SurfaceErrorAction::SkipFrame
     });
 
     let native_options = eframe::NativeOptions {
