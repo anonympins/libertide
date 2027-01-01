@@ -2203,43 +2203,65 @@
             return true;
         }
 
+        // Détection des processeurs anciens (2 cœurs ou moins : Core 2 Duo, Pentium Dual-Core, Athlon 64 X2)
+        if (navigator.hardwareConcurrency && navigator.hardwareConcurrency <= 2) {
+            return true;
+        }
+
         try {
             const canvas = document.createElement('canvas');
             const gl = canvas.getContext('webgl') || canvas.getContext('experimental-webgl');
             if (!gl) return true;
 
+            // GPU ancien limité au pipeline DirectX 9/10 (textures limitées à moins de 8192px)
+            const maxTexSize = gl.getParameter(gl.MAX_TEXTURE_SIZE) || 0;
+            if (maxTexSize > 0 && maxTexSize < 8192) {
+                return true;
+            }
+
             const debugInfo = gl.getExtension('WEBGL_debug_renderer_info');
             if (debugInfo) {
                 const renderer = (gl.getParameter(debugInfo.UNMASKED_RENDERER_WEBGL) || '').toLowerCase();
 
-                // Direct3D 9 / anciens shaders
-                if (/direct3d\s*9|d3d9|vs_[234]_\d|ps_[234]_\d/i.test(renderer)) {
+                // Processeurs anciens sans AVX/AVX2 exposés dans les pilotes logiciels ou ANGLE
+                if (/core\(tm\)2|pentium|celeron|athlon|phenom|sempron|turion|atom/i.test(renderer)) {
                     return true;
                 }
 
-                // Rasterizers logiciels
+                // Direct3D 9 / 10 / anciens shaders non compatibles Vulkan / Direct3D 12
+                if (/direct3d\s*(9|10)|d3d9|d3d10|vs_[234]_\d|ps_[234]_\d/i.test(renderer)) {
+                    return true;
+                }
+
+                // Rasterizers logiciels (absence totale de GPU matériel fonctionnel)
                 if (/swiftshader|llvmpipe|softpipe|basic render driver|microsoft basic/i.test(renderer)) {
                     return true;
                 }
 
-                // Anciennes puces Intel (GMA, HD Graphics 2000 à 4600, Atom / Bay Trail / Braswell)
+                // Anciennes puces Intel sans support Vulkan (GMA, HD Graphics 1ère gén, 2000 à 5200, Atom, Bay Trail, Braswell)
                 if (/gma|express chipset/i.test(renderer)) {
                     return true;
                 }
-                if (/intel.*hd graphics\s*(2000|2500|3000|4000|4200|4400|4600|p3000|p4000)/i.test(renderer)) {
+                if (/intel.*hd graphics(\s*(2000|2500|3000|4000|4200|4400|4600|5000|5100|5200|p3000|p4000))?(\b|$)/i.test(renderer)) {
                     return true;
                 }
-                if (/intel.*(bay trail|braswell|cherry trail|clover trail|cedar trail|poulsbo)/i.test(renderer)) {
-                    return true;
-                }
-
-                // Anciennes cartes Nvidia (GeForce 8/9, GT 200 à 600, GT 710/720 sans DX12)
-                if (/geforce\s*(8\d00|9\d00|g?t\s*[123]\d0|gt\s*4\d0|gt\s*5\d0|gt\s*6[123]0|gt\s*7[12]0)/i.test(renderer)) {
+                if (/intel.*(bay trail|braswell|cherry trail|clover trail|cedar trail|poulsbo|pineview|silverthorne)/i.test(renderer)) {
                     return true;
                 }
 
-                // Anciennes cartes AMD / ATI Radeon HD (HD 2000 à HD 6000)
-                if (/radeon\s*hd\s*[23456]\d{3}/i.test(renderer) || /ati mobility radeon/i.test(renderer)) {
+                // Cartes Nvidia sans Vulkan (GeForce 8/9, GT/GTX 100 à 600, GT 710/720/730 Fermi, Quadro FX)
+                if (/geforce\s*(8\d00|9\d00|g?t\s*[123]\d0|gt\s*4\d0|gt\s*5\d0|gt\s*6[123]0|gt\s*7[12]0|gtx\s*[245]\d0)/i.test(renderer)) {
+                    return true;
+                }
+                if (/nvs\s*\d+|quadro\s*(fx|\d00\b)/i.test(renderer)) {
+                    return true;
+                }
+
+                // Cartes AMD / ATI Radeon HD séries 2000 à 8000 et séries R sans Vulkan
+                if (/radeon\s*hd\s*[2-8]\d{3}/i.test(renderer) || /ati mobility|ati radeon|radeon\s*xpress/i.test(renderer)) {
+                    return true;
+                }
+                if (/radeon\s*(r[3579]\s*2\d0)/i.test(renderer)) {
                     return true;
                 }
             }
@@ -2265,7 +2287,8 @@
         if (navigator.gpu && detectOS().startsWith('windows')) {
             try {
                 const adapter = await navigator.gpu.requestAdapter();
-                if (!adapter && !isCompatRecommended) {
+                // Si aucun GPU DirectX12 / Vulkan matériel n'est détecté ou si seul un rasterizer de repli existe
+                if ((!adapter || adapter.isFallbackAdapter) && !isCompatRecommended) {
                     isCompatRecommended = true;
                     updateDownloadLinks();
                 }
