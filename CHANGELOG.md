@@ -5,6 +5,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [1.0.1] - 2026-12-20
 
+### 🎯 Tag ClickOrNavigate et délégation de navigation d'écran (`local_llm.rs`)
+- **Introduction du tag `CommandTag::ClickOrNavigate`** :
+  - Prise en charge dédiée pour prioriser les clics et actions sur les contrôles d'interface sur les simples ouvertures d'applications ou nettoyages.
+  - Délégation automatique vers le planificateur de navigation d'écran (`plan_screen_navigation`) dès que l'intention comporte une action d'interaction sur l'écran.
+
+
 ### ⚡ Mode compatibilité 100% CPU et préchauffage en mémoire (`local_llm.rs`, `main.rs`, `rust-windows.yml`, `Cargo.toml`)
 - **Exécution 100% CPU sans appel GPU/Vulkan** :
   - Introduction de la feature `compat` et détection proactive `is_compat_mode` neutralisant l'allocation de couches VRAM (`0` couche GPU demandée) et court-circuitant les pilotes graphiques (`DISABLE_GPU=1`, `CUDA_VISIBLE_DEVICES="-1"`, `GGML_VULKAN_DEVICE="-1"`).

@@ -31,7 +31,8 @@ use windows::Win32::UI::Accessibility::{CUIAutomation, IUIAutomation};
 #[cfg(windows)]
 use windows::Win32::UI::WindowsAndMessaging::{
     EnumWindows, GetClassNameW, GetWindowRect, GetWindowTextW, GetWindowThreadProcessId,
-    IsIconic, IsWindowVisible, WindowFromPoint,
+    IsIconic, IsWindowVisible, SetWindowDisplayAffinity, ShowWindow, WindowFromPoint,
+    SW_HIDE, SW_SHOWNA, WDA_EXCLUDEFROMCAPTURE,
 };
 
 #[cfg(windows)]
@@ -117,13 +118,12 @@ fn apply_window_occlusion_mask(target_hwnd: HWND, rect: [i32; 4], buffer: &mut [
             return BOOL(1);
         }
 
-        // Les fenêtres d'overlay ou masquées de Libertide ne doivent jamais occulter la capture
-        if is_libertide && ((ex_style & 0x00080000 /* WS_EX_LAYERED */) != 0) {
-            ctx.passed_target = true;
+        // Libertide est exclue de la capture bitmap (WDA_EXCLUDEFROMCAPTURE ou masquage éphémère)
+        if is_libertide {
             return BOOL(1);
         }
 
-        let should_mask = is_libertide || !ctx.passed_target;
+        let should_mask = !ctx.passed_target;
         if should_mask {
             let mut r = RECT::default();
             if GetWindowRect(hwnd, &mut r).is_ok() {
@@ -204,6 +204,21 @@ pub fn capture_window_rgba(hwnd: HWND, rect: [i32; 4]) -> Option<(Vec<u8>, u32, 
             isolated_success = PrintWindow(hwnd, hdc_mem, PW_RENDERFULLCONTENT).as_bool();
         }
 
+        // Exclure l'overlay Libertide de la capture pour ne pas cacher les textes sous-jacents
+        let overlay_hwnd = windows::Win32::UI::WindowsAndMessaging::FindWindowW(
+            None,
+            windows::core::w!("Libertide overlay"),
+        ).unwrap_or(HWND(std::ptr::null_mut()));
+
+        let mut was_temp_hidden = false;
+        if !overlay_hwnd.0.is_null() && !hwnd.is_invalid() && overlay_hwnd != hwnd {
+            // Tenter d'abord l'exclusion transparente DWM (aucun clignotement)
+            if SetWindowDisplayAffinity(overlay_hwnd, WDA_EXCLUDEFROMCAPTURE).is_err() {
+                let _ = ShowWindow(overlay_hwnd, SW_HIDE);
+                was_temp_hidden = true;
+            }
+        }
+
         // 2. Repli sur BitBlt de l'écran uniquement si la fenêtre est réellement visible
         let is_visible = hwnd.0.is_null() || crate::window_util::is_window_visible_on_screen(hwnd);
         let used_screen_fallback = !isolated_success && is_visible;
@@ -214,6 +229,9 @@ pub fn capture_window_rgba(hwnd: HWND, rect: [i32; 4]) -> Option<(Vec<u8>, u32, 
             let _ = DeleteObject(hbm);
             let _ = DeleteDC(hdc_mem);
             ReleaseDC(HWND(std::ptr::null_mut()), hdc_screen);
+            if was_temp_hidden {
+                let _ = ShowWindow(overlay_hwnd, SW_SHOWNA);
+            }
             return None;
         }
 
@@ -222,6 +240,11 @@ pub fn capture_window_rgba(hwnd: HWND, rect: [i32; 4]) -> Option<(Vec<u8>, u32, 
                 hdc_mem, 0, 0, w as i32, h as i32,
                 hdc_screen, rect[0], rect[1], SRCCOPY,
             );
+        }
+
+        // Restaurer immédiatement l'affichage sans voler le focus de la fenêtre cible
+        if was_temp_hidden {
+            let _ = ShowWindow(overlay_hwnd, SW_SHOWNA);
         }
 
         let mut bmi = BITMAPINFO {
