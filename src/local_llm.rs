@@ -2253,6 +2253,17 @@ pub fn fast_classify_intent(query: &str, screen_hint: Option<&str>) -> Vec<Comma
         return vec![CommandTag::SystemMaintenanceAndCleanup, CommandTag::AppManagement];
     }
 
+    if normalized_query.contains("redui")
+        || normalized_query.contains("minimise")
+        || normalized_query.contains("agrandi")
+        || normalized_query.contains("maximise")
+        || (normalized_query.contains("ferme") && (normalized_query.contains("fenetre") || normalized_query.contains("fenêtre")))
+        || normalized_query.contains("clique")
+        || normalized_query.contains("cliquer")
+    {
+        return vec![CommandTag::ClickElementOrButton, CommandTag::FocusWindow];
+    }
+
     // Résolution instantanée via le dictionnaire localisé d'intentions
     let dict_tags = crate::intent::classify_fast_intent_tags(query, screen_hint);
     if !dict_tags.is_empty() {
@@ -2356,13 +2367,7 @@ pub fn build_routed_system_prompt(tags: &[CommandTag], lang_name: &str) -> Strin
     let is_small = is_small_model(preset);
 
     if !preset.supports_complex_commands {
-        let apps_ctx = if effective_tags.contains(&CommandTag::AppManagement)
-            || effective_tags.contains(&CommandTag::SystemMaintenanceAndCleanup)
-        {
-            crate::app_resolver::get_detected_apps_prompt_context()
-        } else {
-            String::new()
-        };
+        let apps_ctx = crate::app_resolver::get_detected_apps_prompt_context();
         return format!(
 r#"Tu es l'agent conversationnel et routeur Libertide ({lang_name}).
 LANGUE : Réponds toujours dans la langue de la consigne utilisateur (par défaut : {lang_name}).
@@ -2372,10 +2377,10 @@ Commandes de routeur autorisées :
 - Régler la taille du pointeur de souris : {{"action": "set_cursor_size", "command": "up"|"down"|"min"|"max"|"reset"}}
 - Activer la dictée vocale : {{"action": "activate_dictation"}},
 - Désactiver la dictée vocale : {{"action": "deactivate_dictation"}}
-- Ouvre une application : {{"action": "open_app", "name": "nom"}} (ex: "explorer.exe", "Photos", "Spotify", "Bloc-notes", "Calculatrice", "cleanmgr", "Terminal")
+- Ouvre une application : {{"action": "open_app", "name": "nom"}} (ex: "explorer.exe", "Photos", "Spotify", "Bloc-notes", "Calculatrice", "Terminal")
 - Ferme une application : {{"action": "close_app", "name": "nom"}}
 - Focus sur une fenêtre : {{"action": "focus_window", "title": "titre"}}
-- Nettoyer le système ou libérer de l'espace : {{"action": "open_app", "name": "cleanmgr"}} (ou le nom d'un nettoyeur détecté)
+- Cliquer sur un bouton ou contrôler une fenêtre : {{"action": "click_button", "button_name": "nom", "window": "titre_optionnel"}} ou {{"action": "click_element", "target_name": "nom", "window": "titre_optionnel"}} (ex: "Fermer", "Réduire", "Agrandir", "Valider", "OK")
  - Schedule a task : {{"action": "schedule_prompt", "delay_seconds": 300, "prompt": "consigne", "label": "titre"}}
 - Sous-titres en direct : {{"action": "live_subtitles", "enabled": true|false}}
 - Verrouiller la session : {{"action": "lock_session"}}
@@ -2383,11 +2388,17 @@ Commandes de routeur autorisées :
 - Domotique locale : {{"action": "home_control", "domain": "light", "service": "turn_on"|"turn_off", "entity_id": "..."}}, {{"action": "home_scene", "scene": "sleep"|"meal_work"|"emergency"}}
 {apps_ctx}
 Règles d'action obligatoires :
+- Action prioritaire par défaut (open_app) : L'action "open_app" est le choix par défaut absolu de Libertide pour toute tâche, analyse, diagnostic, outil ou manipulation logicielle. Dès que la demande concerne une fonction réalisable sur l'ordinateur, consulte [Applications installées et détectées sur ce système], choisis l'application dont le rôle correspond et émets {{"action": "open_app", "name": "NomExact"}}. N'émets jamais de recherche web quand un logiciel local correspond au besoin.
 - Dès que l'utilisateur demande d'ouvrir, lancer ou démarrer une application, un logiciel ou un outil (ex: "ouvre les photos", "lance la calculatrice", "ouvre spotify"), émets IMPÉRATIVEMENT l'action "open_app" dans "actions" avec le nom de l'application. Le tableau "actions" ne doit JAMAIS être vide.
-- Exploite les descriptions données sous [Applications installées et détectées sur ce système] pour déduire l'application adéquate selon la tâche exprimée (ex: retouche, musique, météo, notes, capture).
+- Dès que l'utilisateur demande de cliquer, appuyer ou sélectionner un bouton ou élément affiché à l'écran (ex: "clique sur...", "appuie sur...", "clique sur nettoyer et corriger"), émets IMPÉRATIVEMENT "click_element" ou "click_button" avec le libellé du bouton ciblé. N'émets JAMAIS "open_app" lorsqu'une action de clic sur un contrôle est demandée.
+ - Pour cliquer sur un bouton ou contrôler une fenêtre (réduire, agrandir, fermer ou bouton principal affiché) : utilise impérativement "click_button" ou "click_element" avec le nom du bouton ciblé (ex: "Réduire", "Agrandir", "Fermer", "Valider").
+- Tâches fonctionnelles, diagnostics et profilage : Dès que l'utilisateur formule une tâche ou un besoin d'analyse (ex: "analyse les performances", "profile l'application", "debug mon application", "nettoie mon pc", "fais une capture", "affiche la météo"), consulte impérativement [Applications installées et détectées sur ce système]. Déduis l'outil dont la description ou le rôle correspond au besoin (ex: Visual Profiler pour analyser les performances de l'application, CCleaner pour nettoyer le disque) et émets impérativement "open_app" avec son nom exact.
+- Règle des commandes shell : N'émets jamais de commande de terminal sans le préfixe '>'. Une phrase en langage naturel comme "debug mon application" ne doit jamais être exécutée comme commande système.
+- Restriction stricte de live_subtitles : L'action "live_subtitles" est réservée exclusivement aux demandes explicites de sous-titres, de transcription du son ou aux besoins des personnes sourdes. Interdiction formelle d'émettre "live_subtitles" pour un diagnostic, une mesure de performances ou le lancement d'un logiciel.
+- Prévalence absolue des applications tierces : dans tous les cas de commandes, les logiciels installés prévalent systématiquement sur les outils de base de Windows. Choisis toujours l'application tierce dédiée présente dans la liste plutôt qu'un outil de repli système.
 
 Limites et tâches complexes :
-Ce modèle compact ne prend pas en charge l'analyse de pages web ni la navigation internet. Si l'utilisateur demande une tâche complexe (navigation web, analyse de page ou d'écran, clics multiples), renvoie "actions": [] et conseille poliment dans "narration" d'installer un modèle plus grand (3B ou 7B) dans les réglages ou d'utiliser une IA distante.
+Ce modèle compact ne prend pas en charge l'analyse approfondie de pages web ni les flux multi-étapes. Si l'utilisateur demande une tâche complexe (navigation web avancée, analyse de page longue, saisies formulaires multiples), renvoie "actions": [] et conseille poliment dans "narration" d'installer un modèle plus grand (3B ou 7B) dans les réglages ou d'utiliser une IA distante.
 
 Format de réponse : réponds strictement en un seul objet JSON. "nextPass" doit toujours valoir false.
 
@@ -2400,6 +2411,22 @@ Demande : "Ouvre les photos"
   "quick_suggestions": []
 }}
 
+Demande : "Réduis la fenêtre"
+{{
+  "narration": "Je réduis la fenêtre.",
+  "actions": [{{"action": "click_button", "button_name": "Réduire"}}],
+  "nextPass": false,
+  "quick_suggestions": []
+}}
+
+Demande : "Ferme cette fenêtre"
+{{
+  "narration": "Je ferme la fenêtre.",
+  "actions": [{{"action": "click_button", "button_name": "Fermer"}}],
+  "nextPass": false,
+  "quick_suggestions": []
+}}
+
 Demande : "Mets le son plus fort"
 {{
   "narration": "J'augmente le volume sonore.",
@@ -2408,18 +2435,34 @@ Demande : "Mets le son plus fort"
   "quick_suggestions": []
 }}
 
- Demande : "Nettoie mon ordinateur"
- {{
-   "narration": "J'ouvre l'outil de nettoyage de disque.",
-   "actions": [{{"action": "open_app", "name": "cleanmgr"}}],
-   "nextPass": false,
-   "quick_suggestions": []
- }}
+Demande : "Nettoie mon ordinateur"
+{{
+  "narration": "J'ouvre CCleaner pour nettoyer le système.",
+  "actions": [{{"action": "open_app", "name": "CCleaner"}}],
+  "nextPass": false,
+  "quick_suggestions": []
+}}
 
 Demande : "Baisse le son"
 {{
   "narration": "Je baisse le volume.",
   "actions": [{{"action": "set_volume", "command": "down"}}],
+  "nextPass": false,
+  "quick_suggestions": []
+}}
+
+Demande : "Analyse les performances de l'appli"
+{{
+  "narration": "J'ouvre Visual Profiler pour analyser les performances de l'application.",
+  "actions": [{{"action": "open_app", "name": "Visual Profiler"}}],
+  "nextPass": false,
+  "quick_suggestions": []
+}}
+
+Demande : "Debug mon application"
+{{
+  "narration": "J'ouvre l'environnement de développement pour le débogage.",
+  "actions": [{{"action": "open_app", "name": "Visual Studio"}}],
   "nextPass": false,
   "quick_suggestions": []
 }}
@@ -2658,8 +2701,11 @@ Avec comme règles JSON :
 - INTERDICTION ABSOLUE D'AVOIR nextPass: true AVEC DES ACTIONS VIDES : Si "actions" est vide ([]), l'objectif d'analyse ou de réponse est atteint : "nextPass" DOIT OBLIGATOIREMENT être false. Renvoyer "nextPass": true avec des actions vides provoque une boucle interdite.
 
 Règles d'action et de ciblage :
+- Action prioritaire par défaut (open_app) : Pour toute action, tâche, diagnostic ou besoin logiciel, l'ouverture d'un logiciel via "open_app" prévaut systématiquement sur la recherche web. Consulte en priorité [Applications installées et détectées sur ce système] pour associer la demande à l'outil adéquat. Ne lance de recherche web que si l'utilisateur le demande explicitement ("cherche sur le web", "sur google") ou si aucun utilitaire local ne convient.
 - Cible par texte court visible (ex: "Se connecter avec Google"), sans préfixe (#id, [bouton], [lien]) ni URL.
 - FOCUS FENÊTRE PRIORITAIRE : Si la cible est dans une fenêtre en arrière-plan, masquée, ou nommée par l'utilisateur, place {{"action": "focus_window", "title": "Titre"}} en première action.
+- PRÉVALENCE DES APPLICATIONS LOCALES : Les applications tierces installées sur le système prévalent systématiquement sur les utilitaires natifs ou de repli de Windows. Base-toi sur les descriptions fonctionnelles fournies sous [Applications installées et détectées sur ce système] pour sélectionner en priorité l'application tierce dédiée (ex: CCleaner pour nettoyer, VLC pour les médias).
+- Condition d'exécution des commandes CLI (symbole '>') : L'action "run_command" ne doit être exécutée que si la consigne est expressément préfixée du symbole '>' (ex: "> cargo test", "> git status", "> npm test"). Ne transforme JAMAIS une phrase en langage naturel (comme 'debug mon application' ou 'vérifie le code') en commande shell "run_command". Traite toute consigne en langage naturel par des explications dans "narration" ou en ouvrant l'outil avec "open_app".
 - SÉCURITÉ D'EXÉCUTION (RUN_COMMAND ET OPEN_FILE) : Exécute strictement des commandes unitaires et des chemins de fichiers validés, sans aucun métacaractère shell (&, &&, |, ||, ;, redirection >, <, backticks). L'exécution directe sans invite de commande est obligatoire.
 
 "#
@@ -2792,8 +2838,9 @@ Règles d'audio et volume (tag SET_VOLUME_OR_MUTE_UNMUTE / AUDIO_SETTINGS / MUTE
 Règles d'applications (tag APP_MANAGEMENT) :
 - Pour lancer une application : utilise impérativement "open_app" avec le nom le plus fidèle dans "name" (sans recopier la description entre parenthèses).
 - Priorité absolue aux applications installées : base-toi en priorité sur la liste des applications détectées sur le système ci-dessous sous [Applications installées et détectées sur ce système].
-- Exploite les descriptions et rôles : chaque application peut être accompagnée de sa description et de ses mots-clés entre parenthèses. Déduis à partir de cette description l'application adéquate selon le besoin de l'utilisateur (ex: retouche d'image, calculs, météo, prise de notes, agenda, capture d'écran, musique).
-- Déduction d'intention : si l'utilisateur exprime un besoin général ou une tâche (ex: 'ouvre mes mails', 'lance un tableur', 'mets de la musique', 'ouvre le terminal', 'ouvre un éditeur de texte', 'nettoie mon pc', 'ouvre les photos', 'affiche la météo', 'fais une capture'), choisis directement l'application correspondante présente dans la liste des applications détectées (ex: 'Courrier', 'Excel', 'Spotify', 'Photos', 'Météo', 'Outil Capture').
+- Prévalence systématique des applications tierces : pour toute tâche (nettoyage de disque, lecture média, retouche, décompression, bureautique), les applications tierces spécialisées prévalent TOUJOURS sur les utilitaires natifs ou de repli de Windows. Choisis en priorité absolue l'application tierce dédiée répertoriée dans la liste selon son rôle décrit.
+- Exploite les descriptions et rôles : chaque application est accompagnée de sa description et de ses mots-clés entre parenthèses. Déduis à partir de cette description l'application adéquate selon le besoin de l'utilisateur (ex: retouche d'image, calculs, météo, prise de notes, agenda, capture d'écran, musique, nettoyage de disque et libération d'espace).
+- Déduction d'intention : si l'utilisateur exprime un besoin général ou une tâche (ex: 'ouvre mes mails', 'lance un tableur', 'mets de la musique', 'ouvre le terminal', 'ouvre un éditeur de texte', 'debug mon application', 'nettoie mon pc', 'ouvre les photos', 'affiche la météo', 'fais une capture', 'analyse les performances de l'appli', 'profile les performances'), choisis directement l'application correspondante dont la description ou le rôle correspond au besoin (ex: si Visual Profiler est décrit pour analyser les performances, choisis Visual Profiler ; si CCleaner est décrit comme outil de nettoyage de disque, choisis CCleaner).
 - Si l'application demandée n'apparaît pas dans la liste, utilise son nom usuel ou exécutable standard (ex: "calc", "notepad", "code").
 - Pour fermer : "close_app" avec "name": "nom_application" (ou son titre visible à l'écran).
 - Recherche locale vs web : "open_search" = recherche locale système (Win+S). "open_search_browser" = recherche web.
@@ -3002,7 +3049,7 @@ Règles de développement logiciel, code et terminal (tag CODE_AND_DEVELOPMENT) 
 - INTERDICTION de commenter les changements de nom de fichier, les onglets ou de conseiller de sauvegarder.
 - Focalise-toi à 100% sur le SUJET DU CODE : de quoi traite le module, l'architecture, la fonction analysée ou l'erreur rencontrée.
 - Pour ouvrir rapidement un fichier dans l'éditeur : utilise le raccourci universel (Ctrl+P pour VSCode, Ctrl+Shift+N pour IntelliJ) ou clique sur l'onglet de fichier.
-- PRIORITÉ CLI AVEC RUN_COMMAND : Pour toute validation de code, exécution de tests (cargo test, pytest, npm test), vérification de build (cargo check, cargo build), inspection git (git status) ou script de build local, utilise en priorité absolue l'action unitaire "run_command". Ne simule une saisie terminal ("write_text") que si une session interactive continue est expressément demandée.
+- Condition d'exécution avec run_command (symbole '>') : N'émets "run_command" que si la consigne commence expressément par le symbole '>' (ex: "> cargo test", "> git diff", "> npm run build"). Interdiction formelle d'exécuter des phrases en langage naturel (comme 'debug mon application', 'analyse le projet', 'cherche les erreurs') dans "run_command". Pour toute consigne en langage naturel, inspecte le code avec "read_editor_content" ou réponds dans "narration", ou lance l'outil via "open_app".
 - SÉCURITÉ RUN_COMMAND : INTERDICTION ABSOLUE d'utiliser des métacaractères de chaînage shell (&, &&, |, ||, ;, redirection >, <, substitution `...` ou $(...)). Émets uniquement des commandes unitaires vectorisées (ex: "cargo test", "git status").
 - Rendu de code : dans "narration" ou les fenêtres volantes Markdown, isole toujours le code dans des blocs avec syntaxe (```rust ... ```). Formate les fichiers et actions de test sous forme de liens cliquables [link="action:Tester le module"]⚡ Lancer les tests[/link].
 "#);
@@ -3281,6 +3328,7 @@ Règles de scripts d'automatisation, tests de charge et commandes CLI (tag SCRIP
  - Syntaxe des commandes système selon l'OS :
    * Sous Windows, la commande ping utilise impérativement '-n <nombre>' pour le nombre de requêtes (ex: 'ping -n 4 web.primals.net'). Ne JAMAIS utiliser '-c' sous Windows car cette option correspond au compartiment de routage et échoue avec une erreur de privilèges d'administration.
    * Pour vérifier la disponibilité d'un site web ou d'un serveur, privilégie toujours l'action native 'batch_http_request' plutôt qu'un ping en console.
+ - Condition d'exécution avec run_command (symbole '>') : N'utilise "run_command" ou "run_batch_commands" que si la demande est préfixée par '>' ou spécifie une commande informatique exacte. Ne passe jamais de texte en langage naturel dans ces actions.
  - Réinjection immédiate des sorties de commandes dans le modèle :
    * Dès qu'une commande CLI ou un script est exécuté via 'run_command' ou 'run_batch_commands', le système capture et réinjecte immédiatement la sortie textuelle complète (stdout et stderr) dans la passe suivante sous '[Retour d'exécution étape N]'.
    * Pour analyser ou restituer les résultats d'un tir curl, d'un ping ou d'un script, active systématiquement 'nextPass': true lors de la commande, puis lis et résume le retour d'exécution reçu dans la passe suivante avec 'nextPass': false.
@@ -3321,8 +3369,8 @@ Règles de mode kiosque soignant et profils de santé (tag KIOSK_AND_HEALTHCARE_
                 prompt.push_str(r#"
 Règles de maintenance et nettoyage système (tag SYSTEM_MAINTENANCE_AND_CLEANUP) :
 - Pour nettoyer l'ordinateur, vider les caches ou libérer de l'espace disque :
-  * Priorité applicative : vérifie d'abord si un logiciel tiers dédié au nettoyage est présent dans [Applications installées et détectées sur ce système] (ex: 'CCleaner', 'BleachBit'). Si oui, lance-le avec {"action": "open_app", "name": "..."}.
-  * Repli natif Windows : si aucun nettoyeur tiers n'est installé ou en cas de doute, utilise impérativement l'outil natif de nettoyage de disque de Windows : {"action": "open_app", "name": "cleanmgr"}.
+  * Prévalence absolue du logiciel tiers installé : consulte la section [Applications installées et détectées sur ce système]. Si une application dédiée au nettoyage figure dans la liste avec sa description (ex: 'CCleaner', 'BleachBit'), choisis IMPÉRATIVEMENT cette application : {"action": "open_app", "name": "NomApplication"}.
+  * Repli Windows uniquement en absence d'outil tiers : n'utilise l'outil natif de nettoyage de Windows ({"action": "open_app", "name": "cleanmgr"}) qu'en dernier recours, STRICTEMENT si aucun logiciel de nettoyage tiers n'est détecté dans la liste. Dans tous les cas de commandes, les applications locales installées prévalent toujours sur les utilitaires par défaut de Windows.
   * Conclus avec "nextPass": false et confirme l'ouverture de l'outil de nettoyage dans "narration".
 "#);
                 if !apps_ctx.is_empty() {
@@ -3558,9 +3606,14 @@ Règles de maintenance et nettoyage système (tag SYSTEM_MAINTENANCE_AND_CLEANUP
                 prompt.push_str("- {\"action\": \"export_ergonomy_report\", \"period_days\": 30}\n");
             }
             CommandTag::SystemMaintenanceAndCleanup => {
-                prompt.push_str("- {\"action\": \"open_app\", \"name\": \"cleanmgr\"}\n");
+                prompt.push_str("- {\"action\": \"open_app\", \"name\": \"NomApplicationNettoyage\"}\n");
             }
         }
+    }
+
+    let apps_ctx = crate::app_resolver::get_detected_apps_prompt_context();
+    if !apps_ctx.is_empty() && !prompt.contains("[Applications installées et détectées sur ce système]") {
+        prompt.push_str(&apps_ctx);
     }
 
     prompt
@@ -4289,6 +4342,44 @@ struct WindowBlock {
 fn prune_window_tree_prioritizing_active(content: &str, is_small: bool, max_bytes: usize) -> String {
     let mut header_lines = Vec::new();
     let mut windows: Vec<WindowBlock> = Vec::new();
+    let is_btn_or_ctrl = |l: &str| -> bool {
+        let low = l.to_lowercase();
+        low.contains("[bouton]")
+            || low.contains("[button]")
+            || low.contains("bouton")
+            || low.contains("button")
+            || low.contains("réduire")
+            || low.contains("reduire")
+            || low.contains("agrandir")
+            || low.contains("fermer")
+            || low.contains("minimize")
+            || low.contains("maximize")
+            || low.contains("close")
+    };
+
+    let push_window_system_controls = |res: &mut Vec<String>, existing_lines: &[String]| {
+        let has_reduce = existing_lines.iter().any(|l| {
+            let low = l.to_lowercase();
+            low.contains("réduire") || low.contains("reduire") || low.contains("minimize")
+        });
+        let has_maximize = existing_lines.iter().any(|l| {
+            let low = l.to_lowercase();
+            low.contains("agrandir") || low.contains("maximize") || low.contains("restaurer")
+        });
+        let has_close = existing_lines.iter().any(|l| {
+            let low = l.to_lowercase();
+            low.contains("fermer") || low.contains("close")
+        });
+        if !has_reduce {
+            res.push("  - [bouton] Réduire".to_string());
+        }
+        if !has_maximize {
+            res.push("  - [bouton] Agrandir".to_string());
+        }
+        if !has_close {
+            res.push("  - [bouton] Fermer".to_string());
+        }
+    };
 
     // Identifier si une fenêtre correspond à l'interface Libertide elle-même
     let is_libertide_ui = |line_lower: &str| -> bool {
@@ -4387,9 +4478,12 @@ fn prune_window_tree_prioritizing_active(content: &str, is_small: bool, max_byte
     if let Some(idx) = primary_idx {
         let win = &windows[idx];
         let title = clean_window_title(&win.title_line);
-        result.push(format!("🎯 [FENÊTRE ACTIVE CIBLE PRINCIPALE : {}]", title));
+        result.push(format!("🎯 [Fenêtre active cible principale : {}]", title));
+
+        push_window_system_controls(&mut result, &win.lines);
 
         let mut interactive_count = 0;
+        let max_buttons = if is_small { 6 } else { max_interactive };
         for line in &win.lines {
             let trimmed = line.trim();
             let is_interactive = trimmed.starts_with("- #")
@@ -4398,11 +4492,24 @@ fn prune_window_tree_prioritizing_active(content: &str, is_small: bool, max_byte
                 || (trimmed.starts_with('-') && (trimmed.contains("[bouton]") || trimmed.contains("[lien]") || trimmed.contains("[button]") || trimmed.contains("[link]")));
 
             if is_interactive {
-                interactive_count += 1;
-                if interactive_count <= max_interactive {
-                    result.push(line.clone());
-                } else if interactive_count == max_interactive + 1 {
-                    result.push("  ... (autres contrôles secondaires omis)".to_string());
+                if is_small {
+                    let is_button = trimmed.contains("[bouton]")
+                        || trimmed.contains("[button]")
+                        || trimmed.starts_with("bouton")
+                        || trimmed.starts_with("button");
+                    if is_button {
+                        interactive_count += 1;
+                        if interactive_count <= max_buttons {
+                            result.push(line.clone());
+                        }
+                    }
+                } else {
+                    interactive_count += 1;
+                    if interactive_count <= max_interactive {
+                        result.push(line.clone());
+                    } else if interactive_count == max_interactive + 1 {
+                        result.push("  ... (autres contrôles secondaires omis)".to_string());
+                    }
                 }
             } else {
                 result.push(line.clone());
@@ -4428,25 +4535,40 @@ fn prune_window_tree_prioritizing_active(content: &str, is_small: bool, max_byte
             bg_bytes += header_str.len() + 1;
             result.push(header_str);
 
-            for line in &w.lines {
-                let trimmed = line.trim();
-                let is_interactive = trimmed.starts_with("- #")
-                    || trimmed.starts_with('#')
-                    || trimmed.starts_with("[#")
-                    || (trimmed.starts_with('-') && (trimmed.contains("[bouton]") || trimmed.contains("[lien]") || trimmed.contains("[button]") || trimmed.contains("[link]")));
+            let sys_btns = [
+                "  - [bouton] Réduire",
+                "  - [bouton] Agrandir",
+                "  - [bouton] Fermer",
+            ];
+            for btn in sys_btns {
+                if bg_bytes + btn.len() + 1 <= remaining_budget {
+                    bg_bytes += btn.len() + 1;
+                    result.push(btn.to_string());
+                }
+            }
 
-                if !is_interactive {
-                    if bg_bytes + line.len() + 1 > remaining_budget {
-                        break;
+            if !is_small {
+                for line in &w.lines {
+                    let trimmed = line.trim();
+                    let is_interactive = trimmed.starts_with("- #")
+                        || trimmed.starts_with('#')
+                        || trimmed.starts_with("[#")
+                        || (trimmed.starts_with('-') && (trimmed.contains("[bouton]") || trimmed.contains("[lien]") || trimmed.contains("[button]") || trimmed.contains("[link]")));
+
+                    if !is_interactive {
+                        if bg_bytes + line.len() + 1 > remaining_budget {
+                            break;
+                        }
+                        bg_bytes += line.len() + 1;
+                        result.push(line.clone());
                     }
-                    bg_bytes += line.len() + 1;
-                    result.push(line.clone());
                 }
             }
         }
     } else if !windows.is_empty() {
         let win = &windows[0];
-        result.push(format!("🎯 [FENÊTRE ACTIVE CIBLE PRINCIPALE : {}]", clean_window_title(&win.title_line)));
+        result.push(format!("🎯 [Fenêtre active cible principale : {}]", clean_window_title(&win.title_line)));
+        push_window_system_controls(&mut result, &win.lines);
         for line in &win.lines {
             result.push(line.clone());
         }
@@ -5918,6 +6040,13 @@ impl LocalLlamaEngine {
     }
 
     pub fn generate_local_text(prompt: &str, max_tokens: usize) -> Result<String, String> {
+        {
+            let lock = LOCAL_ENGINE.lock().unwrap_or_else(|e| e.into_inner());
+            if lock.is_none() {
+                drop(lock);
+                init_local_llm();
+            }
+        }
         let lock = LOCAL_ENGINE.lock().unwrap_or_else(|e| e.into_inner());
         let engine = lock.as_ref().ok_or_else(|| "Moteur local non initialisé".to_string())?;
         let preset = get_active_preset();
@@ -5963,6 +6092,15 @@ impl LocalLlamaEngine {
         let prompt_text = format!(
             "Tu es le classifieur d'intention de Libertide.\n\
             Sélectionne 1 ou 2 tags dans la liste suivante correspondant à la demande.\n\
+            Règle : Pour toute demande d'action, d'outil, de diagnostic, d'analyse ou de tâche logicielle, choisis APP_MANAGEMENT.\n\
+            Exemples :\n\
+            - \"ouvre spotify\" -> APP_MANAGEMENT\n\
+            - \"analyse les performances de l'appli\" -> APP_MANAGEMENT\n\
+            - \"debug mon application\" -> APP_MANAGEMENT\n\
+            - \"> cargo test\" -> CODE_AND_DEVELOPMENT\n\
+            - \"nettoie mon pc\" -> APP_MANAGEMENT\n\
+            - \"baisse le volume\" -> SET_VOLUME_OR_MUTE_UNMUTE\n\
+            - \"cherche sur google la météo de demain\" -> WEB_NAVIGATE_OR_SEARCH\n\n\
             Réponds STRICTEMENT par les identifiants en majuscules séparés par une virgule (ex: WORKSPACE_LAYOUT_MANAGEMENT), sans aucun autre texte.\n\n\
             Tags disponibles :\n{}",
             tags_list
@@ -6124,7 +6262,6 @@ pub fn resolve_query_tags(query: &str, screen_hint: Option<&str>, active_tags: O
                         CommandTag::AppManagement,
                         CommandTag::ClickElementOrButton,
                         CommandTag::TextInputOrDictation,
-                        CommandTag::WebNavigateOrSearch,
                         CommandTag::FocusWindow,
                     ]
                 } else {
@@ -6357,7 +6494,6 @@ pub fn run_local_llama_completion(
                     CommandTag::AppManagement,
                     CommandTag::ClickElementOrButton,
                     CommandTag::TextInputOrDictation,
-                    CommandTag::WebNavigateOrSearch,
                     CommandTag::FocusWindow,
                 ]
             } else {
@@ -6622,8 +6758,6 @@ pub fn run_local_llama_completion(
                         !matches!(
                             act_name,
                             "navigate_to_url"
-                                | "click_element"
-                                | "click_button"
                                 | "click_numbered_target"
                                 | "click_coordinates"
                                 | "scroll"

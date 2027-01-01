@@ -226,8 +226,6 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
             matches!(
                 a,
                 AgentAction::NavigateToUrl { .. }
-                    | AgentAction::ClickElement { .. }
-                    | AgentAction::ClickButton { .. }
                     | AgentAction::ClickNumberedTarget { .. }
                     | AgentAction::Scroll { .. }
                     | AgentAction::ReplaceFieldText { .. }
@@ -3076,8 +3074,6 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
             matches!(
                 a,
                 AgentAction::NavigateToUrl { .. }
-                    | AgentAction::ClickElement { .. }
-                    | AgentAction::ClickButton { .. }
                     | AgentAction::ClickNumberedTarget { .. }
                     | AgentAction::Scroll { .. }
                     | AgentAction::WriteText { .. }

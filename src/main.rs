@@ -1942,6 +1942,7 @@ fn main() -> eframe::Result<()> {
     local_llm::apply_compat_env_overrides();
     fix_startup_working_directory();
     logger::init_file_logger();
+    app_resolver::init_app_resolver_background();
     crate::fs_util::init_secure_profile();
     load_keybindings();
     crate::autostart::register_vault_file_association();
