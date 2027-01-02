@@ -197,9 +197,11 @@ pub fn capture_window_rgba(hwnd: HWND, rect: [i32; 4]) -> Option<(Vec<u8>, u32, 
         let menu_hwnd = windows::Win32::UI::WindowsAndMessaging::FindWindowW(windows::core::w!("#32768"), None).unwrap_or(HWND(std::ptr::null_mut()));
         let has_menu_popup = !menu_hwnd.0.is_null() && IsWindowVisible(menu_hwnd).as_bool();
 
-        // 1. Essai de capture isolée via PrintWindow (PW_RENDERFULLCONTENT = 2)
+        // Pour une fenêtre visible au premier plan, BitBlt est direct et infaillible (< 1 ms).
+        // PrintWindow(PW_RENDERFULLCONTENT) bloque la file de messages pendant 150-300 ms sur les fenêtres accélérées matériellement.
+        let is_visible = hwnd.0.is_null() || crate::window_util::is_window_visible_on_screen(hwnd);
         let mut isolated_success = false;
-        if !has_menu_popup && !hwnd.is_invalid() && !crate::window_util::is_window_hung(hwnd) {
+        if !is_visible && !has_menu_popup && !hwnd.is_invalid() && !crate::window_util::is_window_hung(hwnd) {
             const PW_RENDERFULLCONTENT: u32 = 2;
             isolated_success = PrintWindow(hwnd, hdc_mem, PW_RENDERFULLCONTENT).as_bool();
         }
@@ -219,8 +221,6 @@ pub fn capture_window_rgba(hwnd: HWND, rect: [i32; 4]) -> Option<(Vec<u8>, u32, 
             }
         }
 
-        // 2. Repli sur BitBlt de l'écran uniquement si la fenêtre est réellement visible
-        let is_visible = hwnd.0.is_null() || crate::window_util::is_window_visible_on_screen(hwnd);
         let used_screen_fallback = !isolated_success && is_visible;
 
         if !isolated_success && !is_visible {
@@ -1227,7 +1227,7 @@ pub fn capture_window_rgba(_hwnd: HWND, _rect: [i32; 4]) -> Option<(Vec<u8>, u32
 fn resolve_visual_zone_content(
     uia: Option<&IUIAutomation>,
     hwnd: HWND,
-    rect: [i32; 4],
+    _rect: [i32; 4],
     click_x: i32,
     click_y: i32,
 ) -> Option<String> {
@@ -1267,15 +1267,6 @@ fn resolve_visual_zone_content(
             if len > 0 {
                 let s = String::from_utf16_lossy(&buf[..len as usize]);
                 let trimmed = s.trim();
-                if !trimmed.is_empty() {
-                    return Some(trimmed.to_string());
-                }
-            }
-        }
-
-        if let Some((pixels, w, h)) = capture_window_rgba(hwnd, rect) {
-            if let Some(text) = extract_text_windows_media_ocr(&pixels, w, h) {
-                let trimmed = text.trim();
                 if !trimmed.is_empty() {
                     return Some(trimmed.to_string());
                 }

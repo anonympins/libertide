@@ -549,7 +549,8 @@ pub async fn call_llm_prompt(
         }
     }
 
-    let mut max_agent_passes = TARGET_REASONING_PASSES.load(Ordering::SeqCst).clamp(1, 15);
+    let max_allowed_passes = local_llm::resolve_max_passes(&llm_config);
+    let mut max_agent_passes = TARGET_REASONING_PASSES.load(Ordering::SeqCst).clamp(1, max_allowed_passes);
     let mut has_spoken = false;
     let mut pass = 1;
     let mut consecutive_repeat_count = 0usize;
@@ -873,7 +874,7 @@ pub async fn call_llm_prompt(
                             });
                         }
                         history.lock().await.clear();
-                        TARGET_REASONING_PASSES.store(5, Ordering::SeqCst);
+                        TARGET_REASONING_PASSES.store(2, Ordering::SeqCst);
                         break;
                     }
 
@@ -956,7 +957,7 @@ pub async fn call_llm_prompt(
             max_agent_passes = pass;
             println!("[Agent] Arrêt demandé (nextPass: false) : fin après la passe courante ({pass}).");
         } else {
-            max_agent_passes = 15;
+            max_agent_passes = max_allowed_passes;
             println!("[Agent] Poursuite de navigation en cours (nextPass: true) : étape {pass} vers étape {}", pass + 1);
         }
 
@@ -1187,10 +1188,8 @@ pub async fn call_llm_prompt(
             || lower_user_cmd.contains("film");
         if pass == 1 && is_media_request && actions_to_run.iter().any(|a| matches!(a, AgentAction::NavigateToUrl { .. } | AgentAction::OpenBrowser { .. })) {
             stop_requested = false;
-            if max_agent_passes < 6 {
-                max_agent_passes = 6;
-                TARGET_REASONING_PASSES.store(max_agent_passes, Ordering::SeqCst);
-            }
+            max_agent_passes = max_allowed_passes;
+            TARGET_REASONING_PASSES.store(max_agent_passes, Ordering::SeqCst);
             println!("[Agent Radio/Média - NAVIGATE_IN_WEBPAGE] Page ouverte : maintien des passes actives (max: {max_agent_passes}) pour naviguer dans la page web.");
         }
 
@@ -1349,8 +1348,8 @@ pub async fn call_llm_prompt(
             let _ = undo_last_system_action();
         }
 
-        const MAX_CLAMP: usize = 15;
-        let synced_passes = TARGET_REASONING_PASSES.load(Ordering::SeqCst).clamp(1, MAX_CLAMP);
+        let max_clamp: usize = max_allowed_passes;
+        let synced_passes = TARGET_REASONING_PASSES.load(Ordering::SeqCst).clamp(1, max_clamp);
         if synced_passes > max_agent_passes && !stop_requested {
             max_agent_passes = synced_passes;
             println!("[Agent] Quota de raisonnement resynchronisé avec TARGET_REASONING_PASSES : {max_agent_passes} passe(s) max");
@@ -1367,8 +1366,8 @@ pub async fn call_llm_prompt(
             }
         }
 
-        if !stop_requested && pass >= max_agent_passes && has_concrete_actions && max_agent_passes < MAX_CLAMP && consecutive_repeat_count == 0 {
-            max_agent_passes += 1;
+        if !stop_requested && pass >= max_agent_passes && has_concrete_actions && max_agent_passes < max_clamp && consecutive_repeat_count == 0 {
+            max_agent_passes = max_clamp;
             TARGET_REASONING_PASSES.store(max_agent_passes, Ordering::SeqCst);
             println!("[Agent] Passe de réévaluation post-action allouée automatiquement (passe {pass}/{max_agent_passes}).");
         }
@@ -1412,8 +1411,29 @@ pub async fn call_llm_prompt(
                 }
             }
 
+            let next_pass_instruction = history.lock().await.last().and_then(|m| {
+                if m.role == "assistant" {
+                    serde_json::from_str::<serde_json::Value>(&m.content).ok().and_then(|v| {
+                        v.get("nextPass")
+                            .or_else(|| v.get("next_pass"))
+                            .and_then(|np| np.as_str())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("true") && !s.eq_ignore_ascii_case("false"))
+                            .map(str::to_string)
+                    })
+                } else {
+                    None
+                }
+            });
+
+            let goal_heading = if let Some(ref instruction) = next_pass_instruction {
+                format!("Consigne de l'étape : \"{}\" (objectif initial : \"{}\")", instruction, safe_user_instruction)
+            } else {
+                format!("Vérification d'avancement pour l'objectif : \"{}\"", safe_user_instruction)
+            };
+
             let mut step_prompt = format!(
-                "\n\n[Étape {next_pass}] Vérification d'avancement pour l'objectif : \"{}\".\n\
+                "\n\n[Étape {next_pass}] {goal_heading}.\n\
                 - RÈGLE LINGUISTIQUE STRICTE : Traduis et formule TOUT impérativement en {system_lang} dans \"narration\" et les suggestions.\n\
                 - RÈGLE NARRATION STRICTE : Ne décris et ne cite AUCUN contrôle technique ou composant de l'écran (boutons, liens, cibles #N). Rédige une réponse fluide focalisée UNIQUEMENT sur l'information et le contenu attendu par l'utilisateur.\n\
                 - FOCUS DE FENÊTRE PRIORITAIRE : Si l'action cible une fenêtre spécifique ou si la fenêtre souhaitée n'est pas au premier plan, place {{\"action\": \"focus_window\", \"title\": \"...\"}} EN TÊTE avant toute commande.\n\
@@ -1421,13 +1441,12 @@ pub async fn call_llm_prompt(
                 - POSTURE CONVIVIALE ET ORIGINALE : Sois bavard, original, joyeux, lucide et éthique ! N'hésite pas à parler de toi pour papoter sans te focaliser sur les détails techniques. BANNIS les clichés de veille passive (« Je vois que tu travailles sur... », « Rien d'urgent »).\n\
                 - TANT QUE L'OBJECTIF N'EST PAS SATISFAIT : continue les passes, choisis l'action suivante en JSON.\n\
                 - DÉTECTION DE BOUCLE : si l'action précédente a échoué ou que l'écran stagne, pivote (autre lien/bouton, scroll, navigate_back).\n\
-                - Dès que l'objectif initial est ATTEINT (application ouverte, information trouvée, action exécutée, média en cours), ARRÊTE IMMÉDIATEMENT : renvoie \"actions\": [], \"next_passes\": 0 et décris en détail la situation et le résultat dans \"narration\" rédigée en {system_lang}.\n\
+                - Dès que l'objectif initial est ATTEINT (application ouverte, information trouvée, action exécutée, média en cours), ARRÊTE IMMÉDIATEMENT : renvoie \"actions\": [], \"nextPass\": false et décris en détail la situation et le résultat dans \"narration\" rédigée en {system_lang}.\n\
                 - UN SEUL CLIC PAR PASSE : 1 seule action concrète à la fois. Clique directement sur le résultat du sujet visé avec \"click_element\" ou \"click_button\".\n\
                 - Bannière cookies -> clique automatiquement 'Tout accepter' / 'Accepter'.\n\
                 - Bannières de notification web / push -> clique sur la croix ✕ pour libérer la vue.\n\
                 - Audio, son & paramètres OS -> INTERDICTION de faire 'run_command' (utilise 'set_volume' ou 'mute_audio').\n\
                 Réponds STRICTEMENT en JSON.",
-                safe_user_instruction,
                 next_pass = pass + 1
             );
 
@@ -1436,7 +1455,7 @@ pub async fn call_llm_prompt(
                 || (screen_summary_lower.contains("google") && screen_summary_lower.contains("résultats"))
                 || screen_summary_lower.contains("google.com/travel/flights");
             if is_on_search_page {
-                step_prompt.push_str("\n\n- [ATTENTION ANTI-BOUCLE IMPÉRATIVE] : La recherche est DÉJÀ affichée et visible à l'écran ! INTERDICTION FORMELLE d'émettre \"navigate_to_url\" ou d'ouvrir un nouvel onglet de recherche. Analyse les résultats déjà présents à l'écran dans [État de l'écran suite aux actions], délivre la réponse dans \"narration\" et termine avec \"actions\": [], \"next_passes\": 0, OU clique sur un résultat/lien précis avec \"click_element\".");
+                step_prompt.push_str("\n\n- [ATTENTION ANTI-BOUCLE IMPÉRATIVE] : La recherche est DÉJÀ affichée et visible à l'écran ! INTERDICTION FORMELLE d'émettre \"navigate_to_url\" ou d'ouvrir un nouvel onglet de recherche. Analyse les résultats déjà présents à l'écran dans [État de l'écran suite aux actions], délivre la réponse dans \"narration\" et termine avec \"actions\": [], \"nextPass\": false, OU clique sur un résultat/lien précis avec \"click_element\".");
             }
 
             if is_media_request {
@@ -1522,17 +1541,17 @@ pub fn spawn_agent_backend(
                         }
                         let _ = bg_tts_tx.send(TtsCommand::Stop);
                         IS_EMERGENCY_STOPPED.store(false, Ordering::SeqCst);
-                        let initial_passes = 6;
+                        let mut current_llm_config = resolve_llm_config();
+                        if current_llm_config.provider == LlmProvider::Local {
+                            current_llm_config.model = local_llm::get_active_preset().name.to_string();
+                        }
+                        let initial_passes = local_llm::resolve_max_passes(&current_llm_config);
                         TARGET_REASONING_PASSES.store(initial_passes, Ordering::SeqCst);
 
                         let history = history.clone();
                         let last_call_time = last_call_time.clone();
                         let event_tx = event_tx.clone();
                         let task_tts_tx = bg_tts_tx.clone();
-                        let mut current_llm_config = resolve_llm_config();
-                        if current_llm_config.provider == LlmProvider::Local {
-                            current_llm_config.model = local_llm::get_active_preset().name.to_string();
-                        }
 
                         current_task = Some(tokio::spawn(async move {
                             if is_request_cancelled(request_id) {
@@ -1591,7 +1610,7 @@ pub fn spawn_agent_backend(
                                     let truncated = &sum[..safe_limit];
                                     initial_screen_hint.push_str(truncated);
                                 }
-                                let mut detected_tags = local_llm::resolve_query_tags(clean_prompt, Some(&initial_screen_hint), None);
+                                let mut detected_tags = local_llm::fast_classify_intent(clean_prompt, Some(&initial_screen_hint));
 
                                 let has_file_or_doc = clean_prompt.contains(".pdf")
                                     || clean_prompt.contains(".png")
@@ -2163,7 +2182,7 @@ pub fn spawn_agent_backend(
                         cancel_all_scheduled_tasks();
                         IS_EMERGENCY_STOPPED.store(false, Ordering::SeqCst);
                         IS_DICTATION_ACTIVE.store(false, Ordering::SeqCst);
-                        TARGET_REASONING_PASSES.store(5, Ordering::SeqCst);
+                        TARGET_REASONING_PASSES.store(2, Ordering::SeqCst);
                         if let Ok(mut hist) = IMMERSION_SCREEN_HISTORY.lock() {
                             hist.clear();
                         }

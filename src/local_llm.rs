@@ -12,7 +12,7 @@ use llama_cpp_2::llama_backend::LlamaBackend;
 use llama_cpp_2::llama_batch::LlamaBatch;
 use llama_cpp_2::model::params::LlamaModelParams;
 use llama_cpp_2::model::LlamaModel;
-use crate::types::{estimate_token_count, AgentEvent, ChatMessage, TtsCommand};
+use crate::types::{estimate_token_count, AgentEvent, ChatMessage, LlmConfig, LlmProvider, TtsCommand};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NarrationParseState {
     LookingForKey,
@@ -817,6 +817,21 @@ pub fn is_legacy_or_unsupported_gpu() -> bool {
         }
         false
     })
+}
+
+pub fn resolve_max_passes(llm_config: &LlmConfig) -> usize {
+    if llm_config.provider != LlmProvider::Local {
+        5
+    } else {
+        let preset = get_active_preset();
+        let id = preset.id.to_lowercase();
+        let name = preset.name.to_lowercase();
+        if id.contains("7b") || id.contains("8b") || name.contains("7b") || name.contains("8b") {
+            3
+        } else {
+            2
+        }
+    }
 }
 
 pub fn resolve_default_gpu_layers() -> u32 {
@@ -2612,7 +2627,8 @@ Règles impératives :
 - "nextPass" DOIT ÊTRE STRICTEMENT false.
 
 - CONCENTRATION : Réponds uniquement à l'intention de l'utilisateur. Ignore les contrôles secondaires.
-- VERBOSITÉ ET RICHESSE DES EXPLICATIONS : Ne te limite pas à une ou deux phrases lapidaires ou télégraphiques. Développe ton analyse, ta synthèse ou tes explications de manière substantielle, détaillée et articulée en plusieurs phrases ou points structurés.
+- VERBOSITÉ SANS RÉPÉTITION : Ne te limite pas à une phrase lapidaire. Développe ton analyse ou explication de manière articulée en 2 à 3 paragraphes concis. INTERDICTION FORMELLE DE TE RÉPÉTER ou de paraphraser une idée déjà exprimée. Chaque phrase doit apporter un élément informatif nouveau.
+- FERMETURE IMMÉDIATE : Dès que les constats essentiels sont exposés, conclus sans délayer ni chercher à combler du texte.
 - NON-RÉCITATION DE L'INTERFACE : Ne décris JAMAIS la structure de l'écran ni les contrôles (boutons, badges #N, menus) dans "narration".
 - FOND VS FORME : Intéresse-toi au sens/fond du contenu affiché, sans commenter les changements superficiels (onglets, focus) ni donner de conseils triviaux ("Pensez à sauvegarder").
 - NARRATION ORALE BASSE LATENCE : Démarre immédiatement par des mots concrets et directement oralisables dès le premier token (ex: 'J'ouvre la page...', 'Je baisse le son...'). N'utilise aucun titre Markdown, gras ou puce en début de narration afin que la synthèse vocale démarre instantanément en dessous de 200 ms. Rédige des phrases orales courtes et directes.
@@ -3068,14 +3084,15 @@ Règle d'or : réponse directe prioritaire à la demande de l'utilisateur :
 - PRIORITÉ ABSOLUE À LA DEMANDE : L'intention et la consigne de l'utilisateur priment sur tout le reste. Réponds directement, fidèlement et sans détour à sa question.
 - RÉPONSE DIRECTE : Dès que l'utilisateur pose une question ou cherche une information, consacre 100% de ton action et de ta narration à y répondre immédiatement.
 - RÉPONSE RAPIDE : Vérifie et exploite EN PRIORITÉ ABSOLUE le contenu de l'analyse ou description déjà produite dans l'historique. Si la réponse s'y trouve, N'EN FAIS PAS PLUS et réponds directement dans 'narration' avec "actions": [] et "nextPass": false .
-- REPONSE VERBEUSE : La narration retournée doit être plutôt verbeuse, avec un minimum de 3 phrases, jusqu'à 5 paragraphes et en markdown
+- RÉPONSE DÉTAILLÉE MAIS STRICTEMENT SANS RÉPÉTITION : Développe une analyse riche, informative et structurée en Markdown (3 à 5 phrases ou 2 à 3 paragraphes concis). INTERDICTION FORMELLE DE TOURNER EN BOUCLE : ne répète jamais deux fois la même idée ou la même phrase sous des formulations différentes.
 - NE TE LAISSE PAS NOYER PAR L'ÉCRAN : Ne te laisse jamais distraire par l'analyse technique de l'écran, les fenêtres secondaires, les éditeurs de code ou l'environnement de travail lorsque l'utilisateur pose une question (ex: météo, actualité, recherche d'information, question générale).
 - FOCALISATION EXCLUSIVE : Ne cite et ne décris JAMAIS les composants de l'interface ou les contrôles détectés (boutons, listes de cibles, champs). Ta "narration" doit s'adresser directement à l'utilisateur en ne traitant que du contenu pertinent pour sa demande.
 - Disponibilité réseau et modèles locaux : Si la connexion internet est coupée, n'émets aucune recherche en ligne et ne propose aucun téléchargement dans "narration". Ne suggère jamais plusieurs téléchargements pour le même modèle : le modèle compact Qwen 0.5B dessert à la fois le clavier et les commandes locales.
 
 Règles de narration et comportement :
 - CONCENTRATION : Réponds uniquement à l'intention de l'utilisateur. Ignore les contrôles secondaires.
-- VERBOSITÉ ET RICHESSE DES EXPLICATIONS : Ne te limite pas à une ou deux phrases lapidaires ou télégraphiques. Développe ton analyse, ta synthèse ou tes explications de manière substantielle, détaillée et articulée en plusieurs phrases ou points structurés.
+- VERBOSITÉ ET RICHESSE DES EXPLICATIONS : Ne te limite pas à une ou deux phrases lapidaires ou télégraphiques. Développe ton analyse de manière substantielle, mais sans verbiage redondant.
+- ANTI-BOUCLE ET ARRÊT SPONTANÉ : Dès que les informations requises sont communiquées, arrête-toi immédiatement et referme le JSON. Ne tente jamais d'ajouter des paragraphes artificiels.
 - NON-RÉCITATION DE L'INTERFACE : Ne décris JAMAIS la structure de l'écran ni les contrôles (boutons, badges #N, menus) dans "narration".
 - FOND VS FORME : Intéresse-toi au sens/fond du contenu affiché, sans commenter les changements superficiels (onglets, focus) ni donner de conseils triviaux ("Pensez à sauvegarder").
 - BANNIS LES CLICHÉS : Proscris les formules de veille passive ("Je vois que tu travailles sur...", "L'horloge vient de..."). Sois naturel, vivant et concis.
@@ -3103,10 +3120,10 @@ Réponse strictement en un seul objet JSON (sans balises Markdown) :
 Avec comme règles JSON :
 - "actions" est une liste d'objets comportant obligatoirement la clé "action".
 - OBLIGATION D'ACTION : Si la consigne réclame une action concrète, le tableau "actions" NE DOIT JAMAIS être vide.
-- `nextPass: false` (Règle par défaut et action complète) : Dès lors qu'une action est auto-suffisante ou termine la demande (ex: régler le volume, ouvrir ou fermer une application, changer de fenêtre, planifier un rappel, verrouiller, cliquer sur une cible isolée, ou pour toute question ou salutation), "nextPass" DOIT valoir false. Ne relance jamais de passe si l'action demandée est directement accomplie.
-- `nextPass: true` (Restreint aux étapes intermédiaires indispensables) : "nextPass" NE DOIT valoir true QUE si une transition active vers un état non encore visible est requise (ex: ouverture d'une recherche web ou d'une URL dont les résultats doivent être inspectés à l'étape suivante, ou sous-actions multi-étapes incomplète).
+- `nextPass` : peut être soit un booléen (`false` pour conclure, `true` pour continuer), soit une chaîne de caractères contenant la consigne ou l'instruction textuelle précise de la passe suivante (ex: "Vérifier le chargement des résultats et cliquer sur le premier lien pertinent").
+- `nextPass: true` ou consigne textuelle (Restreint aux étapes intermédiaires indispensables) : "nextPass" NE DOIT être actif (true ou consigne textuelle) QUE si une transition active vers un état non encore visible est requise (ex: ouverture d'une recherche web ou d'une URL dont les résultats doivent être inspectés à l'étape suivante, ou sous-actions multi-étapes incomplète).
 - Anti-boucle et non-répétition : Si une action identique (même action ou même message) a déjà été effectuée lors de la passe précédente, tu ne dois pas boucler ni la réémettre. Conclus immédiatement avec "nextPass": false et "actions": [].
-- INTERDICTION ABSOLUE D'AVOIR nextPass: true AVEC DES ACTIONS VIDES : Si "actions" est vide ([]), l'objectif d'analyse ou de réponse est atteint : "nextPass" DOIT OBLIGATOIREMENT être false. Renvoyer "nextPass": true avec des actions vides provoque une boucle interdite.
+- INTERDICTION ABSOLUE D'AVOIR nextPass ACTIF (true OU CHAÎNE DE CARACTÈRES) AVEC DES ACTIONS VIDES : Si "actions" est vide ([]), l'objectif d'analyse ou de réponse est atteint : "nextPass" DOIT OBLIGATOIREMENT être false. Renvoyer un nextPass actif avec des actions vides provoque une boucle interdite.
 
 Règles d'action et de ciblage :
 - Action prioritaire par défaut (open_app) : Pour toute action, tâche, diagnostic ou besoin logiciel, l'ouverture d'un logiciel via "open_app" prévaut systématiquement sur la recherche web. Consulte en priorité [Applications installées et détectées sur ce système] pour associer la demande à l'outil adéquat. Ne lance de recherche web que si l'utilisateur le demande explicitement ("cherche sur le web", "sur google") ou si aucun utilitaire local ne convient.
@@ -4755,14 +4772,61 @@ fn extract_next_passes_fallback(s: &str) -> i64 {
             let after_colon = after[colon + 1..].trim();
             let digits: String = after_colon.chars().take_while(|c| c.is_ascii_digit()).collect();
             if let Ok(n) = digits.parse::<i64>() {
-                return n.min(15);
+                return n.min(1);
             }
         }
     }
     0
 }
+fn extract_next_pass_fallback(s: &str) -> (bool, i64, Option<String>) {
+    for key in &["\"nextpass\"", "\"next_pass\"", "'nextpass'", "'next_pass'", "nextpass", "next_pass"] {
+        let lower_s = s.to_lowercase();
+        let mut search_from = 0;
+        while let Some(pos) = lower_s[search_from..].find(key) {
+            let actual_pos = search_from + pos + key.len();
+            search_from = actual_pos;
+            let after_key = &s[actual_pos..];
+            if let Some(colon_pos) = after_key.find(':') {
+                let after_colon = after_key[colon_pos + 1..].trim_start();
+                if after_colon.starts_with('"') || after_colon.starts_with('\'') {
+                    let quote = after_colon.chars().next().unwrap();
+                    let content_start = quote.len_utf8();
+                    let mut escaped = false;
+                    let mut end_quote = None;
+                    for (i, c) in after_colon[content_start..].char_indices() {
+                        if escaped {
+                            escaped = false;
+                            continue;
+                        }
+                        if c == '\\' {
+                            escaped = true;
+                            continue;
+                        }
+                        if c == quote {
+                            end_quote = Some(content_start + i);
+                            break;
+                        }
+                    }
+                    if let Some(eq) = end_quote {
+                        let prompt_str = after_colon[content_start..eq].trim();
+                        if !prompt_str.is_empty() && !prompt_str.eq_ignore_ascii_case("false") && !prompt_str.eq_ignore_ascii_case("null") {
+                            if prompt_str.eq_ignore_ascii_case("true") {
+                                return (true, 1, None);
+                            }
+                            return (true, 1, Some(prompt_str.to_string()));
+                        } else if prompt_str.eq_ignore_ascii_case("false") {
+                            return (false, 0, None);
+                        }
+                    }
+                } else if after_colon.to_lowercase().starts_with("true") {
+                    return (true, 1, None);
+                } else if after_colon.to_lowercase().starts_with("false") {
+                    return (false, 0, None);
+                }
+            }
+        }
+    }
 
-fn extract_next_pass_fallback(s: &str) -> (bool, i64) {
     let lower = s.to_lowercase();
     let has_true = lower.contains("\"nextpass\": true")
         || lower.contains("\"nextpass\":true")
@@ -4776,7 +4840,7 @@ fn extract_next_pass_fallback(s: &str) -> (bool, i64) {
         || lower.contains("next_pass: true")
         || extract_next_passes_fallback(s) > 0;
     let passes = if has_true { 1 } else { 0 };
-    (has_true, passes)
+    (has_true, passes, None)
 }
 
 fn sync_next_pass_fields(val: &mut serde_json::Value) {
@@ -4790,8 +4854,21 @@ fn sync_next_pass_fields(val: &mut serde_json::Value) {
             .and_then(|a| a.as_array())
             .map_or(false, |arr| !arr.is_empty());
 
+        let prompt_str = if !has_actions {
+            None
+        } else {
+            obj.get("nextPass")
+                .and_then(|v| v.as_str())
+                .or_else(|| obj.get("next_pass").and_then(|v| v.as_str()))
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("false") && !s.eq_ignore_ascii_case("null"))
+                .map(str::to_string)
+        };
+
         let is_next_pass = if !has_actions {
             false
+        } else if let Some(ref p) = prompt_str {
+            !p.eq_ignore_ascii_case("false")
         } else {
             obj.get("nextPass")
                 .and_then(|v| v.as_bool())
@@ -4802,8 +4879,13 @@ fn sync_next_pass_fields(val: &mut serde_json::Value) {
 
         let passes_count = if is_next_pass { 1 } else { 0 };
 
-        obj.insert("nextPass".to_string(), serde_json::Value::Bool(is_next_pass));
-        obj.insert("next_pass".to_string(), serde_json::Value::Bool(is_next_pass));
+        if let Some(prompt) = prompt_str.filter(|p| !p.eq_ignore_ascii_case("true")) {
+            obj.insert("nextPass".to_string(), serde_json::Value::String(prompt.clone()));
+            obj.insert("next_pass".to_string(), serde_json::Value::String(prompt));
+        } else {
+            obj.insert("nextPass".to_string(), serde_json::Value::Bool(is_next_pass));
+            obj.insert("next_pass".to_string(), serde_json::Value::Bool(is_next_pass));
+        }
         obj.insert("next_passes".to_string(), serde_json::json!(passes_count));
 
         let narration_lower = obj
@@ -5032,11 +5114,16 @@ pub fn sanitize_json_output(raw: &str) -> String {
     }
 
     let actions = extract_actions_fallback(&step4);
-    let (is_next_pass, next_passes) = extract_next_pass_fallback(&step4);
+    let (is_next_pass, next_passes, next_pass_prompt) = extract_next_pass_fallback(&step4);
+    let next_pass_val = if let Some(prompt_str) = next_pass_prompt {
+        serde_json::Value::String(prompt_str)
+    } else {
+        serde_json::Value::Bool(is_next_pass)
+    };
     serde_json::json!({
         "narration": slice.replace('"', "'").replace('\n', " "),
-        "nextPass": is_next_pass,
-        "next_pass": is_next_pass,
+         "nextPass": next_pass_val,
+         "next_pass": next_pass_val,
         "next_passes": next_passes,
         "actions": actions,
         "quick_suggestions": []
@@ -6462,6 +6549,7 @@ impl LocalLlamaEngine {
         }
         let mut is_first_piece = true;
 
+        let mut running_sentences: Vec<String> = Vec::new();
         print!("[Local Llama] Réponse : ");
         let _ = std::io::stdout().flush();
 
@@ -6476,9 +6564,9 @@ impl LocalLlamaEngine {
             let candidates = ctx.candidates_ith(batch.n_tokens() - 1);
 
             // Fenêtre des 64 derniers tokens générés pour la pénalité de répétition
-            let penalty_window = past_tokens.len().saturating_sub(64);
+            let penalty_window = past_tokens.len().saturating_sub(192);
             let recent_tokens = &past_tokens[penalty_window..];
-            const REPEAT_PENALTY: f32 = 1.15;
+            const REPEAT_PENALTY: f32 = 1.20;
 
             // Argmax direct avec pénalité de répétition : zéro allocation heap par token (évite la corruption CRT)
             let mut best_token = None;
@@ -6562,6 +6650,7 @@ impl LocalLlamaEngine {
 
             // Streaming en temps réel de la narration vers le TTS et l'UI
             let nav_out = stream_parser.feed(&piece_str);
+            let mut sentence_loop_break = false;
             if !nav_out.text_chunk.is_empty() {
                 if let Some(evt) = event_tx {
                     let _ = evt.send(AgentEvent::NarrationChunk(nav_out.text_chunk));
@@ -6570,6 +6659,15 @@ impl LocalLlamaEngine {
 
             for sentence in nav_out.sentences {
                 let clean = crate::tts::sanitize_for_tts(&sentence);
+                let norm = clean.trim().to_lowercase();
+                if norm.len() > 25 {
+                    if running_sentences.iter().any(|prev| prev == &norm) {
+                        println!("[Local Llama] Boucle de répétition textuelle détectée. Interruption préventive de la génération.");
+                        sentence_loop_break = true;
+                    } else {
+                        running_sentences.push(norm);
+                    }
+                }
                 if !clean.trim().is_empty() {
                     if let Some(tts) = tts_tx {
                         if !crate::automation::IS_CHAT_TAB_ACTIVE.load(std::sync::atomic::Ordering::Relaxed) {
@@ -6582,6 +6680,10 @@ impl LocalLlamaEngine {
                         }
                     }
                 }
+            }
+
+            if sentence_loop_break {
+                break;
             }
 
             batch.clear();
@@ -7338,7 +7440,7 @@ Consignes strictes d'exécution :
 - DÉGAGEMENT ET MINIMISATION DE LIBERTIDE : L'overlay Libertide se minimise automatiquement lors du clic sur un contrôle applicatif pour dégager l'écran, puis se restaure avec animation à l'issue de l'exécution.
 - FIDÉLITÉ AUX CONTRÔLES RÉELS : Utilise strictement les libellés réels visibles à l'écran, sans inventer de noms de boutons ni ajouter de préfixes comme [bouton] ou #N.
 - NARRATION CONCISE : Explique en une phrase claire l'action entreprise dans "narration" sans réciter l'arbre technique de l'écran.
-- FIN D'ACTION : Si l'action de clic conclut la consigne, mets "nextPass": false. Si un simple focus est effectué sans clic, mets impérativement "nextPass": true pour cliquer à la passe suivante.
+- FIN D'ACTION : Si l'action de clic conclut la consigne, mets "nextPass": false. Si un simple focus est effectué sans clic, mets impérativement "nextPass": true ou la consigne textuelle de l'étape suivante pour cliquer à la passe suivante.
 
 Format de réponse strictement JSON :
 {{
@@ -7984,10 +8086,15 @@ pub fn run_local_llama_completion(
     // Ne pas relancer la synthèse vocale (TTS) lors de l'envoi de nouvelles données JSON d'analyse de page
     let effective_tts_tx = if is_json_update { None } else { tts_tx };
     let prefill_arg = if use_prefill { Some(prefill_json) } else { None };
+    let effective_max_tokens = if is_small {
+        (max_tokens as usize).min(520)
+    } else {
+        max_tokens as usize
+    };
 
     let mut res = engine.generate_completion(
         &formatted_prompt,
-        max_tokens as usize,
+        effective_max_tokens,
         Some(event_tx),
         effective_tts_tx,
         prefill_arg,
@@ -8068,7 +8175,7 @@ pub fn run_local_llama_completion(
         }
     }
 
-    if !preset.supports_complex_commands || is_small {
+    if !preset.supports_complex_commands {
         if let Ok(mut current_val) = serde_json::from_str::<serde_json::Value>(&res) {
             if let Some(obj) = current_val.as_object_mut() {
                 obj.insert("nextPass".to_string(), serde_json::Value::Bool(false));
@@ -8105,6 +8212,34 @@ pub fn run_local_llama_completion(
                     });
                 }
                 return Ok(serde_json::to_string(&current_val).unwrap_or(res));
+            }
+        }
+    } else if is_small {
+        if let Ok(mut current_val) = serde_json::from_str::<serde_json::Value>(&res) {
+            if let Some(obj) = current_val.as_object_mut() {
+                let goal_lower = clean_goal.to_lowercase();
+                let is_pure_analysis = (tags.contains(&CommandTag::ScreenReadingOrSummary)
+                    || tags.contains(&CommandTag::WebpageAnalysis)
+                    || tags.contains(&CommandTag::DocumentAndFileAnalysis))
+                    && !goal_lower.contains("clique")
+                    && !goal_lower.contains("ferme")
+                    && !goal_lower.contains("redui")
+                    && !goal_lower.contains("ouvre")
+                    && !goal_lower.contains("lance")
+                    && !goal_lower.contains("telecharg")
+                    && !goal_lower.contains("télécharg")
+                    && !goal_lower.contains("cherche")
+                    && !goal_lower.contains("trouve")
+                    && !goal_lower.contains("install");
+                if is_pure_analysis {
+                    obj.insert("nextPass".to_string(), serde_json::Value::Bool(false));
+                    obj.insert("next_pass".to_string(), serde_json::Value::Bool(false));
+                    obj.insert("next_passes".to_string(), serde_json::json!(0));
+                    if let Some(actions_arr) = obj.get_mut("actions").and_then(|a| a.as_array_mut()) {
+                        actions_arr.clear();
+                    }
+                    return Ok(serde_json::to_string(&current_val).unwrap_or(res));
+                }
             }
         }
     }

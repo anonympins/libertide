@@ -2850,30 +2850,38 @@ impl OverlayApp {
                     self.active_tab = ActiveTab::Assistance;
                 }
 
-                let chat_title = if self.twitch_messages.is_empty() {
-                    t!("ui.twitch_chat_tab").to_string()
-                } else {
-                    t!("ui.twitch_chat_count", count = self.twitch_messages.len()).to_string()
-                };
-                let is_chat_active = self.active_tab == ActiveTab::Chat;
-                let tab_chat = ui.selectable_label(is_chat_active, &chat_title);
-                let is_chat_key_hit = self.handle_accessible_widget(ui, &tab_chat, &chat_title, Some(&t!("roles.tab")), theme.accent);
-                let tab_chat_id = ui.make_persistent_id("dwell_tab_twitch_chat");
-                let chat_activated = if !is_chat_active {
-                    apply_dwell_to_response(ui, &mut self.dwell_state, tab_chat_id, &tab_chat)
-                } else {
-                    tab_chat.clicked()
-                };
-                if chat_activated || is_chat_key_hit {
-                    if self.active_tab != ActiveTab::Chat {
-                        self.stop_speaking();
+                let is_online = crate::overlay::is_internet_connected();
+                if is_online {
+                    let chat_title = if self.twitch_messages.is_empty() {
+                        t!("ui.twitch_chat_tab").to_string()
+                    } else {
+                        t!("ui.twitch_chat_count", count = self.twitch_messages.len()).to_string()
+                    };
+                    let is_chat_active = self.active_tab == ActiveTab::Chat;
+                    let tab_chat = ui.selectable_label(is_chat_active, &chat_title);
+                    let is_chat_key_hit = self.handle_accessible_widget(ui, &tab_chat, &chat_title, Some(&t!("roles.tab")), theme.accent);
+                    let tab_chat_id = ui.make_persistent_id("dwell_tab_twitch_chat");
+                    let chat_activated = if !is_chat_active {
+                        apply_dwell_to_response(ui, &mut self.dwell_state, tab_chat_id, &tab_chat)
+                    } else {
+                        tab_chat.clicked()
+                    };
+                    if chat_activated || is_chat_key_hit {
+                        if self.active_tab != ActiveTab::Chat {
+                            self.stop_speaking();
+                        }
+                        self.active_tab = ActiveTab::Chat;
+                        if self.twitch_search_results.is_empty() {
+                            let _ = self.command_sender.send(AgentCommand::SearchTwitch(String::new()));
+                        }
                     }
-                    self.active_tab = ActiveTab::Chat;
-                    if self.twitch_search_results.is_empty() {
-                        let _ = self.command_sender.send(AgentCommand::SearchTwitch(String::new()));
+                    tab_bar_max_x = tab_assist.rect.max.x.max(tab_chat.rect.max.x);
+                } else {
+                    if self.active_tab == ActiveTab::Chat {
+                        self.active_tab = ActiveTab::Assistance;
                     }
+                    tab_bar_max_x = tab_assist.rect.max.x;
                 }
-                tab_bar_max_x = tab_assist.rect.max.x.max(tab_chat.rect.max.x);
 
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     ui.spacing_mut().item_spacing.x = 4.0;
@@ -4214,6 +4222,10 @@ impl OverlayApp {
         max_chat_h: f32,
         theme: &ThemeColors,
     ) -> f32 {
+        if !crate::overlay::is_internet_connected() && self.active_tab == ActiveTab::Chat {
+            self.active_tab = ActiveTab::Assistance;
+        }
+
         let mut computed_chat_h = current_chat_h;
 
         ui.scope_builder(egui::UiBuilder::new().max_rect(messages_rect), |ui| {
