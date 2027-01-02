@@ -549,7 +549,8 @@ pub async fn call_llm_prompt(
         }
     }
 
-    let mut max_agent_passes = TARGET_REASONING_PASSES.load(Ordering::SeqCst).clamp(1, 15);
+    let max_allowed_passes = local_llm::resolve_max_passes(&llm_config);
+    let mut max_agent_passes = TARGET_REASONING_PASSES.load(Ordering::SeqCst).clamp(1, max_allowed_passes);
     let mut has_spoken = false;
     let mut pass = 1;
     let mut consecutive_repeat_count = 0usize;
@@ -873,7 +874,7 @@ pub async fn call_llm_prompt(
                             });
                         }
                         history.lock().await.clear();
-                        TARGET_REASONING_PASSES.store(5, Ordering::SeqCst);
+                        TARGET_REASONING_PASSES.store(2, Ordering::SeqCst);
                         break;
                     }
 
@@ -956,7 +957,7 @@ pub async fn call_llm_prompt(
             max_agent_passes = pass;
             println!("[Agent] Arrêt demandé (nextPass: false) : fin après la passe courante ({pass}).");
         } else {
-            max_agent_passes = 15;
+            max_agent_passes = max_allowed_passes;
             println!("[Agent] Poursuite de navigation en cours (nextPass: true) : étape {pass} vers étape {}", pass + 1);
         }
 
@@ -1187,10 +1188,8 @@ pub async fn call_llm_prompt(
             || lower_user_cmd.contains("film");
         if pass == 1 && is_media_request && actions_to_run.iter().any(|a| matches!(a, AgentAction::NavigateToUrl { .. } | AgentAction::OpenBrowser { .. })) {
             stop_requested = false;
-            if max_agent_passes < 6 {
-                max_agent_passes = 6;
-                TARGET_REASONING_PASSES.store(max_agent_passes, Ordering::SeqCst);
-            }
+            max_agent_passes = max_allowed_passes;
+            TARGET_REASONING_PASSES.store(max_agent_passes, Ordering::SeqCst);
             println!("[Agent Radio/Média - NAVIGATE_IN_WEBPAGE] Page ouverte : maintien des passes actives (max: {max_agent_passes}) pour naviguer dans la page web.");
         }
 
@@ -1349,8 +1348,8 @@ pub async fn call_llm_prompt(
             let _ = undo_last_system_action();
         }
 
-        const MAX_CLAMP: usize = 15;
-        let synced_passes = TARGET_REASONING_PASSES.load(Ordering::SeqCst).clamp(1, MAX_CLAMP);
+        let max_clamp: usize = max_allowed_passes;
+        let synced_passes = TARGET_REASONING_PASSES.load(Ordering::SeqCst).clamp(1, max_clamp);
         if synced_passes > max_agent_passes && !stop_requested {
             max_agent_passes = synced_passes;
             println!("[Agent] Quota de raisonnement resynchronisé avec TARGET_REASONING_PASSES : {max_agent_passes} passe(s) max");
@@ -1367,8 +1366,8 @@ pub async fn call_llm_prompt(
             }
         }
 
-        if !stop_requested && pass >= max_agent_passes && has_concrete_actions && max_agent_passes < MAX_CLAMP && consecutive_repeat_count == 0 {
-            max_agent_passes += 1;
+        if !stop_requested && pass >= max_agent_passes && has_concrete_actions && max_agent_passes < max_clamp && consecutive_repeat_count == 0 {
+            max_agent_passes = max_clamp;
             TARGET_REASONING_PASSES.store(max_agent_passes, Ordering::SeqCst);
             println!("[Agent] Passe de réévaluation post-action allouée automatiquement (passe {pass}/{max_agent_passes}).");
         }
@@ -1412,8 +1411,29 @@ pub async fn call_llm_prompt(
                 }
             }
 
+            let next_pass_instruction = history.lock().await.last().and_then(|m| {
+                if m.role == "assistant" {
+                    serde_json::from_str::<serde_json::Value>(&m.content).ok().and_then(|v| {
+                        v.get("nextPass")
+                            .or_else(|| v.get("next_pass"))
+                            .and_then(|np| np.as_str())
+                            .map(str::trim)
+                            .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("true") && !s.eq_ignore_ascii_case("false"))
+                            .map(str::to_string)
+                    })
+                } else {
+                    None
+                }
+            });
+
+            let goal_heading = if let Some(ref instruction) = next_pass_instruction {
+                format!("Consigne de l'étape : \"{}\" (objectif initial : \"{}\")", instruction, safe_user_instruction)
+            } else {
+                format!("Vérification d'avancement pour l'objectif : \"{}\"", safe_user_instruction)
+            };
+
             let mut step_prompt = format!(
-                "\n\n[Étape {next_pass}] Vérification d'avancement pour l'objectif : \"{}\".\n\
+                "\n\n[Étape {next_pass}] {goal_heading}.\n\
                 - RÈGLE LINGUISTIQUE STRICTE : Traduis et formule TOUT impérativement en {system_lang} dans \"narration\" et les suggestions.\n\
                 - RÈGLE NARRATION STRICTE : Ne décris et ne cite AUCUN contrôle technique ou composant de l'écran (boutons, liens, cibles #N). Rédige une réponse fluide focalisée UNIQUEMENT sur l'information et le contenu attendu par l'utilisateur.\n\
                 - FOCUS DE FENÊTRE PRIORITAIRE : Si l'action cible une fenêtre spécifique ou si la fenêtre souhaitée n'est pas au premier plan, place {{\"action\": \"focus_window\", \"title\": \"...\"}} EN TÊTE avant toute commande.\n\
@@ -1522,7 +1542,7 @@ pub fn spawn_agent_backend(
                         }
                         let _ = bg_tts_tx.send(TtsCommand::Stop);
                         IS_EMERGENCY_STOPPED.store(false, Ordering::SeqCst);
-                        let initial_passes = 6;
+                        let initial_passes = local_llm::resolve_max_passes(&current_llm_config);
                         TARGET_REASONING_PASSES.store(initial_passes, Ordering::SeqCst);
 
                         let history = history.clone();
@@ -2163,7 +2183,7 @@ pub fn spawn_agent_backend(
                         cancel_all_scheduled_tasks();
                         IS_EMERGENCY_STOPPED.store(false, Ordering::SeqCst);
                         IS_DICTATION_ACTIVE.store(false, Ordering::SeqCst);
-                        TARGET_REASONING_PASSES.store(5, Ordering::SeqCst);
+                        TARGET_REASONING_PASSES.store(2, Ordering::SeqCst);
                         if let Ok(mut hist) = IMMERSION_SCREEN_HISTORY.lock() {
                             hist.clear();
                         }

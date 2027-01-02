@@ -12,7 +12,7 @@ use llama_cpp_2::llama_backend::LlamaBackend;
 use llama_cpp_2::llama_batch::LlamaBatch;
 use llama_cpp_2::model::params::LlamaModelParams;
 use llama_cpp_2::model::LlamaModel;
-use crate::types::{estimate_token_count, AgentEvent, ChatMessage, TtsCommand};
+use crate::types::{estimate_token_count, AgentEvent, ChatMessage, LlmConfig, LlmProvider, TtsCommand};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum NarrationParseState {
     LookingForKey,
@@ -817,6 +817,21 @@ pub fn is_legacy_or_unsupported_gpu() -> bool {
         }
         false
     })
+}
+
+pub fn resolve_max_passes(llm_config: &LlmConfig) -> usize {
+    if llm_config.provider != LlmProvider::Local {
+        5
+    } else {
+        let preset = get_active_preset();
+        let id = preset.id.to_lowercase();
+        let name = preset.name.to_lowercase();
+        if id.contains("7b") || id.contains("8b") || name.contains("7b") || name.contains("8b") {
+            3
+        } else {
+            2
+        }
+    }
 }
 
 pub fn resolve_default_gpu_layers() -> u32 {
@@ -4755,7 +4770,7 @@ fn extract_next_passes_fallback(s: &str) -> i64 {
             let after_colon = after[colon + 1..].trim();
             let digits: String = after_colon.chars().take_while(|c| c.is_ascii_digit()).collect();
             if let Ok(n) = digits.parse::<i64>() {
-                return n.min(15);
+                return n.min(1);
             }
         }
     }
