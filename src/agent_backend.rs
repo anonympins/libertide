@@ -1610,7 +1610,7 @@ pub fn spawn_agent_backend(
                                     let truncated = &sum[..safe_limit];
                                     initial_screen_hint.push_str(truncated);
                                 }
-                                let mut detected_tags = local_llm::resolve_query_tags(clean_prompt, Some(&initial_screen_hint), None);
+                                let mut detected_tags = local_llm::fast_classify_intent(clean_prompt, Some(&initial_screen_hint));
 
                                 let has_file_or_doc = clean_prompt.contains(".pdf")
                                     || clean_prompt.contains(".png")

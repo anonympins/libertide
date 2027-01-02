@@ -496,6 +496,8 @@ pub fn list_interactive_elements(hwnd: HWND) -> Vec<UiaElementInfo> {
             }
         }
 
+        let is_browser = doc_rect.is_some() || is_browser_hwnd(hwnd, "");
+
         for i in 0..count {
             if let Ok(item) = elements.GetElement(i) {
                 let rect = item.CachedBoundingRectangle().or_else(|_| item.CurrentBoundingRectangle()).unwrap_or_default();
@@ -527,10 +529,14 @@ pub fn list_interactive_elements(hwnd: HWND) -> Vec<UiaElementInfo> {
 
                     let primary_class = class_name.split_whitespace().next().unwrap_or("").to_string();
 
-                    let (aria_role, aria_properties) = if let Ok(e2) = item.cast::<IUIAutomationElement2>() {
-                        let r = e2.CurrentAriaRole().ok().map(|b| b.to_string()).unwrap_or_default();
-                        let p = e2.CurrentAriaProperties().ok().map(|b| b.to_string()).unwrap_or_default();
-                        (r, p)
+                    let (aria_role, aria_properties) = if is_browser {
+                        if let Ok(e2) = item.cast::<IUIAutomationElement2>() {
+                            let r = e2.CurrentAriaRole().ok().map(|b| b.to_string()).unwrap_or_default();
+                            let p = e2.CurrentAriaProperties().ok().map(|b| b.to_string()).unwrap_or_default();
+                            (r, p)
+                        } else {
+                            (String::new(), String::new())
+                        }
                     } else {
                         (String::new(), String::new())
                     };
@@ -692,32 +698,46 @@ pub fn list_interactive_elements(hwnd: HWND) -> Vec<UiaElementInfo> {
                         continue;
                     }
 
-                    let mut value_text = item
-                        .GetCurrentPattern(UIA_ValuePatternId)
-                        .ok()
-                        .and_then(|p| p.cast::<IUIAutomationValuePattern>().ok())
-                        .and_then(|vp| vp.CurrentValue().ok())
-                        .map(|b| b.to_string())
-                        .unwrap_or_default()
-                        .trim().to_string();
+                    let may_have_value = is_edit_type
+                        || ctype == UIA_SliderControlTypeId
+                        || ctype == UIA_ProgressBarControlTypeId
+                        || ctype == UIA_ComboBoxControlTypeId
+                        || ctype == UIA_SpinnerControlTypeId
+                        || class_name.contains("edit")
+                        || class_name.contains("input")
+                        || class_name.contains("slider")
+                        || class_name.contains("textarea")
+                        || class_name.contains("search");
 
-                    if value_text.is_empty() {
-                        if let Ok(p) = item.GetCurrentPattern(UIA_RangeValuePatternId) {
-                            if let Ok(rvp) = p.cast::<IUIAutomationRangeValuePattern>() {
-                                if let Ok(val) = rvp.CurrentValue() {
-                                    value_text = format!("{:.0}", val);
+                    let mut value_text = String::new();
+                    if may_have_value {
+                        value_text = item
+                            .GetCurrentPattern(UIA_ValuePatternId)
+                            .ok()
+                            .and_then(|p| p.cast::<IUIAutomationValuePattern>().ok())
+                            .and_then(|vp| vp.CurrentValue().ok())
+                            .map(|b| b.to_string())
+                            .unwrap_or_default()
+                            .trim().to_string();
+
+                        if value_text.is_empty() {
+                            if let Ok(p) = item.GetCurrentPattern(UIA_RangeValuePatternId) {
+                                if let Ok(rvp) = p.cast::<IUIAutomationRangeValuePattern>() {
+                                    if let Ok(val) = rvp.CurrentValue() {
+                                        value_text = format!("{:.0}", val);
+                                    }
                                 }
                             }
                         }
-                    }
 
-                    if value_text.is_empty() {
-                        if let Ok(p) = item.GetCurrentPattern(UIA_LegacyIAccessiblePatternId) {
-                            if let Ok(legacy) = p.cast::<IUIAutomationLegacyIAccessiblePattern>() {
-                                if let Ok(val) = legacy.CurrentValue() {
-                                    let s = val.to_string();
-                                    if !s.trim().is_empty() {
-                                        value_text = s.trim().to_string();
+                        if value_text.is_empty() {
+                            if let Ok(p) = item.GetCurrentPattern(UIA_LegacyIAccessiblePatternId) {
+                                if let Ok(legacy) = p.cast::<IUIAutomationLegacyIAccessiblePattern>() {
+                                    if let Ok(val) = legacy.CurrentValue() {
+                                        let s = val.to_string();
+                                        if !s.trim().is_empty() {
+                                            value_text = s.trim().to_string();
+                                        }
                                     }
                                 }
                             }
@@ -995,18 +1015,39 @@ pub fn list_interactive_elements(hwnd: HWND) -> Vec<UiaElementInfo> {
 
                     let click_x = rect.left + width / 2;
                     let click_y = rect.top + height / 2;
-                    let pattern = item.GetCurrentPattern(UIA_InvokePatternId)
-                        .ok()
-                        .and_then(|p| p.cast::<IUIAutomationInvokePattern>().ok());
-                    let has_toggle = item.GetCurrentPattern(UIA_TogglePatternId).is_ok();
-                    let has_sel_item = item.GetCurrentPattern(UIA_SelectionItemPatternId).is_ok();
-                    let has_expand = item.GetCurrentPattern(UIA_ExpandCollapsePatternId).is_ok();
-                    let has_legacy = item.GetCurrentPattern(UIA_LegacyIAccessiblePatternId)
-                        .ok()
-                        .and_then(|p| p.cast::<IUIAutomationLegacyIAccessiblePattern>().ok())
-                        .and_then(|l| l.CurrentDefaultAction().ok())
-                        .map(|b| !b.to_string().trim().is_empty())
-                        .unwrap_or(false);
+                    let mut pattern = None;
+                    let mut has_toggle = false;
+                    let mut has_sel_item = false;
+                    let mut has_expand = false;
+                    let mut has_legacy = false;
+
+                    let may_have_action = is_button || is_link || is_tab || is_option || is_toggle || is_select;
+                    if may_have_action {
+                        pattern = item.GetCurrentPattern(UIA_InvokePatternId)
+                            .ok()
+                            .and_then(|p| p.cast::<IUIAutomationInvokePattern>().ok());
+
+                        if pattern.is_some() {
+                            // Couvert par InvokePattern
+                        } else if is_toggle {
+                            has_toggle = item.GetCurrentPattern(UIA_TogglePatternId).is_ok();
+                        } else if is_option || is_select || is_tab {
+                            has_sel_item = item.GetCurrentPattern(UIA_SelectionItemPatternId).is_ok();
+                            if !has_sel_item {
+                                has_expand = item.GetCurrentPattern(UIA_ExpandCollapsePatternId).is_ok();
+                            }
+                        } else {
+                            has_expand = item.GetCurrentPattern(UIA_ExpandCollapsePatternId).is_ok();
+                            if !has_expand {
+                                has_legacy = item.GetCurrentPattern(UIA_LegacyIAccessiblePatternId)
+                                    .ok()
+                                    .and_then(|p| p.cast::<IUIAutomationLegacyIAccessiblePattern>().ok())
+                                    .and_then(|l| l.CurrentDefaultAction().ok())
+                                    .map(|b| !b.to_string().trim().is_empty())
+                                    .unwrap_or(false);
+                            }
+                        }
+                    }
                     let has_action_pattern = pattern.is_some() || has_toggle || has_sel_item || has_expand || has_legacy;
                     let area = (width as i64) * (height as i64);
                     let index = results.len() + 1;

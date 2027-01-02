@@ -2627,7 +2627,8 @@ Règles impératives :
 - "nextPass" DOIT ÊTRE STRICTEMENT false.
 
 - CONCENTRATION : Réponds uniquement à l'intention de l'utilisateur. Ignore les contrôles secondaires.
-- VERBOSITÉ ET RICHESSE DES EXPLICATIONS : Ne te limite pas à une ou deux phrases lapidaires ou télégraphiques. Développe ton analyse, ta synthèse ou tes explications de manière substantielle, détaillée et articulée en plusieurs phrases ou points structurés.
+- VERBOSITÉ SANS RÉPÉTITION : Ne te limite pas à une phrase lapidaire. Développe ton analyse ou explication de manière articulée en 2 à 3 paragraphes concis. INTERDICTION FORMELLE DE TE RÉPÉTER ou de paraphraser une idée déjà exprimée. Chaque phrase doit apporter un élément informatif nouveau.
+- FERMETURE IMMÉDIATE : Dès que les constats essentiels sont exposés, conclus sans délayer ni chercher à combler du texte.
 - NON-RÉCITATION DE L'INTERFACE : Ne décris JAMAIS la structure de l'écran ni les contrôles (boutons, badges #N, menus) dans "narration".
 - FOND VS FORME : Intéresse-toi au sens/fond du contenu affiché, sans commenter les changements superficiels (onglets, focus) ni donner de conseils triviaux ("Pensez à sauvegarder").
 - NARRATION ORALE BASSE LATENCE : Démarre immédiatement par des mots concrets et directement oralisables dès le premier token (ex: 'J'ouvre la page...', 'Je baisse le son...'). N'utilise aucun titre Markdown, gras ou puce en début de narration afin que la synthèse vocale démarre instantanément en dessous de 200 ms. Rédige des phrases orales courtes et directes.
@@ -3083,14 +3084,15 @@ Règle d'or : réponse directe prioritaire à la demande de l'utilisateur :
 - PRIORITÉ ABSOLUE À LA DEMANDE : L'intention et la consigne de l'utilisateur priment sur tout le reste. Réponds directement, fidèlement et sans détour à sa question.
 - RÉPONSE DIRECTE : Dès que l'utilisateur pose une question ou cherche une information, consacre 100% de ton action et de ta narration à y répondre immédiatement.
 - RÉPONSE RAPIDE : Vérifie et exploite EN PRIORITÉ ABSOLUE le contenu de l'analyse ou description déjà produite dans l'historique. Si la réponse s'y trouve, N'EN FAIS PAS PLUS et réponds directement dans 'narration' avec "actions": [] et "nextPass": false .
-- REPONSE VERBEUSE : La narration retournée doit être plutôt verbeuse, avec un minimum de 3 phrases, jusqu'à 5 paragraphes et en markdown
+- RÉPONSE DÉTAILLÉE MAIS STRICTEMENT SANS RÉPÉTITION : Développe une analyse riche, informative et structurée en Markdown (3 à 5 phrases ou 2 à 3 paragraphes concis). INTERDICTION FORMELLE DE TOURNER EN BOUCLE : ne répète jamais deux fois la même idée ou la même phrase sous des formulations différentes.
 - NE TE LAISSE PAS NOYER PAR L'ÉCRAN : Ne te laisse jamais distraire par l'analyse technique de l'écran, les fenêtres secondaires, les éditeurs de code ou l'environnement de travail lorsque l'utilisateur pose une question (ex: météo, actualité, recherche d'information, question générale).
 - FOCALISATION EXCLUSIVE : Ne cite et ne décris JAMAIS les composants de l'interface ou les contrôles détectés (boutons, listes de cibles, champs). Ta "narration" doit s'adresser directement à l'utilisateur en ne traitant que du contenu pertinent pour sa demande.
 - Disponibilité réseau et modèles locaux : Si la connexion internet est coupée, n'émets aucune recherche en ligne et ne propose aucun téléchargement dans "narration". Ne suggère jamais plusieurs téléchargements pour le même modèle : le modèle compact Qwen 0.5B dessert à la fois le clavier et les commandes locales.
 
 Règles de narration et comportement :
 - CONCENTRATION : Réponds uniquement à l'intention de l'utilisateur. Ignore les contrôles secondaires.
-- VERBOSITÉ ET RICHESSE DES EXPLICATIONS : Ne te limite pas à une ou deux phrases lapidaires ou télégraphiques. Développe ton analyse, ta synthèse ou tes explications de manière substantielle, détaillée et articulée en plusieurs phrases ou points structurés.
+- VERBOSITÉ ET RICHESSE DES EXPLICATIONS : Ne te limite pas à une ou deux phrases lapidaires ou télégraphiques. Développe ton analyse de manière substantielle, mais sans verbiage redondant.
+- ANTI-BOUCLE ET ARRÊT SPONTANÉ : Dès que les informations requises sont communiquées, arrête-toi immédiatement et referme le JSON. Ne tente jamais d'ajouter des paragraphes artificiels.
 - NON-RÉCITATION DE L'INTERFACE : Ne décris JAMAIS la structure de l'écran ni les contrôles (boutons, badges #N, menus) dans "narration".
 - FOND VS FORME : Intéresse-toi au sens/fond du contenu affiché, sans commenter les changements superficiels (onglets, focus) ni donner de conseils triviaux ("Pensez à sauvegarder").
 - BANNIS LES CLICHÉS : Proscris les formules de veille passive ("Je vois que tu travailles sur...", "L'horloge vient de..."). Sois naturel, vivant et concis.
@@ -6547,6 +6549,7 @@ impl LocalLlamaEngine {
         }
         let mut is_first_piece = true;
 
+        let mut running_sentences: Vec<String> = Vec::new();
         print!("[Local Llama] Réponse : ");
         let _ = std::io::stdout().flush();
 
@@ -6561,9 +6564,9 @@ impl LocalLlamaEngine {
             let candidates = ctx.candidates_ith(batch.n_tokens() - 1);
 
             // Fenêtre des 64 derniers tokens générés pour la pénalité de répétition
-            let penalty_window = past_tokens.len().saturating_sub(64);
+            let penalty_window = past_tokens.len().saturating_sub(192);
             let recent_tokens = &past_tokens[penalty_window..];
-            const REPEAT_PENALTY: f32 = 1.15;
+            const REPEAT_PENALTY: f32 = 1.20;
 
             // Argmax direct avec pénalité de répétition : zéro allocation heap par token (évite la corruption CRT)
             let mut best_token = None;
@@ -6647,6 +6650,7 @@ impl LocalLlamaEngine {
 
             // Streaming en temps réel de la narration vers le TTS et l'UI
             let nav_out = stream_parser.feed(&piece_str);
+            let mut sentence_loop_break = false;
             if !nav_out.text_chunk.is_empty() {
                 if let Some(evt) = event_tx {
                     let _ = evt.send(AgentEvent::NarrationChunk(nav_out.text_chunk));
@@ -6655,6 +6659,15 @@ impl LocalLlamaEngine {
 
             for sentence in nav_out.sentences {
                 let clean = crate::tts::sanitize_for_tts(&sentence);
+                let norm = clean.trim().to_lowercase();
+                if norm.len() > 25 {
+                    if running_sentences.iter().any(|prev| prev == &norm) {
+                        println!("[Local Llama] Boucle de répétition textuelle détectée. Interruption préventive de la génération.");
+                        sentence_loop_break = true;
+                    } else {
+                        running_sentences.push(norm);
+                    }
+                }
                 if !clean.trim().is_empty() {
                     if let Some(tts) = tts_tx {
                         if !crate::automation::IS_CHAT_TAB_ACTIVE.load(std::sync::atomic::Ordering::Relaxed) {
@@ -6667,6 +6680,10 @@ impl LocalLlamaEngine {
                         }
                     }
                 }
+            }
+
+            if sentence_loop_break {
+                break;
             }
 
             batch.clear();
@@ -8069,10 +8086,15 @@ pub fn run_local_llama_completion(
     // Ne pas relancer la synthèse vocale (TTS) lors de l'envoi de nouvelles données JSON d'analyse de page
     let effective_tts_tx = if is_json_update { None } else { tts_tx };
     let prefill_arg = if use_prefill { Some(prefill_json) } else { None };
+    let effective_max_tokens = if is_small {
+        (max_tokens as usize).min(520)
+    } else {
+        max_tokens as usize
+    };
 
     let mut res = engine.generate_completion(
         &formatted_prompt,
-        max_tokens as usize,
+        effective_max_tokens,
         Some(event_tx),
         effective_tts_tx,
         prefill_arg,
@@ -8153,7 +8175,7 @@ pub fn run_local_llama_completion(
         }
     }
 
-    if !preset.supports_complex_commands || is_small {
+    if !preset.supports_complex_commands {
         if let Ok(mut current_val) = serde_json::from_str::<serde_json::Value>(&res) {
             if let Some(obj) = current_val.as_object_mut() {
                 obj.insert("nextPass".to_string(), serde_json::Value::Bool(false));
@@ -8190,6 +8212,34 @@ pub fn run_local_llama_completion(
                     });
                 }
                 return Ok(serde_json::to_string(&current_val).unwrap_or(res));
+            }
+        }
+    } else if is_small {
+        if let Ok(mut current_val) = serde_json::from_str::<serde_json::Value>(&res) {
+            if let Some(obj) = current_val.as_object_mut() {
+                let goal_lower = clean_goal.to_lowercase();
+                let is_pure_analysis = (tags.contains(&CommandTag::ScreenReadingOrSummary)
+                    || tags.contains(&CommandTag::WebpageAnalysis)
+                    || tags.contains(&CommandTag::DocumentAndFileAnalysis))
+                    && !goal_lower.contains("clique")
+                    && !goal_lower.contains("ferme")
+                    && !goal_lower.contains("redui")
+                    && !goal_lower.contains("ouvre")
+                    && !goal_lower.contains("lance")
+                    && !goal_lower.contains("telecharg")
+                    && !goal_lower.contains("télécharg")
+                    && !goal_lower.contains("cherche")
+                    && !goal_lower.contains("trouve")
+                    && !goal_lower.contains("install");
+                if is_pure_analysis {
+                    obj.insert("nextPass".to_string(), serde_json::Value::Bool(false));
+                    obj.insert("next_pass".to_string(), serde_json::Value::Bool(false));
+                    obj.insert("next_passes".to_string(), serde_json::json!(0));
+                    if let Some(actions_arr) = obj.get_mut("actions").and_then(|a| a.as_array_mut()) {
+                        actions_arr.clear();
+                    }
+                    return Ok(serde_json::to_string(&current_val).unwrap_or(res));
+                }
             }
         }
     }
