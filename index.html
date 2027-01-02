@@ -716,7 +716,7 @@
             <a id="dl-link-win-compat" href="#" role="button" onclick="downloadRelease('windowsCompat', event)" class="platform-link">🪟 Windows Compat (.msi)</a>
             <a id="dl-link-mac" href="#" role="button" onclick="downloadRelease('macos', event)" class="platform-link">🍎 macOS (.dmg)</a>
             <a id="dl-link-linux" href="#" role="button" onclick="downloadRelease('linux', event)" class="platform-link">🐧 Linux (.deb)</a>
-            <span class="platform-version-tag" id="platform-version-display">v0.9.6</span>
+            <span class="platform-version-tag" id="platform-version-display">v1.0.1</span>
         </div>
 
         <div class="downloads-badge-wrapper">
@@ -871,6 +871,22 @@
                     Sauvegardez et restaurez vos dispositions d'écran, applications et fenêtres d'une simple consigne orale. Retrouvez votre espace de travail intact.
                 </p>
             </div>
+
+            <div class="card">
+                <div class="card-icon">🖼️</div>
+                <h3 data-i18n="featImageTitle">Retouche et manipulation d'images en mémoire</h3>
+                <p data-i18n="featImageDesc">
+                    Ajustez luminosité, contraste, netteté par masque flou, rotation et miroir directement dans le chat, avec ouverture fluide dans l'application Photos.
+                </p>
+            </div>
+
+            <div class="card">
+                <div class="card-icon">💻</div>
+                <h3 data-i18n="featAppResolverTitle">Résolution sémantique des applications installées</h3>
+                <p data-i18n="featAppResolverDesc">
+                    Libertide analyse le registre et le menu Démarrer pour comprendre vos besoins fonctionnels (musique, retouche, GPU) et lancer le bon exécutable sans chemin codé en dur.
+                </p>
+            </div>
         </section>
 
         <!-- Section Commandes Vocales & Capacités LLM -->
@@ -986,6 +1002,26 @@
                     </ul>
                 </div>
 
+                <!-- Catégorie 5b : Retouche & Traitement d'Images -->
+                <div class="command-card">
+                    <div class="command-card-header">
+                        <span class="command-card-icon">🖼️</span>
+                        <div>
+                            <h3 data-i18n="cmdImageTitle">Retouche d'images & visionneuse Photos</h3>
+                            <span class="command-badge" data-i18n="cmdBadgeImage">Traitement d'image</span>
+                        </div>
+                    </div>
+                    <p class="command-desc" data-i18n="cmdImageDesc">
+                        Modifiez instantanément les photos jointes à l'aide de filtres en mémoire ou de boutons d'action rapide.
+                    </p>
+                    <ul class="command-examples" data-i18n="cmdImageList">
+                        <li>« <em>Augmente la netteté et le contraste de cette photo</em> »</li>
+                        <li>« <em>Passe l'image en noir et blanc</em> »</li>
+                        <li>« <em>Fais pivoter l'image de 90 degrés</em> » ou « <em>Mets-la en miroir</em> »</li>
+                        <li>« <em>Ouvre cette image dans Photos</em> »</li>
+                    </ul>
+                </div>
+
                 <!-- Catégorie 6 : Pilotage Sans Souris & Accessibilité -->
                 <div class="command-card">
                     <div class="command-card-header">
@@ -1005,6 +1041,7 @@
                         <li>« <em>Vider le presse-papier</em> » ou « <em>Verrouille la session</em> »</li>
                         <li>« <em>Ouvre le clavier virtuel</em> » ou « <em>Affiche la grille CAA</em> »</li>
                         <li>« <em>Active le démarrage automatique</em> » ou « <em>Vérifie l'autostart</em> »</li>
+                        <li>« <em>Agrandis la taille du curseur de souris</em> »</li>
                         <li>« <em>Focus sur le Bloc-notes et écris bonjour</em> »</li>
                     </ul>
                 </div>
@@ -1069,6 +1106,27 @@
                         <li>« <em>Restaure mon espace de travail</em> »</li>
                         <li>« <em>Sauvegarde l'espace sous le nom Recherche</em> »</li>
                         <li>« <em>Recharge l'espace de travail précédent</em> »</li>
+                    </ul>
+                </div>
+
+                <!-- Catégorie 10 : Lancement d'applications par usage -->
+                <div class="command-card">
+                    <div class="command-card-header">
+                        <span class="command-card-icon">💻</span>
+                        <div>
+                            <h3 data-i18n="cmdAppLaunchTitle">Ouverture d'applications par usage</h3>
+                            <span class="command-badge" data-i18n="cmdBadgeAppLaunch">Usage & contexte</span>
+                        </div>
+                    </div>
+                    <p class="command-desc" data-i18n="cmdAppLaunchDesc">
+                        Ouvrez vos programmes sans vous soucier de leur nom exact ou de leur chemin d'accès.
+                    </p>
+                    <ul class="command-examples" data-i18n="cmdAppLaunchList">
+                        <li>« <em>Ouvre mon lecteur de musique</em> »</li>
+                        <li>« <em>Lance mon logiciel de retouche photo</em> »</li>
+                        <li>« <em>Ouvre la calculatrice</em> »</li>
+                        <li>« <em>Ouvre les paramètres de ma carte graphique</em> »</li>
+                        <li>« <em>Lance un outil de nettoyage système</em> »</li>
                     </ul>
                 </div>
             </div>
@@ -1261,6 +1319,16 @@
             featWorkspacesDesc: "Sauvegardez et restaurez vos dispositions d'écran, applications et fenêtres d'une simple consigne orale. Retrouvez votre espace de travail intact.",
             cmdWorkspacesTitle: "Espaces de travail et sauvegarde",
             cmdBadgeWorkspaces: "Agencements & session",
+            featImageTitle: "Retouche et manipulation d'images en mémoire",
+            featImageDesc: "Ajustez luminosité, contraste, netteté par masque flou, rotation et miroir directement dans le chat, avec ouverture fluide dans l'application Photos.",
+            featAppResolverTitle: "Résolution sémantique des applications installées",
+            featAppResolverDesc: "Libertide analyse le registre et le menu Démarrer pour comprendre vos besoins fonctionnels (musique, retouche, GPU) et lancer le bon exécutable sans chemin codé en dur.",
+            cmdImageTitle: "Retouche d'images & visionneuse Photos",
+            cmdBadgeImage: "Traitement d'image",
+            cmdAppLaunchTitle: "Ouverture d'applications par usage",
+            cmdBadgeAppLaunch: "Usage & contexte",
+            cmdAppLaunchDesc: "Ouvrez vos programmes sans vous soucier de leur nom exact ou de leur chemin d'accès.",
+            cmdAppLaunchList: "<li>« <em>Ouvre mon lecteur de musique</em> »</li><li>« <em>Lance mon logiciel de retouche photo</em> »</li><li>« <em>Ouvre la calculatrice</em> »</li><li>« <em>Ouvre les paramètres de ma carte graphique</em> »</li><li>« <em>Lance un outil de nettoyage système</em> »</li>",
             cmdWorkspacesDesc: "Mémorisation et restauration instantanée de vos dispositions de fenêtres et contextes applicatifs.",
             cmdWorkspacesList: "<li>« <em>Sauvegarde mon espace de travail actuel</em> »</li><li>« <em>On verra ça plus tard</em> » <small>(mémorise toutes les fenêtres ouvertes)</small></li><li>« <em>Restaure mon espace de travail</em> »</li><li>« <em>Sauvegarde l'espace sous le nom Recherche</em> »</li><li>« <em>Recharge l'espace de travail précédent</em> »</li>",
             cmdCompanionList: "<li>« <em>Tu m'entends ?</em> » ➔ Réponse chaleureuse immédiate</li><li>« <em>Je me sens un peu fatigué aujourd'hui</em> »</li><li>« <em>Raconte-moi une anecdote étonnante sur l'espace</em> »</li><li>« <em>Change de voix</em> » ou « <em>Active la voix clonée</em> »</li><li>« <em>Active le contraste élevé</em> » ou « <em>Grossis le texte</em> »</li>",
@@ -1374,6 +1442,16 @@
             featWorkspacesDesc: "Save and restore your screen layouts, applications, and windows with a single voice command. Resume your exact workspace at any time.",
             cmdWorkspacesTitle: "Workspaces and layout restore",
             cmdBadgeWorkspaces: "Layouts & session",
+            featImageTitle: "In-memory image manipulation and enhancement",
+            featImageDesc: "Adjust brightness, contrast, unsharp mask sharpness, rotation, and flipping in-memory with instant preview and Photos viewer launch.",
+            featAppResolverTitle: "Semantic resolution of installed applications",
+            featAppResolverDesc: "Discovers your installed programs from the registry and Start Menu to map natural intents (music, photo editing, GPU settings) to proper executables.",
+            cmdImageTitle: "Image editing & Photos protocol",
+            cmdBadgeImage: "Image processing",
+            cmdAppLaunchTitle: "Application launch by usage",
+            cmdBadgeAppLaunch: "Intent & context",
+            cmdAppLaunchDesc: "Launch programs according to your functional need without remembering exact names or paths.",
+            cmdAppLaunchList: "<li>“<em>Open my music player</em>”</li><li>“<em>Launch my photo editor</em>”</li><li>“<em>Open calculator</em>”</li><li>“<em>Open graphic card settings</em>”</li><li>“<em>Launch a system cleanup tool</em>”</li>",
             cmdWorkspacesDesc: "Instant snapshot and restoration of active application window arrangements.",
             cmdWorkspacesList: "<li>“<em>Save my current workspace</em>”</li><li>“<em>Let's do this later</em>” <small>(memorizes all open windows)</small></li><li>“<em>Restore my workspace</em>”</li><li>“<em>Save workspace as Research</em>”</li><li>“<em>Recharge previous workspace</em>”</li>",
             cmdCompanionList: "<li>“<em>Can you hear me?</em>” ➔ Immediate warm response</li><li>“<em>I am feeling a bit tired today</em>”</li><li>“<em>Tell me an interesting fact about space</em>”</li><li>“<em>Change voice</em>” or “<em>Activate cloned voice</em>”</li><li>“<em>Turn on high contrast</em>” or “<em>Increase text size</em>”</li>",
@@ -1487,6 +1565,10 @@
             featWorkspacesDesc: "Speichern und wiederherstellen von Bildschirmlayouts, Fenstern und Apps mit einem einzigen Sprachbefehl.",
             cmdWorkspacesTitle: "Arbeitsbereiche und sitzungsspeicherung",
             cmdBadgeWorkspaces: "Layouts & sitzung",
+            cmdAppLaunchTitle: "App-Start nach Verwendungszweck",
+            cmdBadgeAppLaunch: "Zweck & Kontext",
+            cmdAppLaunchDesc: "Starten Sie Programme nach Bedarf, ohne genaue Dateinamen oder Pfade zu kennen.",
+            cmdAppLaunchList: "<li>„<em>Musikplayer öffnen</em>“</li><li>„<em>Mein Fotobearbeitungsprogramm starten</em>“</li><li>„<em>Taschenrechner öffnen</em>“</li><li>„<em>Grafikkarten-Einstellungen öffnen</em>“</li><li>„<em>Systembereinigung starten</em>“</li>",
             cmdWorkspacesDesc: "Sofortige Speicherung und Wiederherstellung geöffneter Fenster und Arbeitskontexte.",
             cmdWorkspacesList: "<li>„<em>Meinen aktuellen Arbeitsbereich speichern</em>“</li><li>„<em>Das machen wir später</em>“ <small>(merkt sich alle Fenster)</small></li><li>„<em>Meinen Arbeitsbereich wiederherstellen</em>“</li><li>„<em>Arbeitsbereich als Recherche speichern</em>“</li><li>„<em>Vorherigen Arbeitsbereich laden</em>“</li>",
             cmdCompanionList: "<li>„<em>Hörst du mich?</em>“ ➔ Sofortige freundliche Antwort</li><li>„<em>Ich fühle mich heute etwas erschöpft</em>“</li><li>„<em>Erzähle mir eine spannende Anekdote über den Weltraum</em>“</li><li>„<em>Stimme wechseln</em>“ oder „<em>Klon-Stimme aktivieren</em>“</li><li>„<em>Hohen Kontrast aktivieren</em>“ oder „<em>Text vergrößern</em>“</li>",
@@ -1600,6 +1682,10 @@
             featWorkspacesDesc: "Guarde y restaure sus distribuciones de pantalla, aplicaciones y ventanas con un simple comando de voz.",
             cmdWorkspacesTitle: "Espacios de trabajo y restauración",
             cmdBadgeWorkspaces: "Diseños & sesión",
+            cmdAppLaunchTitle: "Apertura de aplicaciones por uso",
+            cmdBadgeAppLaunch: "Uso y contexto",
+            cmdAppLaunchDesc: "Abra sus programas según su necesidad funcional sin recordar nombres exactos ni rutas.",
+            cmdAppLaunchList: "<li>«<em>Abre mi reproductor de música</em>»</li><li>«<em>Inicia mi editor de fotos</em>»</li><li>«<em>Abre la calculadora</em>»</li><li>«<em>Abre los ajustes de la tarjeta gráfica</em>»</li><li>«<em>Inicia una herramienta de limpieza del sistema</em>»</li>",
             cmdWorkspacesDesc: "Memorización y restauración instantánea de la disposición de ventanas y contextos de trabajo.",
             cmdWorkspacesList: "<li>«<em>Guarda mi espacio de trabajo actual</em>»</li><li>«<em>Lo vemos más tarde</em>» <small>(memoriza todas las ventanas abiertas)</small></li><li>«<em>Restaura mi espacio de trabajo</em>»</li><li>«<em>Guarda este espacio como Investigación</em>»</li><li>«<em>Recarga el espacio anterior</em>»</li>",
             cmdCompanionList: "<li>«<em>¿Me oyes?</em>» ➔ Respuesta inmediata y reconfortante</li><li>«<em>Hoy me siento algo cansado</em>»</li><li>«<em>Cuéntame una curiosidad sobre el universo</em>»</li><li>«<em>Cambia de voz</em>» o «<em>Activa la voz clonada</em>»</li><li>«<em>Activa el alto contraste</em>» o «<em>Aumenta el texto</em>»</li>",
@@ -1713,6 +1799,10 @@
             featWorkspacesDesc: "Salva e ripristina la disposizione di finestre, app e schede con un semplice comando vocale.",
             cmdWorkspacesTitle: "Spazi di lavoro e ripristino",
             cmdBadgeWorkspaces: "Layout & sessione",
+            cmdAppLaunchTitle: "Apertura di applicazioni per uso",
+            cmdBadgeAppLaunch: "Uso e contesto",
+            cmdAppLaunchDesc: "Avvia i programmi in base al tuo bisogno funzionale senza ricordare nomi esatti o percorsi.",
+            cmdAppLaunchList: "<li>«<em>Apri il lettore musicale</em>»</li><li>«<em>Avvia il mio editor di foto</em>»</li><li>«<em>Apri la calcolatrice</em>»</li><li>«<em>Apri le impostazioni della scheda grafica</em>»</li><li>«<em>Avvia uno strumento di pulizia del sistema</em>»</li>",
             cmdWorkspacesDesc: "Memorizzazione e ripristino istantaneo delle finestre sullo schermo e del contesto di lavoro.",
             cmdWorkspacesList: "<li>«<em>Salva il mio spazio di lavoro attuale</em>»</li><li>«<em>Ci pensiamo più tardi</em>» <small>(memorizza tutte le finestre aperte)</small></li><li>«<em>Ripristina il mio spazio di lavoro</em>»</li><li>«<em>Salva lo spazio come Ricerca</em>»</li><li>«<em>Ricarica lo spazio precedente</em>»</li>",
             cmdCompanionList: "<li>«<em>Mi senti?</em>» ➔ Risposta immediata e calorosa</li><li>«<em>Oggi mi sento un po' stanco</em>»</li><li>«<em>Raccontami una curiosità sullo spazio</em>»</li><li>«<em>Cambia voce</em>» o «<em>Attiva la voce clonata</em>»</li><li>«<em>Attiva il contrasto elevato</em>» o «<em>Ingrandisci il testo</em>»</li>",
@@ -1826,6 +1916,10 @@
             featWorkspacesDesc: "声ひとことで画面上のウィンドウ配置やアプリ構成を記憶し、いつでも元の作業環境へ瞬時に復元。",
             cmdWorkspacesTitle: "ワークスペースと復元",
             cmdBadgeWorkspaces: "レイアウト＆セッション",
+            cmdAppLaunchTitle: "用途に応じたアプリ起動",
+            cmdBadgeAppLaunch: "目的と文脈",
+            cmdAppLaunchDesc: "実行ファイル名や正確なパスを覚えることなく、目的や用途を伝えるだけで目的のアプリを起動。",
+            cmdAppLaunchList: "<li>「<em>音楽プレーヤーを開いて</em>」</li><li>「<em>写真編集ソフトを起動</em>」</li><li>「<em>電卓を開いて</em>」</li><li>「<em>グラフィックボードの設定を開いて</em>」</li><li>「<em>システムクリーナーを起動</em>」</li>",
             cmdWorkspacesDesc: "開いているウィンドウの配置や作業コンテキストを即座に記憶・復元。",
             cmdWorkspacesList: "<li>「<em>現在のワークスペースを保存して</em>」</li><li>「<em>あとでやる</em>」 <small>(すべてのウィンドウ配置を記憶)</small></li><li>「<em>ワークスペースを復元して</em>」</li><li>「<em>この配置をリサーチという名前で保存</em>」</li><li>「<em>前のワークスペースを再読み込み</em>」</li>",
             cmdCompanionList: "<li>「<em>聞こえる？</em>」 ➔ 即座に温かく応答</li><li>「<em>今日は少し体が疲れたよ</em>」</li><li>「<em>宇宙についての面白い話を教えて</em>」</li><li>「<em>声を切り替えて</em>」または「<em>クローン音声を有効化</em>」</li><li>「<em>ハイコントラストをオン</em>」または「<em>文字を大きくして</em>」</li>",
@@ -1939,6 +2033,10 @@
             featWorkspacesDesc: "Salve e restaure suas disposições de tela, janelas e aplicativos com um comando de voz.",
             cmdWorkspacesTitle: "Espaços de trabalho e restauração",
             cmdBadgeWorkspaces: "Layouts & sessão",
+            cmdAppLaunchTitle: "Abertura de aplicativos por uso",
+            cmdBadgeAppLaunch: "Uso e contexto",
+            cmdAppLaunchDesc: "Abra programas conforme sua necessidade funcional sem precisar lembrar nomes exatos ou caminhos.",
+            cmdAppLaunchList: "<li>«<em>Abre meu reprodutor de música</em>»</li><li>«<em>Inicia meu editor de fotos</em>»</li><li>«<em>Abre a calculadora</em>»</li><li>«<em>Abre as configurações da placa de vídeo</em>»</li><li>«<em>Inicia uma ferramenta de limpeza do sistema</em>»</li>",
             cmdWorkspacesDesc: "Memorização e restauração instantânea da organização de janelas e contextos de trabalho.",
             cmdWorkspacesList: "<li>«<em>Salva meu espaço de trabalho atual</em>»</li><li>«<em>Depois a gente vê isso</em>» <small>(memoriza todas as janelas abertas)</small></li><li>«<em>Restaura meu espaço de trabalho</em>»</li><li>«<em>Salva este espaço como Pesquisa</em>»</li><li>«<em>Recarrega o espaço anterior</em>»</li>",
             cmdCompanionList: "<li>«<em>Estás a ouvir-me?</em>» ➔ Resposta acolhedora imediata</li><li>«<em>Sinto-me um pouco cansado hoje</em>»</li><li>«<em>Conta-me um fato curioso sobre o espaço</em>»</li><li>«<em>Muda de voz</em>» ou «<em>Ativa a voz clonada</em>»</li><li>«<em>Ativa o alto contraste</em>» ou «<em>Aumenta o texto</em>»</li>",
@@ -2052,6 +2150,10 @@
             featWorkspacesDesc: "Сохраняйте и восстанавливайте расположение окон, приложений и документов одной голосовой командой.",
             cmdWorkspacesTitle: "Рабочие пространства и восстановление",
             cmdBadgeWorkspaces: "Окна и сессия",
+            cmdAppLaunchTitle: "Запуск приложений по назначению",
+            cmdBadgeAppLaunch: "Назначение и контекст",
+            cmdAppLaunchDesc: "Запускайте нужные программы по их назначению, не вспоминая точные имена файлов и пути.",
+            cmdAppLaunchList: "<li>«<em>Включи мой плеер для музыки</em>»</li><li>«<em>Запусти редактор фото</em>»</li><li>«<em>Открой калькулятор</em>»</li><li>«<em>Открой настройки видеокарты</em>»</li><li>«<em>Запусти очистку системы</em>»</li>",
             cmdWorkspacesDesc: "Мгновенное сохранение и восстановление раскладки окон и рабочих контекстов.",
             cmdWorkspacesList: "<li>«<em>Сохрани текущее рабочее пространство</em>»</li><li>«<em>Отложим на потом</em>» <small>(запоминает все открытые окна)</small></li><li>«<em>Восстанови мое рабочее пространство</em>»</li><li>«<em>Сохрани рабочее пространство под именем Работа</em>»</li><li>«<em>Загрузи предыдущее рабочее пространство</em>»</li>",
             cmdCompanionList: "<li>«<em>Ты меня слышишь?</em>» ➔ Мгновенный теплый ответ</li><li>«<em>Я сегодня немного устал</em>»</li><li>«<em>Расскажи интересный факт о космосе</em>»</li><li>«<em>Смени голос</em>» или «<em>Включи клонированный голос</em>»</li><li>«<em>Включи высокую контрастность</em>» или «<em>Увеличь текст</em>»</li>",
@@ -2165,6 +2267,10 @@
             featWorkspacesDesc: "只需一句话即可保存和恢复屏幕上的窗口布局、应用程序与标签页，随时无缝重回工作状态。",
             cmdWorkspacesTitle: "工作区与布局恢复",
             cmdBadgeWorkspaces: "布局与会话",
+            cmdAppLaunchTitle: "按用途智能启动应用程序",
+            cmdBadgeAppLaunch: "用途与上下文",
+            cmdAppLaunchDesc: "根据实际功能需求启动程序，无需记忆准确的软件名称或安装路径。",
+            cmdAppLaunchList: "<li>“<em>打开我的音乐播放器</em>”</li><li>“<em>启动照片编辑软件</em>”</li><li>“<em>打开计算器</em>”</li><li>“<em>打开显卡设置</em>”</li><li>“<em>启动系统清理工具</em>”</li>",
             cmdWorkspacesDesc: "实时记忆与一键还原桌面窗口布局与多任务工作上下文。",
             cmdWorkspacesList: "<li>“<em>保存我当前的工作区</em>”</li><li>“<em>稍后再做</em>” <small>(自动记住所有已打开窗口)</small></li><li>“<em>恢复我的工作区</em>”</li><li>“<em>把当前工作区命名为研究并保存</em>”</li><li>“<em>重新加载上一个工作区</em>”</li>",
             cmdCompanionList: "<li>“<em>你听得清我说话吗？</em>” ➔ 立即给予温暖回应</li><li>“<em>我今天感觉有点疲惫</em>”</li><li>“<em>给我讲一个有趣的太空科普冷知识</em>”</li><li>“<em>换一种声音</em>” 或 “<em>启用克隆音色</em>”</li><li>“<em>开启高对比度模式</em>” 或 “<em>放大界面文字</em>”</li>",
@@ -2182,7 +2288,7 @@
         }
     };
 
-    let currentVersion = '0.9.6';
+    let currentVersion = '1.0.1';
     let availableDownloads = getDownloadUrls(currentVersion);
     let assetsChecked = false;
     let downloadSizes = {};
