@@ -1843,6 +1843,7 @@ pub fn spawn_audio_worker(event_tx: Sender<AgentEvent>, _api_key: String) -> Sen
                 if let Ok(AudioCommand::Stop) = cmd_rx.try_recv() {
                     let _ = event_tx.send(AgentEvent::StatusChanged(AgentStatus::Idle));
                     crate::set_mic_audio_level(0.0);
+                    crate::audio_player::check_volume_watchdog();
                     break;
                 }
 
@@ -1863,6 +1864,7 @@ pub fn spawn_audio_worker(event_tx: Sender<AgentEvent>, _api_key: String) -> Sen
                             last_barge_in_time = Instant::now();
                             println!("[AEC] 🗣️ Barge-in détecté : interruption vocale naturelle de l'agent !");
                             crate::audio_player::stop_all_playback();
+                            crate::audio_player::restore_volume_safeguard();
                             crate::local_llm::cancel_local_llm_generation();
                             crate::aec::clear_playback_reference();
                             aec.reset();

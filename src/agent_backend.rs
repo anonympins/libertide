@@ -206,6 +206,7 @@ fn action_coarse_key(action: &AgentAction) -> String {
 pub struct BusyGuard;
 impl Drop for BusyGuard {
     fn drop(&mut self) {
+        crate::audio_player::restore_volume_safeguard();
         AGENT_BUSY.store(false, Ordering::SeqCst);
     }
 }
@@ -529,7 +530,7 @@ pub async fn call_llm_prompt(
             "[Universal LLM Router] Modèle: {:?} ({}) | Consigne: \"{}\" | Tags: {:?}",
             llm_config.provider, llm_config.model, clean_goal, tags
         );
-        local_llm::build_routed_system_prompt(&tags, &system_lang)
+        local_llm::build_routed_system_prompt_with_goal(&tags, &system_lang, Some(clean_goal))
     };
 
     {
@@ -555,6 +556,7 @@ pub async fn call_llm_prompt(
     let mut last_executed_actions: Vec<String> = Vec::new();
 
     while pass <= max_agent_passes {
+        crate::audio_player::check_volume_watchdog();
         if is_request_cancelled(request_id) {
             return;
         }
@@ -1128,6 +1130,21 @@ pub async fn call_llm_prompt(
         }
 
         let mut actions_to_run = payload.actions;
+
+        for act in &actions_to_run {
+            match act {
+                AgentAction::MuteAudio => {
+                    crate::audio_player::record_temporary_mute();
+                }
+                AgentAction::SetVolume { command } if command == "mute" || command == "min" => {
+                    crate::audio_player::record_temporary_mute();
+                }
+                AgentAction::SetVolume { command } if command == "unmute" || command == "up" => {
+                    crate::audio_player::clear_temporary_mute_flag();
+                }
+                _ => {}
+            }
+        }
 
         let lower_user_cmd = safe_user_instruction.to_lowercase();
         let is_bw_requested = lower_user_cmd.contains("noir et blanc")
@@ -1768,8 +1785,11 @@ pub fn spawn_agent_backend(
                                 }
                                 for word in clean_prompt.split_whitespace() {
                                     let clean_w = word.trim_matches(['"', '\'', '(', ')', '<', '>', ',', ';']);
-                                    if !clean_w.is_empty() && !path_candidates.iter().any(|p| p == clean_w) {
-                                        path_candidates.push(clean_w.to_string());
+                                    if clean_w.len() >= 3 && (clean_w.contains('.') || clean_w.contains('/') || clean_w.contains('\\')) {
+                                        let p = std::path::Path::new(clean_w);
+                                        if (p.is_file() || p.is_dir()) && !path_candidates.iter().any(|p_cand| p_cand == clean_w) {
+                                            path_candidates.push(clean_w.to_string());
+                                        }
                                     }
                                 }
                                 println!("[Fichier/Image] Candidats potentiels extraits de la consigne : {:?}", path_candidates);
@@ -2138,6 +2158,7 @@ pub fn spawn_agent_backend(
                         if let Some(handle) = current_task.take() {
                             handle.abort();
                         }
+                        crate::audio_player::restore_volume_safeguard();
                         let _ = bg_tts_tx.send(TtsCommand::Stop);
                         cancel_all_scheduled_tasks();
                         IS_EMERGENCY_STOPPED.store(false, Ordering::SeqCst);

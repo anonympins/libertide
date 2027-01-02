@@ -1898,6 +1898,7 @@ pub fn resolve_llm_config() -> LlmConfig {
 
 #[cfg(windows)]
 pub fn restart_application() {
+    crate::audio_player::restore_volume_safeguard();
     crate::ui::release_audio_duck_immediate();
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x08000000;
@@ -1969,6 +1970,7 @@ pub fn restart_application() {
 
 #[cfg(not(windows))]
 pub fn restart_application() {
+    crate::audio_player::restore_volume_safeguard();
     crate::ui::release_audio_duck_immediate();
     if let Ok(exe) = std::env::current_exe() {
         let args: Vec<String> = std::env::args().skip(1).collect();

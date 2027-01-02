@@ -336,6 +336,9 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
     println!("[Actions] Exécution de {} action(s) système...", actions.len());
 
     let mut newly_spawned_hwnd: Option<HWND> = None;
+    let overlay_hwnd = unsafe {
+        FindWindowW(None, w!("Libertide overlay")).unwrap_or(HWND(std::ptr::null_mut()))
+    };
 
     for action in actions {
         if is_request_cancelled(request_id) {
@@ -382,15 +385,28 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
             }
         }
         if let AgentAction::OpenApp { name } = action {
+            let clean_name = if let Some((before, _)) = name.split_once('(') {
+                before.trim()
+            } else {
+                name.trim()
+            };
             let current_windows = list_user_windows();
-            let matched_hwnds = find_windows_matching(name, &current_windows, None);
+            let matched_hwnds = find_windows_matching(clean_name, &current_windows, None);
             if let Some(&hwnd) = matched_hwnds.first() {
                 force_foreground_window(hwnd);
                 restore_if_iconic(hwnd);
-                crate::app_resolver::record_app_usage(name);
-                println!("[Actions] Fenêtre déjà existante pour '{}' [HWND {:?}], restaurée et placée au premier plan.", name, hwnd.0);
+                crate::app_resolver::record_app_usage(clean_name);
+                println!("[Actions] Fenêtre déjà existante pour '{}' [HWND {:?}], restaurée et placée au premier plan.", clean_name, hwnd.0);
                 newly_spawned_hwnd = Some(hwnd);
-                feedback.push(format!("Application '{}' déjà ouverte : fenêtre restaurée et placée au premier plan.", name));
+                feedback.push(format!("Application '{}' déjà ouverte : fenêtre restaurée et placée au premier plan.", clean_name));
+                #[cfg(windows)]
+                {
+                    std::thread::sleep(Duration::from_millis(250));
+                    force_foreground_window(hwnd);
+                    const VK_MENU: VIRTUAL_KEY = VIRTUAL_KEY(0x12);
+                    send_hotkey(&[], VK_MENU);
+                    println!("[Actions] Touche Alt envoyée à la fenêtre existante pour activer les contrôles d'accessibilité.");
+                }
                 continue;
             }
 
@@ -399,7 +415,7 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
                 .map(|(h, _)| h.0 as isize)
                 .collect();
 
-            let launched = if let Some(exe_path) = find_executable_in_path(name) {
+            let launched = if let Some(exe_path) = find_executable_in_path(clean_name) {
                 let stem = exe_path
                     .file_stem()
                     .and_then(|s| s.to_str())
@@ -411,29 +427,29 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
                     cmd.creation_flags(CREATE_NEW_CONSOLE);
                 }
                 cmd.spawn().is_ok()
-            } else if let Ok(msg) = crate::app_resolver::resolve_and_launch_app(name) {
+            } else if let Ok(msg) = crate::app_resolver::resolve_and_launch_app(clean_name) {
                 feedback.push(msg);
                 true
             } else {
-                let mut cmd = std::process::Command::new(name.trim());
+                let mut cmd = std::process::Command::new(clean_name);
                 cmd.creation_flags(CREATE_NEW_CONSOLE);
                 cmd.spawn().is_ok()
             };
 
             if !launched {
                 if crate::overlay::is_internet_connected() {
-                    let search_url = format!("https://www.google.com/search?q={}", urlencoding_simple(name));
+                    let search_url = format!("https://www.google.com/search?q={}", urlencoding_simple(clean_name));
                     println!("[Actions] Exécutable introuvable, ouverture de la recherche : {}", search_url);
                     let browser_hwnd = launch_browser_new_window(&search_url);
                     newly_spawned_hwnd = browser_hwnd;
-                    feedback.push(format!("Application non trouvée localement ; recherche web lancée pour '{}'.", name));
+                    feedback.push(format!("Application non trouvée localement ; recherche web lancée pour '{}'.", clean_name));
                 } else {
-                    println!("[Actions] Exécutable introuvable pour '{}' et machine hors-ligne.", name);
-                    feedback.push(format!("Application '{}' introuvable sur le système (hors-ligne).", name));
+                    println!("[Actions] Exécutable introuvable pour '{}' et machine hors-ligne.", clean_name);
+                    feedback.push(format!("Application '{}' introuvable sur le système (hors-ligne).", clean_name));
                 }
             } else {
-                crate::app_resolver::record_app_usage(name);
-                feedback.push(format!("Application '{}' lancée.", name));
+                crate::app_resolver::record_app_usage(clean_name);
+                feedback.push(format!("Application '{}' lancée.", clean_name));
             }
 
             if newly_spawned_hwnd.is_none() {
@@ -443,6 +459,25 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
                     newly_spawned_hwnd = Some(hwnd);
                 } else if is_request_cancelled(request_id) {
                     return "Lancement d'application interrompu par une nouvelle consigne.".to_string();
+                }
+            }
+
+            #[cfg(windows)]
+            {
+                let target_h = newly_spawned_hwnd.or_else(|| {
+                    let fg = unsafe { GetForegroundWindow() };
+                    if !fg.0.is_null() && fg != overlay_hwnd {
+                        Some(fg)
+                    } else {
+                        None
+                    }
+                });
+                if let Some(hwnd) = target_h {
+                    std::thread::sleep(Duration::from_millis(400));
+                    force_foreground_window(hwnd);
+                    const VK_MENU: VIRTUAL_KEY = VIRTUAL_KEY(0x12);
+                    send_hotkey(&[], VK_MENU);
+                    println!("[Actions] Touche Alt envoyée pour afficher les contrôles d'accessibilité sur '{}'.", clean_name);
                 }
             }
         }
@@ -474,9 +509,6 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
     let mut preferred_target_hwnd = newly_spawned_hwnd.or(active_user_hwnd);
     let mut click_executed_in_batch = false;
     let mut overlay_auto_minimized = false;
-    let overlay_hwnd = unsafe {
-        FindWindowW(None, w!("Libertide overlay")).unwrap_or(HWND(std::ptr::null_mut()))
-    };
 
     for (idx, action) in actions.iter().enumerate() {
         if is_request_cancelled(request_id) {

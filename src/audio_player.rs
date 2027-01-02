@@ -23,6 +23,97 @@ pub struct AudioPlayer {
     enable_ducking: bool,
 }
 
+static AGENT_TEMPORARY_MUTE: AtomicBool = AtomicBool::new(false);
+static MUTE_START_INSTANT: Mutex<Option<Instant>> = Mutex::new(None);
+static LAST_DUCK_INSTANT: Mutex<Option<Instant>> = Mutex::new(None);
+
+pub const VOLUME_WATCHDOG_TIMEOUT: Duration = Duration::from_secs(25);
+
+pub fn record_temporary_mute() {
+    AGENT_TEMPORARY_MUTE.store(true, Ordering::SeqCst);
+    if let Ok(mut lock) = MUTE_START_INSTANT.lock() {
+        *lock = Some(Instant::now());
+    }
+}
+
+pub fn has_temporary_mute() -> bool {
+    AGENT_TEMPORARY_MUTE.load(Ordering::SeqCst)
+}
+
+pub fn clear_temporary_mute_flag() {
+    AGENT_TEMPORARY_MUTE.store(false, Ordering::SeqCst);
+    if let Ok(mut lock) = MUTE_START_INSTANT.lock() {
+        *lock = None;
+    }
+}
+
+pub fn force_system_unmute() {
+    #[cfg(windows)]
+    {
+        use windows::Win32::UI::Input::KeyboardAndMouse::VIRTUAL_KEY;
+        crate::send_hotkey(&[], VIRTUAL_KEY(0xAF));
+        crate::send_hotkey(&[], VIRTUAL_KEY(0xAE));
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let _ = std::process::Command::new("osascript")
+            .args(["-e", "set volume output muted false"])
+            .status();
+    }
+    #[cfg(all(not(windows), not(target_os = "macos")))]
+    {
+        let _ = std::process::Command::new("pactl")
+            .args(["set-sink-mute", "@DEFAULT_SINK@", "0"])
+            .status();
+    }
+}
+
+pub fn restore_volume_safeguard() {
+    crate::ui::release_audio_duck_immediate();
+    if let Ok(mut lock) = LAST_DUCK_INSTANT.lock() {
+        *lock = None;
+    }
+    if AGENT_TEMPORARY_MUTE.swap(false, Ordering::SeqCst) {
+        println!("[Garde-fou volume] Restauration du volume et désactivation du mute.");
+        force_system_unmute();
+    }
+    if let Ok(mut lock) = MUTE_START_INSTANT.lock() {
+        *lock = None;
+    }
+}
+
+pub fn check_volume_watchdog() {
+    let should_restore = if AGENT_TEMPORARY_MUTE.load(Ordering::Relaxed) {
+        MUTE_START_INSTANT
+            .lock()
+            .ok()
+            .and_then(|lock| *lock)
+            .map_or(false, |start| start.elapsed() >= VOLUME_WATCHDOG_TIMEOUT)
+    } else {
+        false
+    };
+    if should_restore {
+        println!(
+            "[Garde-fou volume] Timeout de {} s sans rétablissement du son : réactivation automatique.",
+            VOLUME_WATCHDOG_TIMEOUT.as_secs()
+        );
+        restore_volume_safeguard();
+    }
+
+    let should_release_duck = LAST_DUCK_INSTANT
+        .lock()
+        .ok()
+        .and_then(|lock| *lock)
+        .map_or(false, |start| start.elapsed() >= VOLUME_WATCHDOG_TIMEOUT);
+    if should_release_duck {
+        println!("[Garde-fou volume] Atténuation audio active depuis trop longtemps : relâchement immédiat.");
+        crate::ui::release_audio_duck_immediate();
+        if let Ok(mut lock) = LAST_DUCK_INSTANT.lock() {
+            *lock = None;
+        }
+    }
+}
+
 /// Applique la spatialisation binaurale 3D (ITD + ILD + filtre d'élévation de pinna)
 /// à un flux mono pour générer un flux stéréo entrelacé [L, R, L, R, ...]
 pub fn spatialize_mono_to_stereo(
@@ -189,6 +280,9 @@ impl AudioPlayer {
                         }
                         if !was_empty && now_empty && enable_ducking {
                             crate::ui::release_audio_duck_debounced(crate::ui::AUDIO_DUCK_DEBOUNCE);
+                            if let Ok(mut lock) = LAST_DUCK_INSTANT.lock() {
+                                *lock = None;
+                            }
                         }
                     },
                     err_fn,
@@ -218,6 +312,9 @@ impl AudioPlayer {
                         }
                         if !was_empty && now_empty && enable_ducking {
                             crate::ui::release_audio_duck_debounced(crate::ui::AUDIO_DUCK_DEBOUNCE);
+                            if let Ok(mut lock) = LAST_DUCK_INSTANT.lock() {
+                                *lock = None;
+                            }
                         }
                     },
                     err_fn,
@@ -262,6 +359,9 @@ impl AudioPlayer {
 
                 if enable_ducking {
                     crate::ui::request_audio_duck();
+                    if let Ok(mut lock) = LAST_DUCK_INSTANT.lock() {
+                        *lock = Some(Instant::now());
+                    }
                 }
 
                 let converted = match playback_mode {
@@ -342,6 +442,9 @@ impl AudioPlayer {
         buf.clear();
         if self.enable_ducking {
             crate::ui::release_audio_duck_immediate();
+            if let Ok(mut lock) = LAST_DUCK_INSTANT.lock() {
+                *lock = None;
+            }
         }
         crate::aec::clear_playback_reference();
         crate::set_tts_audio_level(0.0);
@@ -372,6 +475,7 @@ pub fn stop_all_playback() {
     if let Some(player) = get_or_init_audio_player() {
         player.stop();
     }
+    restore_volume_safeguard();
     crate::aec::clear_playback_reference();
 }
 

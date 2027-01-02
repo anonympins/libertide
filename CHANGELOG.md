@@ -5,6 +5,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [1.0.1] - 2026-12-20
 
+### 🖼️ Image manipulation and Photos protocol integration (`app_ui.rs`, `fs_util.rs`)
+- **Full in-memory image processing engine (`fs_util.rs`)**:
+  - Added `adjust_image_properties_full`, `rotate_image_file`, and `flip_image_file` supporting brightness, contrast, unsharp mask sharpening (with configurable refinement threshold), grayscale conversion, rotation (90°, 180°, 270°), and horizontal/vertical flipping.
+  - Native `ms-photos:` and `msphotos:` protocol execution via `explorer.exe` without spawning intrusive console windows, enabling instant display inside the Windows Photos viewer.
+  - Cache management with persistent tracking of the active attached image path (`set_last_attached_image_path`, `get_last_attached_image_path`).
+- **Interactive image preview and quick-action toolbar (`app_ui.rs`)**:
+  - In-chat image thumbnail rendering with BGRA-to-RGBA conversion, alpha fixing, and dedicated texture caching (`CHAT_IMAGE_CACHE`, `invalidate_chat_image_cache`).
+  - Embedded quick action buttons on previewed images: one-click launch in Photos (`ms-photos:viewer?fileName=...`), sharpen (`✨`), contrast (`🌓`), grayscale (`⬛`), rotate (`🔄`), and mirror flip (`🪞`).
+  - Automatic minimization of the Libertide overlay upon opening external photos to ensure an unobstructed view.
+
 ### 🎯 ClickOrNavigate tag and screen navigation delegation (`local_llm.rs`)
 - **Introduction of the `CommandTag::ClickOrNavigate` tag**:
   - Dedicated support to prioritize clicks and interface control actions over basic application launches or cleanup routines.

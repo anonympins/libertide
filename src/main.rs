@@ -1034,6 +1034,7 @@ impl OverlayApp {
     pub fn stop_speaking(&mut self) {
         self.current_tts_sentence.clear();
         self.pending_twitch_speech.clear();
+        crate::audio_player::restore_volume_safeguard();
         self.is_streaming_narration = false;
         self.is_narration_placeholder = false;
         let _ = self.tts_sender.send(TtsCommand::Stop);
@@ -1051,6 +1052,7 @@ impl OverlayApp {
     fn trigger_emergency_stop(&mut self, _ctx: &egui::Context) {
         self.current_tts_sentence.clear();
         self.continuous_mode = false;
+        crate::audio_player::restore_volume_safeguard();
         self.dictation_mode = false;
         self.is_streaming_narration = false;
         self.is_narration_placeholder = false;
@@ -1417,6 +1419,7 @@ impl eframe::App for OverlayApp {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         self.restore_window_if_minimized(&ctx);
+        crate::audio_player::check_volume_watchdog();
         crate::keyboard_hook::apply_egui_key_remaps(&ctx);
         ctx.set_zoom_factor(self.zoom_factor);
 
@@ -1741,6 +1744,7 @@ impl eframe::App for OverlayApp {
     }
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
+        crate::audio_player::restore_volume_safeguard();
         crate::ui::release_audio_duck_immediate();
         uninstall_switch_keyboard_hook();
     }

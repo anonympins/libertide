@@ -2468,24 +2468,6 @@ pub fn fast_classify_intent(query: &str, screen_hint: Option<&str>) -> Vec<Comma
         return vec![CommandTag::TextInputOrDictation];
     }
 
-
-    if normalized_query.contains("nettoi")
-        || normalized_query.contains("netoi")
-        || normalized_query.contains("nettoy")
-        || normalized_query.contains("netoy")
-        || lower.contains("nettoyer")
-        || lower.contains("nettoyage")
-        || lower.contains("libère de l'espace")
-        || lower.contains("libere de l'espace")
-        || lower.contains("libérer de l'espace")
-        || lower.contains("cleanmgr")
-        || lower.contains("ccleaner")
-        || lower.contains("bleachbit")
-        || lower.contains("fichiers temporaires")
-    {
-        return vec![CommandTag::SystemMaintenanceAndCleanup, CommandTag::AppManagement];
-    }
-
     if normalized_query.contains("redui")
         || normalized_query.contains("minimise")
         || normalized_query.contains("agrandi")
@@ -2593,6 +2575,10 @@ pub fn parse_tags_from_response(raw: &str) -> Vec<CommandTag> {
 /// Si aucun tag spécifique n'est reconnu, bascule systématiquement sur ChattyAndEthicalCompanion et ClarificationRequired
 /// au lieu des tags d'actions mécaniques.
 pub fn build_routed_system_prompt(tags: &[CommandTag], lang_name: &str) -> String {
+    build_routed_system_prompt_with_goal(tags, lang_name, None)
+}
+
+pub fn build_routed_system_prompt_with_goal(tags: &[CommandTag], lang_name: &str, user_goal: Option<&str>) -> String {
     let mut effective_tags: Vec<CommandTag> = if tags.is_empty() {
         vec![
             CommandTag::ChattyAndEthicalCompanion,
@@ -2716,7 +2702,7 @@ Format JSON strict :
     }
 
     if !preset.supports_complex_commands && !is_summary_or_analysis {
-        let apps_ctx = crate::app_resolver::get_detected_apps_prompt_context();
+        let apps_ctx = crate::app_resolver::get_detected_apps_prompt_context_for_query(user_goal, 50);
         let tags_marker = effective_tags
             .iter()
             .map(|t| format!("tag {}", t.as_str()))
@@ -2841,6 +2827,14 @@ Demande : "Analyse les performances de l'appli"
   "actions": [{{"action": "open_app", "name": "Visual Profiler"}}],
   "nextPass": false,
   "quick_suggestions": []
+}}
+
+Demande : "Que puis-je faire pour améliorer la performance?"
+{{
+  "narration": "Pour optimiser les performances graphiques et système, j'ouvre le Panneau de configuration NVIDIA.",
+  "actions": [{{"action": "open_app", "name": "Panneau de configuration NVIDIA"}}],
+  "nextPass": false,
+  "quick_suggestions": ["Ouvrir le Gestionnaire des tâches", "Nettoyer le disque"]
 }}
 
 Demande : "Debug mon application"
@@ -3281,6 +3275,7 @@ Règles de saisie de texte et formulaires (tag TEXT_INPUT_OR_DICTATION) :
 Règles d'audio et volume (tag SET_VOLUME_OR_MUTE_UNMUTE / AUDIO_SETTINGS / MUTE_AUDIO) :
 - INTERDICTION FORMELLE d'affirmer que tu ne peux pas contrôler le son : tu disposes de l'action native "set_volume" !
 - Pour "mets le son" ou "remets le son" : utilise impérativement {"action": "set_volume", "command": "unmute"} ou {"action": "set_volume", "command": "up"}.
+- GARDE-FOU VOLUME : Si le son a été coupé ou baissé temporairement pendant une discussion ou assistance, rétablis-le impérativement avec {"action": "set_volume", "command": "unmute"} une fois la tâche terminée.
 - INTERDICTION FORMELLE d'utiliser "run_command" (cmd, powershell, explorer) pour le son.
 - Réglage natif : "set_volume" ("up"|"down"|"mute"|"unmute"|"min") ou "mute_audio".
 - Raccourcis multimédia : "accessibility_shortcut" ("volume_up"|"volume_down"|"mute_volume"|"action_center").
@@ -3294,8 +3289,8 @@ Règles d'applications (tag APP_MANAGEMENT) :
 - Pour lancer une application : utilise impérativement "open_app" avec le nom le plus fidèle dans "name" (sans recopier la description entre parenthèses).
 - Priorité absolue aux applications installées : base-toi en priorité sur la liste des applications détectées sur le système ci-dessous sous [Applications installées et détectées sur ce système].
 - Prévalence systématique des applications tierces : pour toute tâche (nettoyage de disque, lecture média, retouche, décompression, bureautique), les applications tierces spécialisées prévalent TOUJOURS sur les utilitaires natifs ou de repli de Windows. Choisis en priorité absolue l'application tierce dédiée répertoriée dans la liste selon son rôle décrit.
-- Exploite les descriptions et rôles : chaque application est accompagnée de sa description et de ses mots-clés entre parenthèses. Déduis à partir de cette description l'application adéquate selon le besoin de l'utilisateur (ex: retouche d'image, calculs, météo, prise de notes, agenda, capture d'écran, musique, nettoyage de disque et libération d'espace).
-- Déduction d'intention : si l'utilisateur exprime un besoin général ou une tâche (ex: 'ouvre mes mails', 'lance un tableur', 'mets de la musique', 'ouvre le terminal', 'ouvre un éditeur de texte', 'debug mon application', 'nettoie mon pc', 'ouvre les photos', 'affiche la météo', 'fais une capture', 'analyse les performances de l'appli', 'profile les performances'), choisis directement l'application correspondante dont la description ou le rôle correspond au besoin (ex: si Visual Profiler est décrit pour analyser les performances, choisis Visual Profiler ; si CCleaner est décrit comme outil de nettoyage de disque, choisis CCleaner).
+- Exploite les descriptions et rôles : chaque application est strictement délimitée par sa clé et son rôle sous la forme [Application: "NomExact"] -> [Rôle: "description"]. Renseigne toujours le nom exact extrait de Application dans le paramètre "name" de open_app sans recopier son rôle.
+- Déduction d'intention : si l'utilisateur exprime un besoin général ou une tâche (ex: 'ouvre mes mails', 'lance un tableur', 'mets de la musique', 'ouvre le terminal', 'ouvre un éditeur de texte', 'debug mon application', 'nettoie mon pc', 'ouvre les photos', 'affiche la météo', 'fais une capture', 'analyse les performances de l'appli', 'profile les performances', 'améliorer la performance', 'optimiser la carte graphique'), choisis directement l'application correspondante dont la description ou le rôle correspond au besoin (ex: si Panneau de configuration NVIDIA, Paramètres graphiques ou Gestionnaire des tâches est décrit pour le GPU et les performances, choisis cette application ; si CCleaner est décrit comme outil de nettoyage de disque, choisis CCleaner).
 - Si l'application demandée n'apparaît pas dans la liste, utilise son nom usuel ou exécutable standard (ex: "calc", "notepad", "code").
 - Pour fermer : "close_app" avec "name": "nom_application" (ou son titre visible à l'écran).
 - Recherche locale vs web : "open_search" = recherche locale système (Win+S). "open_search_browser" = recherche web.
@@ -3424,6 +3419,7 @@ Règles d'accessibilité visuelle et lecture d'écran (tag VISUAL_ACCESSIBILITY)
 Règles de soin, confort et soutien aidant (tag CARE_AND_COMFORT) :
 - Priorité absolue au confort et à la sécurité de l'utilisateur : besoins de communication (soif, douleur, repositionnement, appel de l'aidant).
 - Isole immédiatement tout environnement sonore bruyant en émettant "mute_audio" pour faciliter l'écoute et l'échange.
+- GARDE-FOU VOLUME ET RESTAURATION : Dès que la discussion ou l'échange se termine, tu DOIS impérativement rétablir le son à son niveau initial avec {"action": "set_volume", "command": "unmute"}. Ne laisse jamais le son coupé indéfiniment.
 - Réponds avec une bienveillance maximale, un ton apaisant et concis.
 - Fournis toujours dans "quick_suggestions" des choix d'action immédiats pour alerter un proche ou confirmer le besoin d'aide.
 "#);
@@ -3568,6 +3564,7 @@ Règles de tremblements sévères, spasticité et IMC (tag TREMOR_AND_SPASTICITY
 Règles de sanctuaire sensoriel et calme cognitif (tag NEURODIVERGENT_AND_SENSORY_CALM) :
 - L'utilisateur est en surcharge sensorielle, crise de panique, shutdown autistique ou a besoin d'apaisement immédiat.
 - Règle 1 (Silence et dépouillement immédiats) : Émets IMMÉDIATEMENT "mute_audio" pour stopper tout flux sonore parasite (vidéos web en autoplay, musique, bruits d'arrière-plan).
+- Règle 1b (Restauration du son) : Lorsque le calme est retrouvé ou sur demande, rétablis le son avec {"action": "set_volume", "command": "unmute"}.
 - Règle 2 (Voix et phrasé doux) : Formule une "narration" très courte (1 à 2 phrases max), avec un ton calme, neutre, prévisible et rassurant. Aucune formule anxiogène, aucun point d'exclamation multiple.
 - Règle 3 (Une seule micro-tâche) : Découpe la réalité en une seule micro-étape à la fois ("nextPass": true). Ne propose jamais plus de 2 choix évidents dans "quick_suggestions" (ex: ["Continuer doucement", "Tout fermer et repos"]).
 - Règle 4 (Élimination du chaos visuel) : Si une page web clignote ou est surchargée de publicités, ferme-la ("navigate_back") ou projette une carte épurée 'markdown' dépouillée.
@@ -4195,7 +4192,7 @@ Règles de gestion des processus et gestionnaire des tâches (tag HANDLE_WINDOWS
         )
     });
     if needs_apps_ctx {
-        let apps_ctx = crate::app_resolver::get_detected_apps_prompt_context();
+        let apps_ctx = crate::app_resolver::get_detected_apps_prompt_context_for_query(user_goal, 60);
         if !apps_ctx.is_empty() && !prompt.contains("[Applications installées et détectées sur ce système]") {
             prompt.push_str(&apps_ctx);
         }
@@ -4367,6 +4364,28 @@ fn repair_single_action_item(item: &str) -> String {
                     }
                     if let Some(y_val) = obj.get("y").and_then(|v| v.as_str()).and_then(|s| s.trim().parse::<i64>().ok()) {
                         obj.insert("y".to_string(), serde_json::json!(y_val));
+                    }
+                }
+                if action_val == "open_app" {
+                    if let Some(name_str) = obj.get("name").and_then(|v| v.as_str()) {
+                        let mut clean = name_str.trim();
+                        if let Some(pos) = clean.find("Application:") {
+                            clean = clean[pos + "Application:".len()..].trim();
+                        } else if let Some(pos) = clean.find("Application :") {
+                            clean = clean[pos + "Application :".len()..].trim();
+                        }
+                        clean = clean.trim_matches(|c| c == '[' || c == ']' || c == '"' || c == '\'').trim();
+                        if let Some((before, _)) = clean.split_once("->") {
+                            clean = before.trim();
+                        }
+                        if let Some((before, _)) = clean.split_once('|') {
+                            clean = before.trim();
+                        }
+                        if let Some((before, _)) = clean.split_once('(') {
+                            clean = before.trim();
+                        }
+                        clean = clean.trim_matches(|c| c == '[' || c == ']' || c == '"' || c == '\'').trim();
+                        obj.insert("name".to_string(), serde_json::Value::String(clean.to_string()));
                     }
                 }
                 let target_field = action_param_field_for(&action_val);
@@ -7101,16 +7120,20 @@ impl LocalLlamaEngine {
         let preset = get_active_preset();
         let family = override_family.unwrap_or(preset.family);
         let tags_list = all_command_tags_prompt_list();
+        let apps_context = crate::app_resolver::get_detected_apps_prompt_context();
 
         let prompt_text = format!(
             "Tu es le classifieur d'intention de Libertide.\n\
             Sélectionne 1 ou 2 tags dans la liste suivante correspondant à la demande.\n\
-            Règle : Pour lancer un logiciel ou ouvrir un outil, choisis APP_MANAGEMENT. Pour analyser ou résumer l'écran, une fenêtre ou une page web, choisis WEBPAGE_ANALYSIS ou SCREEN_READING_OR_SUMMARY.\n\
+            Règle APP_MANAGEMENT : Si l'intention ou le besoin de l'utilisateur correspond à l'une des applications installées listées ci-dessous (soit par son nom exact, soit par sa fonction, son utilité ou sa description) ou qu'il souhaite lancer un logiciel, ouvrir un outil ou démarrer une application, choisis impérativement APP_MANAGEMENT.\n\
+            Règle : Pour analyser ou résumer l'écran, une fenêtre ou une page web, choisis WEBPAGE_ANALYSIS ou SCREEN_READING_OR_SUMMARY.\n\
             Règle prioritaire de clic : Si la consigne demande de cliquer, appuyer ou sélectionner un bouton ou élément dans une fenêtre (ex: 'dans ccleaner, clique sur nettoyer et corriger', 'clique sur valider'), choisis impérativement CLICK_OR_NAVIGATE et FOCUS_WINDOW.\n\
             Exemples :\n\
             - \"analyse l'écran et résume ce que fait la fenêtre en cours\" -> WEBPAGE_ANALYSIS, SCREEN_READING_OR_SUMMARY\n\
             - \"analyse cette page web\" -> WEBPAGE_ANALYSIS\n\
             - \"ouvre spotify\" -> APP_MANAGEMENT\n\
+            - \"que puis-je faire pour améliorer la performance\" -> APP_MANAGEMENT, HANDLE_WINDOWS_PROCESSES\n\
+            - \"comment améliorer les performances\" -> APP_MANAGEMENT, HANDLE_WINDOWS_PROCESSES\n\
             - \"dans ccleaner, clique sur nettoyer et corriger\" -> CLICK_OR_NAVIGATE, FOCUS_WINDOW\n\
             - \"analyse les performances de l'appli\" -> APP_MANAGEMENT\n\
             - \"debug mon application\" -> APP_MANAGEMENT\n\
@@ -7129,6 +7152,7 @@ impl LocalLlamaEngine {
             - \"ouvre le gestionnaire des tâches\" -> HANDLE_WINDOWS_PROCESSES\n\
             - \"force à quitter le programme bloqué\" -> HANDLE_WINDOWS_PROCESSES\n\
             - \"cherche sur google la météo de demain\" -> WEB_NAVIGATE_OR_SEARCH\n\n\
+            {apps_context}\n\n\
             Réponds STRICTEMENT par les identifiants en majuscules séparés par une virgule (ex: WORKSPACE_LAYOUT_MANAGEMENT), sans aucun autre texte.\n\n\
             Tags disponibles :\n{}",
             tags_list
@@ -7156,8 +7180,13 @@ impl LocalLlamaEngine {
         }
 
         if fast_tags.is_empty() {
-            fast_tags.push(CommandTag::ChattyAndEthicalCompanion);
-            fast_tags.push(CommandTag::ClarificationRequired);
+            if let Some(app) = crate::app_resolver::find_installed_app_for_query(clean) {
+                println!("[LLM Router] Repli résolveur d'applications : « {} » identifiée pour \"{}\" -> APP_MANAGEMENT", app.display_name, clean);
+                fast_tags.push(CommandTag::AppManagement);
+            } else {
+                fast_tags.push(CommandTag::ChattyAndEthicalCompanion);
+                fast_tags.push(CommandTag::ClarificationRequired);
+            }
         }
 
         fast_tags
@@ -7753,12 +7782,12 @@ pub fn run_local_llama_completion(
         system_prompt.trim().to_string()
     } else if is_small {
         let (_, lang_name) = crate::locale::get_system_locale_language();
-        build_routed_system_prompt(&tags, &lang_name)
+        build_routed_system_prompt_with_goal(&tags, &lang_name, Some(clean_goal))
     } else if system_prompt.contains("Tu es l'agent d'exploration Libertide") {
         system_prompt.trim().to_string()
     } else {
         let (_, lang_name) = crate::get_system_locale_language();
-        build_routed_system_prompt(&tags, &lang_name)
+        build_routed_system_prompt_with_goal(&tags, &lang_name, Some(clean_goal))
     };
 
     // Prise en compte intégrale de l'historique de conversation (identique au remote)
@@ -7955,13 +7984,88 @@ pub fn run_local_llama_completion(
     let effective_tts_tx = if is_json_update { None } else { tts_tx };
     let prefill_arg = if use_prefill { Some(prefill_json) } else { None };
 
-    let res = engine.generate_completion(
+    let mut res = engine.generate_completion(
         &formatted_prompt,
         max_tokens as usize,
         Some(event_tx),
         effective_tts_tx,
         prefill_arg,
     )?;
+
+    // Garantie absolue de résolution pour AppManagement
+    let is_app_management = tags.contains(&CommandTag::AppManagement);
+    let is_click_intent = clean_goal.to_lowercase().contains("clique")
+        || clean_goal.to_lowercase().contains("appuie")
+        || clean_goal.to_lowercase().contains("coche")
+        || clean_goal.to_lowercase().contains("bouton");
+
+    if is_app_management && !is_click_intent {
+        if let Ok(mut current_val) = serde_json::from_str::<serde_json::Value>(&res) {
+            if let Some(obj) = current_val.as_object_mut() {
+                let mut app_action_found = false;
+                if let Some(actions_arr) = obj.get_mut("actions").and_then(|a| a.as_array_mut()) {
+                    for act in actions_arr.iter_mut() {
+                        if let Some(act_obj) = act.as_object_mut() {
+                            let act_name = act_obj.get("action").and_then(|a| a.as_str()).unwrap_or("");
+                            if act_name == "open_app" {
+                                app_action_found = true;
+                                if let Some(raw_name) = act_obj.get("name").and_then(|n| n.as_str()) {
+                                    let mut clean_name = raw_name.trim();
+                                    if let Some(pos) = clean_name.find("Application:") {
+                                        clean_name = clean_name[pos + "Application:".len()..].trim();
+                                    } else if let Some(pos) = clean_name.find("Application :") {
+                                        clean_name = clean_name[pos + "Application :".len()..].trim();
+                                    }
+                                    clean_name = clean_name.trim_matches(|c| c == '[' || c == ']' || c == '"' || c == '\'').trim();
+                                    if let Some((before, _)) = clean_name.split_once("->") {
+                                        clean_name = before.trim();
+                                    }
+                                    if let Some((before, _)) = clean_name.split_once('|') {
+                                        clean_name = before.trim();
+                                    }
+                                    if let Some((before, _)) = clean_name.split_once('(') {
+                                        clean_name = before.trim();
+                                    }
+                                    clean_name = clean_name.trim_matches(|c| c == '[' || c == ']' || c == '"' || c == '\'').trim();
+                                    if let Some(resolved_app) = crate::app_resolver::find_installed_app_for_query(clean_name)
+                                        .or_else(|| crate::app_resolver::find_installed_app_for_query(clean_goal))
+                                    {
+                                        act_obj.insert("name".to_string(), serde_json::json!(resolved_app.display_name));
+                                    } else {
+                                        act_obj.insert("name".to_string(), serde_json::json!(clean_name));
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if !app_action_found {
+                        let has_other_valid_action = actions_arr.iter().any(|a| {
+                            let n = a.get("action").and_then(|act| act.as_str()).unwrap_or("");
+                            matches!(n, "close_app" | "kill_process" | "focus_window" | "accessibility_shortcut")
+                        });
+                        if !has_other_valid_action {
+                            if let Some(best_app) = crate::app_resolver::find_installed_app_for_query(clean_goal) {
+                                println!("[Local LLM Réparation AppManagement] Insertion automatique de open_app pour « {} »", best_app.display_name);
+                                actions_arr.clear();
+                                actions_arr.push(serde_json::json!({
+                                    "action": "open_app",
+                                    "name": best_app.display_name
+                                }));
+                                obj.insert("narration".to_string(), serde_json::json!(format!("J'ouvre {}.", best_app.display_name)));
+                                obj.insert("nextPass".to_string(), serde_json::Value::Bool(false));
+                                obj.insert("next_pass".to_string(), serde_json::Value::Bool(false));
+                                obj.insert("next_passes".to_string(), serde_json::json!(0));
+                            }
+                        }
+                    }
+                }
+                if let Ok(serialized) = serde_json::to_string(&current_val) {
+                    res = serialized;
+                }
+            }
+        }
+    }
 
     if !preset.supports_complex_commands || is_small {
         if let Ok(mut current_val) = serde_json::from_str::<serde_json::Value>(&res) {

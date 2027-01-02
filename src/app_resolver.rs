@@ -28,6 +28,20 @@ static APP_USAGE_CACHE: LazyLock<RwLock<HashMap<String, u32>>> = LazyLock::new(|
 
 fn get_app_usage_cache_path() -> PathBuf {
     if let Ok(cwd) = std::env::current_dir() {
+        let p = cwd.join("app_usage_cache.json");
+        if p.is_file() {
+            return p;
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            let p = parent.join("app_usage_cache.json");
+            if p.is_file() {
+                return p;
+            }
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
         cwd.join("app_usage_cache.json")
     } else if let Ok(exe) = std::env::current_exe() {
         exe.parent().map(|p| p.join("app_usage_cache.json")).unwrap_or_else(|| PathBuf::from("app_usage_cache.json"))
@@ -94,6 +108,26 @@ fn normalize_token(s: &str) -> String {
         .join(" ")
 }
 
+/// Vérifie si deux mots correspondent par égalité, inclusion ou radical commun (>= 4 lettres)
+fn words_match(a: &str, b: &str) -> bool {
+    if a == b{
+        return true;
+    }
+    let a_norm = a.replace('y', "i");
+    let b_norm = b.replace('y', "i");
+    if a_norm == b_norm || a_norm.contains(&b_norm) || b_norm.contains(&a_norm) {
+        return true;
+    }
+    let min_len = a_norm.len().min(b_norm.len());
+    if min_len >= 4 && (a_norm.contains(&b_norm) || b_norm.contains(&a_norm)) {
+        let prefix_len = a_norm.chars().zip(b_norm.chars()).take_while(|(ca, cb)| ca == cb).count();
+        if prefix_len >= 4 && prefix_len + 2 >= min_len {
+            return true;
+        }
+    }
+    false
+}
+
 /// Détecte les mots-clés sémantiques et catégories associés à une chaîne
 fn derive_semantic_keywords_and_desc(name: &str) -> (Vec<String>, Option<String>) {
     let lower = name.to_lowercase();
@@ -142,6 +176,16 @@ fn derive_semantic_keywords_and_desc(name: &str) -> (Vec<String>, Option<String>
             "tableur et feuilles de calcul",
         ),
         (
+            &["gpu", "carte graphique", "performance", "performances", "graphique", "graphiques", "pilote graphique", "acceleration", "fps", "overclock", "affichage", "gaming"],
+            &["nvidia", "geforce", "radeon", "amd software", "intel graphics", "intel arc", "afterburner", "control panel", "panneau de configuration nvidia", "graphics"],
+            "panneau de configuration et réglages de la carte graphique (GPU) et performances",
+        ),
+        (
+            &["performance", "performances", "optimisation", "optimiser", "accelerer", "ram", "cpu", "processus", "taches", "ressources", "systeme", "vitesse", "memoire"],
+            &["taskmgr", "gestionnaire des tâches", "gestionnaire des taches", "moniteur de ressources", "resmon", "performance", "optimiseur", "booster", "profiler", "visual profiler", "cleanmgr", "ccleaner"],
+            "optimisation des performances système, surveillance processeur, mémoire vive et carte graphique",
+        ),
+        (
             &["redaction", "traitement de texte", "word", "document", "documents"],
             &["word", "writer", "docs"],
             "traitement de texte et rédaction",
@@ -182,6 +226,20 @@ fn derive_semantic_keywords_and_desc(name: &str) -> (Vec<String>, Option<String>
 /// Chemin du fichier de cache JSON persistant des descriptions
 fn get_app_descriptions_cache_path() -> PathBuf {
     if let Ok(cwd) = std::env::current_dir() {
+        let p = cwd.join("app_descriptions_cache.json");
+        if p.is_file() {
+            return p;
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(parent) = exe.parent() {
+            let p = parent.join("app_descriptions_cache.json");
+            if p.is_file() {
+                return p;
+            }
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
         cwd.join("app_descriptions_cache.json")
     } else if let Ok(exe) = std::env::current_exe() {
         exe.parent().map(|p| p.join("app_descriptions_cache.json")).unwrap_or_else(|| PathBuf::from("app_descriptions_cache.json"))
@@ -196,6 +254,30 @@ fn get_default_preseeded_descriptions() -> HashMap<String, String> {
     m.insert(
         "CCleaner".to_string(),
         "nettoyage de disque, suppression des caches et fichiers temporaires, optimisation système".to_string(),
+    );
+    m.insert(
+        "Panneau de configuration NVIDIA".to_string(),
+        "réglages de la carte graphique NVIDIA, gestion des performances GPU, 3D et affichage".to_string(),
+    );
+    m.insert(
+        "NVIDIA Control Panel".to_string(),
+        "réglages de la carte graphique NVIDIA, gestion des performances GPU, 3D et affichage".to_string(),
+    );
+    m.insert(
+        "NVIDIA App".to_string(),
+        "gestion des pilotes de la carte graphique NVIDIA, optimisation des performances GPU et jeux".to_string(),
+    );
+    m.insert(
+        "GeForce Experience".to_string(),
+        "optimisation des performances graphiques, pilotes GPU NVIDIA et paramètres de jeu".to_string(),
+    );
+    m.insert(
+        "AMD Software".to_string(),
+        "réglages de la carte graphique AMD Radeon, performances GPU et pilotes".to_string(),
+    );
+    m.insert(
+        "Intel Graphics Command Center".to_string(),
+        "réglages de la carte graphique Intel, optimisation de l'affichage et performances GPU".to_string(),
     );
     m.insert(
         "BleachBit".to_string(),
@@ -239,22 +321,22 @@ fn get_default_preseeded_descriptions() -> HashMap<String, String> {
 /// Charge le cache persistant des descriptions depuis le disque
 fn load_app_descriptions_cache() -> HashMap<String, String> {
     let path = get_app_descriptions_cache_path();
+    let file_existed = path.is_file();
     let mut map = if let Ok(content) = std::fs::read_to_string(&path) {
         serde_json::from_str::<HashMap<String, String>>(&content).unwrap_or_default()
     } else {
         HashMap::new()
     };
 
-    let defaults = get_default_preseeded_descriptions();
     let mut updated = false;
-    for (k, v) in defaults {
-        if !map.contains_key(&k) {
-            map.insert(k, v);
+    for (app, desc) in get_default_preseeded_descriptions() {
+        if !map.contains_key(&app) {
+            map.insert(app, desc);
             updated = true;
         }
     }
 
-    if updated || !path.exists() {
+    if updated || !file_existed {
         save_app_descriptions_cache(&map);
     }
     println!("[App resolver] Cache des descriptions chargé depuis {} ({} entrées).", path.display(), map.len());
@@ -374,10 +456,6 @@ fn attach_description_from_cache_or_derive(
     missing: &mut Vec<String>,
     force_llm: bool,
 ) {
-    if force_llm {
-        missing.push(app.display_name.clone());
-    }
-
     let lower_name = app.display_name.to_lowercase();
     let found_desc = desc_cache
         .get(&app.display_name)
@@ -402,11 +480,13 @@ fn attach_description_from_cache_or_derive(
                 app.keywords.push(k);
             }
         }
-    } else if app.description.is_none() {
+    } else {
         let (kw, desc_opt) = derive_semantic_keywords_and_desc(&app.display_name);
         app.keywords = kw;
-        app.description = desc_opt;
-        if app.description.is_none() && !force_llm {
+        if app.description.is_none() {
+            app.description = desc_opt;
+        }
+        if force_llm || app.description.is_none() {
             missing.push(app.display_name.clone());
         }
     }
@@ -601,6 +681,104 @@ fn walkdir_flat_or_shallow(dir: &Path, max_depth: usize) -> Vec<std::fs::DirEntr
     entries
 }
 
+/// Détecte les utilitaires de carte graphique (GPU) et d'optimisation matérielle
+#[cfg(windows)]
+fn detect_gpu_and_hardware_apps() -> Vec<InstalledAppInfo> {
+    let mut apps = Vec::new();
+
+    // Paramètres graphiques Windows (disponibles nativement sur Windows 10 & 11)
+    apps.push(InstalledAppInfo {
+        display_name: "Paramètres graphiques".to_string(),
+        launch_target: "ms-settings:display-advancedgraphicsettings".to_string(),
+        is_uwp: true,
+        description: Some("préférences de performances graphiques, accélération matérielle et choix du processeur GPU".to_string()),
+        keywords: vec![
+            "gpu".into(), "carte graphique".into(), "performance".into(), "performances".into(),
+            "graphique".into(), "graphiques".into(), "optimisation".into(), "acceleration".into(), "fps".into(),
+        ],
+        last_modified: SystemTime::now(),
+    });
+
+    // Panneau de configuration NVIDIA
+    let nvcpl_paths = [
+        r"C:\Program Files\NVIDIA Corporation\Control Panel Client\nvcplui.exe",
+        r"C:\Program Files (x86)\NVIDIA Corporation\Control Panel Client\nvcplui.exe",
+    ];
+    for p in &nvcpl_paths {
+        if Path::new(p).is_file() {
+            apps.push(InstalledAppInfo {
+                display_name: "Panneau de configuration NVIDIA".to_string(),
+                launch_target: p.to_string(),
+                is_uwp: false,
+                description: Some("réglages de la carte graphique NVIDIA, gestion des performances GPU, 3D, résolution et pilotes".to_string()),
+                keywords: vec![
+                    "nvidia".into(), "gpu".into(), "carte graphique".into(), "performance".into(),
+                    "performances".into(), "geforce".into(), "3d".into(), "graphique".into(), "fps".into(),
+                ],
+                last_modified: SystemTime::now(),
+            });
+            break;
+        }
+    }
+
+    // NVIDIA App / GeForce Experience
+    let nvidia_exp_paths = [
+        (r"C:\Program Files\NVIDIA Corporation\NVIDIA app\CEF\NVIDIA App.exe", "NVIDIA App"),
+        (r"C:\Program Files\NVIDIA Corporation\NVIDIA GeForce Experience\NVIDIA GeForce Experience.exe", "GeForce Experience"),
+        (r"C:\Program Files (x86)\NVIDIA Corporation\NVIDIA GeForce Experience\NVIDIA GeForce Experience.exe", "GeForce Experience"),
+    ];
+    for (p, name) in &nvidia_exp_paths {
+        if Path::new(p).is_file() {
+            apps.push(InstalledAppInfo {
+                display_name: name.to_string(),
+                launch_target: p.to_string(),
+                is_uwp: false,
+                description: Some("gestion des pilotes de la carte graphique NVIDIA, optimisation des performances GPU et réglages graphiques".to_string()),
+                keywords: vec![
+                    "nvidia".into(), "gpu".into(), "geforce".into(), "performance".into(), "performances".into(),
+                    "carte graphique".into(), "pilotes".into(), "optimisation".into(), "fps".into(),
+                ],
+                last_modified: SystemTime::now(),
+            });
+            break;
+        }
+    }
+
+    // AMD Software / Radeon Software
+    let amd_paths = [
+        r"C:\Program Files\AMD\CNext\CNext\RadeonSoftware.exe",
+        r"C:\Program Files\AMD\CNext\CNext\AMDRSServ.exe",
+    ];
+    for p in &amd_paths {
+        if Path::new(p).is_file() {
+            apps.push(InstalledAppInfo {
+                display_name: "AMD Software".to_string(),
+                launch_target: p.to_string(),
+                is_uwp: false,
+                description: Some("réglages de la carte graphique AMD Radeon, optimisation des performances GPU et pilotes graphiques".to_string()),
+                keywords: vec![
+                    "amd".into(), "radeon".into(), "gpu".into(), "carte graphique".into(),
+                    "performance".into(), "performances".into(), "pilotes".into(), "fps".into(),
+                ],
+                last_modified: SystemTime::now(),
+            });
+            break;
+        }
+    }
+
+    // Gestionnaire de périphériques
+    apps.push(InstalledAppInfo {
+        display_name: "Gestionnaire de périphériques".to_string(),
+        launch_target: "devmgmt.msc".to_string(),
+        is_uwp: false,
+        description: Some("gestion du matériel, cartes graphiques, pilotes GPU et périphériques système".to_string()),
+        keywords: vec!["pilotes".into(), "materiel".into(), "gpu".into(), "carte graphique".into(), "peripheriques".into()],
+        last_modified: SystemTime::now(),
+    });
+
+    apps
+}
+
 /// Récupère ou met à jour le catalogue des applications
 pub fn get_or_scan_installed_apps() -> Vec<InstalledAppInfo> {
     {
@@ -620,6 +798,7 @@ pub fn get_or_scan_installed_apps() -> Vec<InstalledAppInfo> {
     #[cfg(windows)]
     {
         discovered.extend(scan_windows_start_menu());
+        discovered.extend(detect_gpu_and_hardware_apps());
 
         discovered.push(InstalledAppInfo {
             display_name: "Lecteur multimédia".to_string(),
@@ -862,34 +1041,77 @@ pub fn init_app_resolver_background() {
 
 /// Génère la liste des applications installées et détectées avec descriptions pour injection dans le prompt du LLM
 pub fn get_detected_apps_prompt_context() -> String {
+    get_detected_apps_prompt_context_for_query(None, 70)
+}
+
+/// Génère la liste des applications installées et détectées avec limite configurable
+pub fn get_detected_apps_prompt_context_with_limit(limit: usize) -> String {
+    get_detected_apps_prompt_context_for_query(None, limit)
+}
+
+/// Génère le contexte d'applications ordonné par pertinence pour la requête utilisateur
+/// Génère le contexte d'applications ordonné par pertinence pour la requête utilisateur
+pub fn get_detected_apps_prompt_context_for_query(query: Option<&str>, limit: usize) -> String {
     let apps = get_or_scan_installed_apps();
     if apps.is_empty() {
         return String::new();
     }
+
+    let recommended = query.and_then(find_installed_app_for_query);
+
+    let mut scored_apps: Vec<(&InstalledAppInfo, u32)> = if let Some(q) = query {
+        let clean_q = normalize_token(q);
+        apps.iter().map(|app| (app, compute_match_score(app, &clean_q))).collect()
+    } else {
+        apps.iter().map(|app| (app, 0)).collect()
+    };
+
+    // Tri prioritaire par pertinence par rapport à la demande, puis par date de modification
+    scored_apps.sort_by(|(app_a, score_a), (app_b, score_b)| {
+        score_b.cmp(score_a).then_with(|| app_b.last_modified.cmp(&app_a.last_modified))
+    });
+
     let mut seen = std::collections::HashSet::new();
     let mut entries = Vec::new();
 
-    for app in &apps {
+    for (app, _) in scored_apps {
         let key = app.display_name.to_lowercase();
         if seen.insert(key) {
-            if let Some(ref desc) = app.description {
+            let desc_str = if let Some(ref desc) = app.description {
                 if !desc.trim().is_empty() {
-                    entries.push(format!("{} ({})", app.display_name, desc.trim()));
-                    continue;
+                    format!("{} : {}", app.display_name, desc.trim())
+                } else if !app.keywords.is_empty() {
+                    format!("{} : {}", app.display_name, app.keywords.join(", "))
+                } else {
+                    app.display_name.clone()
                 }
-            }
-            if !app.keywords.is_empty() {
-                entries.push(format!("{} ({})", app.display_name, app.keywords.join(", ")));
+            } else if !app.keywords.is_empty() {
+                format!("{} : {}", app.display_name, app.keywords.join(", "))
             } else {
-                entries.push(app.display_name.clone());
+                app.display_name.clone()
+            };
+            entries.push(format!("- {desc_str}"));
+            if entries.len() >= limit {
+                break;
             }
         }
     }
+    let mut out = String::new();
+    if let Some(ref rec) = recommended {
+        let rec_desc = rec.description.as_deref().unwrap_or("logiciel adapté");
+        out.push_str(&format!(
+            "\n🎯 [Application recommandée pour cette demande] : \"{}\" (rôle : {})\n\
+              Règle impérative : Émets impérativement {{\"action\": \"open_app\", \"name\": \"{}\"}} dans \"actions\".\n",
+            rec.display_name, rec_desc, rec.display_name
+        ));
+    }
 
-    format!(
+    out.push_str(&format!(
         "\n[Applications installées et détectées sur ce système] :\n{}\n",
-        entries.join(", ")
-    )
+        entries.join("\n")
+    ));
+
+    out
 }
 
 /// Génère la liste des applications les plus utilisées pour injection ciblée dans le prompt
@@ -972,13 +1194,88 @@ fn compute_match_score(app: &InstalledAppInfo, query_clean: &str) -> u32 {
         return 70;
     }
 
+    if let Some(ref desc) = app.description {
+        let desc_clean = normalize_token(desc);
+        if desc_clean.contains(query_clean) {
+            return 85;
+        }
+        let desc_words: Vec<&str> = desc_clean.split_whitespace().collect();
+        let query_words: Vec<&str> = query_clean.split_whitespace().collect();
+        let desc_matched = query_words.iter().filter(|&&qw| {
+            desc_words.iter().any(|&dw| words_match(qw, dw))
+        }).count();
+        if desc_matched > 0 {
+            let score = (60 * desc_matched / query_words.len().max(1)) as u32 + 20;
+            return score.min(95);
+        }
+    }
+
     let query_words: Vec<&str> = query_clean.split_whitespace().collect();
-    let matched_words = query_words.iter().filter(|&&w| app_clean.contains(w)).count();
+    let app_words: Vec<&str> = app_clean.split_whitespace().collect();
+    let matched_words = query_words.iter().filter(|&&qw| {
+        app_words.iter().any(|&aw| words_match(qw, aw))
+    }).count();
     if matched_words > 0 {
         return (50 * matched_words / query_words.len()) as u32;
     }
 
     0
+}
+
+/// Trouve la meilleure application installée correspondant à une requête en langage naturel
+pub fn find_installed_app_for_query(query: &str) -> Option<InstalledAppInfo> {
+    let clean_query = if let Some((before, _)) = query.split_once('(') {
+        before.trim()
+    } else {
+        query.trim()
+    };
+    let query_clean = normalize_token(clean_query);
+    if query_clean.is_empty() {
+        return None;
+    }
+
+    let stop_words = [
+        "que", "qui", "quoi", "comment", "pourquoi", "est", "ce", "puis", "peux",
+        "pouvez", "je", "tu", "il", "elle", "on", "nous", "vous", "faire", "pour",
+        "la", "le", "les", "un", "une", "des", "du", "de", "d", "l", "en", "mon",
+        "ma", "mes", "ton", "ta", "tes", "son", "sa", "ses", "notre", "votre",
+        "leur", "cet", "cette", "ces", "dans", "sur", "avec", "sans", "aide",
+        "moi", "aider", "ouvrir", "ouvre", "lance", "lancer", "demarre", "demarrer",
+    ];
+    let is_tech_short_word = |w: &str| matches!(w, "pc" | "gpu" | "ram" | "cpu" | "web" | "app" | "doc" | "son" | "jeu");
+
+    let significant_words: Vec<&str> = query_clean
+        .split_whitespace()
+        .filter(|w| (w.len() >= 3 || is_tech_short_word(w)) && !stop_words.contains(w))
+        .collect();
+
+    let apps = get_or_scan_installed_apps();
+
+    let mut best_app: Option<(&InstalledAppInfo, u32)> = None;
+    for app in &apps {
+        let score = compute_match_score(app, &query_clean);
+        if score >= 50 && best_app.map_or(true, |(_, s)| score > s) {
+            best_app = Some((app, score));
+        }
+    }
+
+    if let Some((app, _)) = best_app {
+        return Some(app.clone());
+    }
+
+    if !significant_words.is_empty() {
+        let sig_str = significant_words.join(" ");
+        let mut best_sig: Option<(&InstalledAppInfo, u32)> = None;
+        for app in &apps {
+            let score = compute_match_score(app, &sig_str);
+            if score >= 40 && best_sig.map_or(true, |(_, s)| score > s) {
+                best_sig = Some((app, score));
+            }
+        }
+        return best_sig.map(|(app, _)| app.clone());
+    }
+
+    None
 }
 
 /// Déclenche un repli spécifique selon l'OS pour les catégories fondamentales
@@ -1004,6 +1301,30 @@ fn launch_os_category_fallback(category: &str) -> Result<String, String> {
         } else if cat.contains("calc") {
             if Command::new("calc.exe").spawn().is_ok() {
                 return Ok("Lancement de la calculatrice.".to_string());
+            }
+        } else if cat.contains("gpu") || cat.contains("carte graphique") || cat.contains("graphique") {
+            if Path::new(r"C:\Program Files\NVIDIA Corporation\Control Panel Client\nvcplui.exe").is_file() {
+                if Command::new(r"C:\Program Files\NVIDIA Corporation\Control Panel Client\nvcplui.exe").spawn().is_ok() {
+                    return Ok("Lancement du Panneau de configuration NVIDIA.".to_string());
+                }
+            }
+            if Command::new("cmd").args(["/C", "start", "", "ms-settings:display-advancedgraphicsettings"]).spawn().is_ok() {
+                return Ok("Lancement des paramètres graphiques Windows.".to_string());
+            }
+            if Command::new("taskmgr.exe").spawn().is_ok() {
+                return Ok("Lancement du Gestionnaire des tâches (performances GPU/CPU).".to_string());
+            }
+        } else if cat.contains("performance") || cat.contains("performances") || cat.contains("optimis") || cat.contains("acceler") || cat.contains("boost") {
+            if Path::new(r"C:\Program Files\NVIDIA Corporation\Control Panel Client\nvcplui.exe").is_file() {
+                if Command::new(r"C:\Program Files\NVIDIA Corporation\Control Panel Client\nvcplui.exe").spawn().is_ok() {
+                    return Ok("Lancement du Panneau de configuration NVIDIA.".to_string());
+                }
+            }
+            if Command::new("cmd").args(["/C", "start", "", "ms-settings:display-advancedgraphicsettings"]).spawn().is_ok() {
+                return Ok("Lancement des paramètres graphiques avancés.".to_string());
+            }
+            if Command::new("taskmgr.exe").spawn().is_ok() {
+                return Ok("Lancement du Gestionnaire des tâches.".to_string());
             }
         } else if cat.contains("nettoyage") || cat.contains("clean") || cat.contains("maintenance") {
             if Command::new("cleanmgr.exe").spawn().is_ok() {
@@ -1139,12 +1460,12 @@ pub fn resolve_and_launch_app(query: &str) -> Result<String, String> {
             let spawn_res = if target.starts_with("explorer.exe") {
                 let args: Vec<&str> = target.split_whitespace().skip(1).collect();
                 Command::new("explorer.exe").args(&args).spawn()
-            } else if target.ends_with(':') {
-                Command::new("cmd").args(["/C", "start", "", target]).spawn()
-            } else if target.ends_with(".lnk") {
+            } else if target.ends_with(':') || target.ends_with(".lnk") || target.ends_with(".msc") {
                 Command::new("cmd").args(["/C", "start", "", target]).spawn()
             } else {
-                Command::new(target).spawn()
+                Command::new(target).spawn().or_else(|_| {
+                    Command::new("cmd").args(["/C", "start", "", target]).spawn()
+                })
             };
 
             if spawn_res.is_ok() {
