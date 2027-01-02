@@ -657,6 +657,7 @@ pub enum AgentEvent {
         label: String,
         prompt: String,
     },
+    AttachImageToLastAgentMessage(std::path::PathBuf),
 }
 
 #[derive(Debug, Clone)]
@@ -1016,6 +1017,42 @@ pub enum AgentAction {
     ClearClipboard,
     #[serde(alias = "lock_session", alias = "lock_screen", alias = "lock_workstation", alias = "verrouiller_session", alias = "verrouiller_ecran")]
     LockSession,
+    #[serde(alias = "retoucher_image", alias = "ajuster_image", alias = "image_adjustment")]
+    AdjustImage {
+        #[serde(default)]
+        path: Option<String>,
+        #[serde(default)]
+        brightness: Option<f32>,
+        #[serde(default)]
+        contrast: Option<f32>,
+        #[serde(default)]
+        sharpness: Option<f32>,
+        #[serde(default)]
+        refinement: Option<f32>,
+        #[serde(default)]
+        grayscale: Option<bool>,
+        #[serde(default)]
+        rotate_deg: Option<i32>,
+        #[serde(default)]
+        flip_horizontal: Option<bool>,
+        #[serde(default)]
+        flip_vertical: Option<bool>,
+    },
+    #[serde(alias = "pivoter_image", alias = "rotation_image")]
+    RotateImage {
+        #[serde(default)]
+        path: Option<String>,
+        angle_deg: i32,
+    },
+    #[serde(alias = "retourner_image", alias = "miroir_image")]
+    FlipImage {
+        #[serde(default)]
+        path: Option<String>,
+        #[serde(default)]
+        horizontal: bool,
+        #[serde(default)]
+        vertical: bool,
+    },
     #[serde(alias = "save_workspace", alias = "sauvegarder_espace", alias = "save_session", alias = "on_verra_plus_tard")]
     SaveWorkspaceLayout {
         #[serde(default)]
@@ -1048,9 +1085,83 @@ pub enum AgentAction {
     },
 }
 
+pub fn is_protocol_or_url(s: &str) -> bool {
+    let lower = s.to_lowercase();
+    lower.starts_with("ms-photos:")
+        || lower.starts_with("msphotos:")
+        || lower.starts_with("file://")
+        || lower.starts_with("file:")
+        || lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || (lower.contains(':') && !lower.contains(' ') && (lower.starts_with("calculator:") || lower.starts_with("mailto:") || lower.starts_with("tel:")))
+}
+
+pub fn friendly_label_for_url(url: &str) -> String {
+    let lower = url.to_lowercase();
+    if lower.contains("ms-photos:") || lower.contains("msphotos:") {
+        "Ouvrir dans Photos".to_string()
+    } else if lower.starts_with("file:") {
+        let p = url.trim_start_matches("file://").trim_start_matches("file:");
+        if let Some(fname) = std::path::Path::new(p).file_name().and_then(|n| n.to_str()) {
+            format!("Ouvrir {fname}")
+        } else {
+            "Ouvrir le fichier".to_string()
+        }
+    } else if lower.starts_with("http://") || lower.starts_with("https://") {
+        "Ouvrir le lien".to_string()
+    } else {
+        "Ouvrir".to_string()
+    }
+}
+
+pub fn extract_label_and_url_from_text(s: &str) -> (String, Option<String>) {
+    let trimmed = s.trim();
+
+    if let Some(start_link) = trimmed.find("[link=\"") {
+        if let Some(end_quote) = trimmed[start_link + 7..].find("\"]") {
+            let url = &trimmed[start_link + 7..start_link + 7 + end_quote];
+            let after = &trimmed[start_link + 7 + end_quote + 2..];
+            let label = if let Some(end_tag) = after.find("[/link]") {
+                after[..end_tag].trim()
+            } else {
+                after.trim()
+            };
+            let final_label = if label.is_empty() { friendly_label_for_url(url) } else { label.to_string() };
+            return (final_label, Some(url.to_string()));
+        }
+    }
+
+    if let Some(open_paren) = trimmed.rfind('(') {
+        if let Some(close_paren) = trimmed.rfind(')') {
+            if close_paren > open_paren {
+                let inside = trimmed[open_paren + 1..close_paren].trim();
+                if is_protocol_or_url(inside) {
+                    let mut label = trimmed[..open_paren].trim().to_string();
+                    if label.is_empty() {
+                        label = friendly_label_for_url(inside);
+                    }
+                    return (label, Some(inside.to_string()));
+                }
+            }
+        }
+    }
+
+    if is_protocol_or_url(trimmed) {
+        return (friendly_label_for_url(trimmed), Some(trimmed.to_string()));
+    }
+
+    (trimmed.to_string(), None)
+}
+
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(untagged)]
 pub enum QuickSuggestionItem {
+    Link {
+        #[serde(alias = "title", alias = "name", alias = "text")]
+        label: String,
+        #[serde(alias = "uri", alias = "path", alias = "protocol", alias = "target")]
+        url: String,
+    },
     Text(String),
     Action(AgentAction),
     Value(serde_json::Value),
@@ -1059,23 +1170,77 @@ pub enum QuickSuggestionItem {
 impl QuickSuggestionItem {
     pub fn as_str(&self) -> Option<&str> {
         match self {
+            QuickSuggestionItem::Link { label, .. } => Some(label.as_str()),
             QuickSuggestionItem::Text(s) => Some(s.as_str()),
-            QuickSuggestionItem::Value(v) => v.as_str(),
+            QuickSuggestionItem::Value(v) => {
+                if let Some(s) = v.as_str() {
+                    Some(s)
+                } else if let Some(o) = v.as_object() {
+                    o.get("label")
+                        .or_else(|| o.get("title"))
+                        .or_else(|| o.get("name"))
+                        .or_else(|| o.get("text"))
+                        .and_then(|val| val.as_str())
+                } else {
+                    None
+                }
+            }
             _ => None,
         }
     }
 
     pub fn to_display_string(&self) -> Option<String> {
         match self {
-            QuickSuggestionItem::Text(s) => Some(s.clone()),
+            QuickSuggestionItem::Link { label, .. } => {
+                let clean = label.trim();
+                if clean.is_empty() {
+                    Some("Ouvrir".to_string())
+                } else {
+                    Some(clean.to_string())
+                }
+            }
+            QuickSuggestionItem::Text(s) => {
+                let (label, _) = extract_label_and_url_from_text(s);
+                if label.is_empty() {
+                    None
+                } else {
+                    Some(label)
+                }
+            }
             QuickSuggestionItem::Value(v) => {
                 if let Some(s) = v.as_str() {
-                    Some(s.to_string())
+                    let (label, _) = extract_label_and_url_from_text(s);
+                    Some(label)
+                } else if let Some(o) = v.as_object() {
+                    if let Some(lbl) = o.get("label")
+                        .or_else(|| o.get("title"))
+                        .or_else(|| o.get("name"))
+                        .or_else(|| o.get("text"))
+                        .and_then(|l| l.as_str())
+                    {
+                        Some(lbl.to_string())
+                    } else if let Some(u) = o.get("url")
+                        .or_else(|| o.get("uri"))
+                        .or_else(|| o.get("path"))
+                        .and_then(|u| u.as_str())
+                    {
+                        Some(friendly_label_for_url(u))
+                    } else {
+                        Some(v.to_string())
+                    }
                 } else {
                     Some(v.to_string())
                 }
             }
             QuickSuggestionItem::Action(act) => match act {
+                AgentAction::OpenFile { path } => {
+                    let (label, _) = extract_label_and_url_from_text(path);
+                    if label != path.as_str() {
+                        Some(label)
+                    } else {
+                        Some(friendly_label_for_url(path))
+                    }
+                }
                 AgentAction::OpenApp { name } => Some(format!("Ouvrir {name}")),
                 AgentAction::NavigateToUrl { url, .. } => Some(format!("Naviguer vers {url}")),
                 AgentAction::OpenSearch => Some("Recherche Windows (OS)".to_string()),
@@ -1192,6 +1357,17 @@ impl QuickSuggestionItem {
                 }
                 AgentAction::ClearClipboard => Some("Vider le presse-papier".to_string()),
                 AgentAction::LockSession => Some("Verrouiller la session".to_string()),
+                AgentAction::AdjustImage { .. } => Some("Ajuster l'image".to_string()),
+                AgentAction::RotateImage { angle_deg, .. } => Some(format!("Pivoter l'image ({angle_deg}°)")),
+                AgentAction::FlipImage { horizontal, vertical, .. } => {
+                    if *horizontal && *vertical {
+                        Some("Retourner l'image (horizontal et vertical)".to_string())
+                    } else if *vertical {
+                        Some("Miroir vertical de l'image".to_string())
+                    } else {
+                        Some("Miroir horizontal de l'image".to_string())
+                    }
+                }
                 AgentAction::SaveWorkspaceLayout { name } => {
                     let n = name.as_deref().unwrap_or("actuel");
                     Some(format!("Sauvegarder l'espace ({n})"))
@@ -1206,6 +1382,45 @@ impl QuickSuggestionItem {
                 AgentAction::BatchHttpRequest { requests, .. } => {
                     Some(format!("Lancer {} requête(s)", requests.len()))
                 }
+                _ => None,
+            },
+        }
+    }
+
+    pub fn target_url(&self) -> Option<String> {
+        match self {
+            QuickSuggestionItem::Link { url, .. } => {
+                let t = url.trim();
+                if !t.is_empty() {
+                    Some(t.to_string())
+                } else {
+                    None
+                }
+            }
+            QuickSuggestionItem::Text(s) => {
+                let (_, url_opt) = extract_label_and_url_from_text(s);
+                url_opt
+            }
+            QuickSuggestionItem::Value(v) => {
+                if let Some(s) = v.as_str() {
+                    let (_, url_opt) = extract_label_and_url_from_text(s);
+                    url_opt
+                } else if let Some(o) = v.as_object() {
+                    o.get("url")
+                        .or_else(|| o.get("uri"))
+                        .or_else(|| o.get("path"))
+                        .or_else(|| o.get("protocol"))
+                        .or_else(|| o.get("target"))
+                        .and_then(|u| u.as_str())
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                } else {
+                    None
+                }
+            }
+            QuickSuggestionItem::Action(act) => match act {
+                AgentAction::OpenFile { path } => Some(path.clone()),
+                AgentAction::NavigateToUrl { url, .. } => Some(url.clone()),
                 _ => None,
             },
         }

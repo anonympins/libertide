@@ -833,9 +833,14 @@ impl OverlayApp {
                                 }
 
                                 let is_home_active = self.settings_tab == SettingsTab::HomeAutomation;
+                                let home_tab_title = if crate::fs_util::is_kiosk_locked() {
+                                    format!("🔒 {}", t!("ui.settings_tab_home"))
+                                } else {
+                                    t!("ui.settings_tab_home").to_string()
+                                };
                                 let tab_home = ui.selectable_label(
                                     is_home_active,
-                                    egui::RichText::new(t!("ui.settings_tab_home"))
+                                    egui::RichText::new(home_tab_title)
                                         .size(12.0)
                                         .color(if is_home_active { theme.accent } else { theme.text_secondary })
                                         .strong(),
@@ -900,7 +905,29 @@ impl OverlayApp {
                     .max_height(max_scroll_h)
                     .show(ui, |ui| {
                         match self.settings_tab {
-                            SettingsTab::LlmProvider if crate::fs_util::is_kiosk_locked() => {
+                            SettingsTab::LlmProvider | SettingsTab::HomeAutomation if crate::fs_util::is_kiosk_locked() => {
+                                let is_home = self.settings_tab == SettingsTab::HomeAutomation;
+                                let lock_title = if is_home {
+                                    let tr = t!("kiosk.home_locked_title").to_string();
+                                    if tr == "kiosk.home_locked_title" || tr.is_empty() {
+                                        "Accès domotique restreint".to_string()
+                                    } else {
+                                        tr
+                                    }
+                                } else {
+                                    t!("kiosk.llm_locked_title").to_string()
+                                };
+                                let lock_desc = if is_home {
+                                    let tr = t!("kiosk.home_locked_desc").to_string();
+                                    if tr == "kiosk.home_locked_desc" || tr.is_empty() {
+                                        "Le contrôle et la configuration de la domotique hospitalière sont verrouillés en mode résident. Veuillez saisir le code PIN soignant pour y accéder.".to_string()
+                                    } else {
+                                        tr
+                                    }
+                                } else {
+                                    t!("kiosk.llm_locked_desc").to_string()
+                                };
+
                                 egui::Frame::new()
                                     .fill(theme.control_bg)
                                     .stroke(egui::Stroke::new(1.2, Color32::from_rgb(255, 180, 80)))
@@ -908,10 +935,10 @@ impl OverlayApp {
                                     .inner_margin(egui::Margin::symmetric(14, 12))
                                     .show(ui, |ui| {
                                         ui.horizontal(|ui| {
-                                            ui.label(egui::RichText::new(t!("kiosk.llm_locked_title")).size(12.5).color(Color32::from_rgb(255, 180, 80)).strong());
+                                            ui.label(egui::RichText::new(lock_title).size(12.5).color(Color32::from_rgb(255, 180, 80)).strong());
                                         });
                                         ui.add_space(4.0);
-                                        ui.label(egui::RichText::new(t!("kiosk.llm_locked_desc")).size(11.0).color(theme.text_secondary));
+                                        ui.label(egui::RichText::new(lock_desc).size(11.0).color(theme.text_secondary));
                                         ui.add_space(8.0);
 
                                         let mut candidate_pin = ui.data_mut(|d| d.get_temp::<String>(egui::Id::NULL.with("kiosk_temp_pin"))).unwrap_or_default();

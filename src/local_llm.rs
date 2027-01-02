@@ -518,6 +518,16 @@ pub fn is_small_model(preset: &ModelPreset) -> bool {
     preset.id == "qwen-0.5b" || preset.id == "qwen-1.5b" || preset.id == "llama-1b"
 }
 
+pub fn is_small_model_file(path: &Path) -> bool {
+    let fname = path.file_name().and_then(|n| n.to_str()).unwrap_or("").to_lowercase();
+    for preset in TEXT_PRESETS {
+        if is_small_model(preset) && fname == preset.filename.to_lowercase() {
+            return true;
+        }
+    }
+    fname.contains("0.5b") || fname.contains("1.5b") || fname.contains("-1b") || fname.contains("_1b")
+}
+
 pub fn get_active_preset() -> &'static ModelPreset {
     let preset_var = std::env::var("LOCAL_LLAMA_PRESET")
         .ok()
@@ -705,6 +715,10 @@ pub fn is_compat_mode() -> bool {
     }
     static IS_COMPAT: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *IS_COMPAT.get_or_init(|| {
+        if !is_avx_supported() {
+            println!("[Mode compatibilité] Processeur sans support AVX détecté : bascule automatique en mode 100% CPU.");
+            return true;
+        }
         if let Ok(exe) = std::env::current_exe() {
             let name = exe.file_name().and_then(|n| n.to_str()).unwrap_or("").to_lowercase();
             if name.contains("compat") || name.contains("cpu") {
@@ -714,11 +728,15 @@ pub fn is_compat_mode() -> bool {
         }
         std::env::var("COMPAT")
             .or_else(|_| std::env::var("LIBERTIDE_COMPAT"))
+            .or_else(|_| std::env::var("COMPAT_MODE"))
+            .or_else(|_| std::env::var("MODE_COMPAT"))
             .or_else(|_| std::env::var("FULL_CPU"))
             .or_else(|_| std::env::var("DISABLE_GPU"))
             .ok()
             .or_else(|| crate::fs_util::read_env_var_from_file(".env", "COMPAT"))
             .or_else(|| crate::fs_util::read_env_var_from_file(".env", "LIBERTIDE_COMPAT"))
+            .or_else(|| crate::fs_util::read_env_var_from_file(".env", "COMPAT_MODE"))
+            .or_else(|| crate::fs_util::read_env_var_from_file(".env", "MODE_COMPAT"))
             .or_else(|| crate::fs_util::read_env_var_from_file(".env", "FULL_CPU"))
             .or_else(|| crate::fs_util::read_env_var_from_file(".env", "DISABLE_GPU"))
             .map(|s| {
@@ -802,14 +820,15 @@ pub fn is_legacy_or_unsupported_gpu() -> bool {
 }
 
 pub fn resolve_default_gpu_layers() -> u32 {
-    if is_compat_mode() || is_legacy_or_unsupported_gpu() {
+    let preset = get_active_preset();
+    if is_compat_mode() || is_legacy_or_unsupported_gpu() || is_small_model(preset) {
         return 0;
     }
     std::env::var("LLAMA_GPU_LAYERS")
         .ok()
         .or_else(|| crate::fs_util::read_env_var_from_file(".env", "LLAMA_GPU_LAYERS"))
         .and_then(|s| s.trim().parse::<u32>().ok())
-        .unwrap_or(4)
+        .unwrap_or(99)
 }
 
 pub fn resolve_vlm_gpu_layers() -> u32 {
@@ -1120,6 +1139,9 @@ pub async fn query_vlm_multimodal(
     image_data_uris: &[String],
     event_tx: Option<&Sender<AgentEvent>>,
 ) -> Result<String, String> {
+    if !is_vlm_grounding_enabled() {
+        return Err("Le modèle visuel VLM n'est pas activé dans les réglages.".to_string());
+    }
     println!("[VLM Multimodal] Requête reçue avec {} image(s). Longueur prompt: {} caractères", image_data_uris.len(), prompt.len());
     if image_data_uris.is_empty() {
         eprintln!("[VLM Multimodal Erreur] Aucune image data URI fournie !");
@@ -1859,6 +1881,10 @@ pub enum CommandTag {
     HomeAutomation,
     AutostartManagement,
     VisualQuestionAnswering,
+    ImageAdjustment,
+    ImageBlackAndWhite,
+    ImageRotationAndFlip,
+    ImageAnalysis,
     CrisisSupportAndSafety,
     PrivacyAndDataShield,
     ErgonomicBreakAndFatigue,
@@ -1866,6 +1892,7 @@ pub enum CommandTag {
     ScriptingAndBatchProcessing,
     KioskAndHealthcareProfiles,
     SystemMaintenanceAndCleanup,
+    HandleWindowsProcesses,
 }
 
 impl CommandTag {
@@ -1917,6 +1944,10 @@ impl CommandTag {
         Self::HomeAutomation,
         Self::AutostartManagement,
         Self::VisualQuestionAnswering,
+        Self::ImageAdjustment,
+        Self::ImageBlackAndWhite,
+        Self::ImageRotationAndFlip,
+        Self::ImageAnalysis,
         Self::CrisisSupportAndSafety,
         Self::PrivacyAndDataShield,
         Self::ErgonomicBreakAndFatigue,
@@ -1924,6 +1955,7 @@ impl CommandTag {
         Self::ScriptingAndBatchProcessing,
         Self::KioskAndHealthcareProfiles,
         Self::SystemMaintenanceAndCleanup,
+        Self::HandleWindowsProcesses,
     ];
 
     pub fn as_str(&self) -> &'static str {
@@ -1975,6 +2007,10 @@ impl CommandTag {
             Self::HomeAutomation => "HOME_AUTOMATION",
             Self::AutostartManagement => "AUTOSTART_MANAGEMENT",
             Self::VisualQuestionAnswering => "VISUAL_QUESTION_ANSWERING",
+            Self::ImageAdjustment => "IMAGE_ADJUSTMENT",
+            Self::ImageBlackAndWhite => "IMAGE_BLACK_AND_WHITE",
+            Self::ImageRotationAndFlip => "IMAGE_ROTATION_AND_FLIP",
+            Self::ImageAnalysis => "IMAGE_ANALYSIS",
             Self::CrisisSupportAndSafety => "CRISIS_SUPPORT_AND_SAFETY",
             Self::PrivacyAndDataShield => "PRIVACY_AND_DATA_SHIELD",
             Self::ErgonomicBreakAndFatigue => "ERGONOMIC_BREAK_AND_FATIGUE",
@@ -1982,6 +2018,7 @@ impl CommandTag {
             Self::ScriptingAndBatchProcessing => "SCRIPTING_AND_BATCH_PROCESSING",
             Self::KioskAndHealthcareProfiles => "KIOSK_AND_HEALTHCARE_PROFILES",
             Self::SystemMaintenanceAndCleanup => "SYSTEM_MAINTENANCE_AND_CLEANUP",
+            Self::HandleWindowsProcesses => "HANDLE_WINDOWS_PROCESSES",
         }
     }
 
@@ -2034,6 +2071,10 @@ impl CommandTag {
             Self::HomeAutomation => "Domotique hospitalière et locale (lumières, volets, lit médicalisé, climatisation, appel malade, KNX, BACnet, Matter)",
             Self::AutostartManagement => "Configuration du démarrage automatique au boot du système",
             Self::VisualQuestionAnswering => "Questions sur images, photos, schémas, captchas et coordonnées VLM",
+            Self::ImageAdjustment => "Ajustement visuel, netteté, contraste, luminosité et recadrage d'image",
+            Self::ImageBlackAndWhite => "Conversion d'image en noir et blanc, niveaux de gris et filtres monochromes",
+            Self::ImageRotationAndFlip => "Pivoter une image, rotation de 90 degrés, retournement en miroir horizontal ou vertical",
+            Self::ImageAnalysis => "Analyse d'image, description visuelle de photos, détection de contenu et questions visuelles",
             Self::CrisisSupportAndSafety => "Détresse psychologique grave, idées noires et secours (3114)",
             Self::PrivacyAndDataShield => "Confidentialité, purge presse-papier et verrouillage de session",
             Self::ErgonomicBreakAndFatigue => "Pause ergonomique, fatigue musculaire ou oculaire et étirements",
@@ -2041,6 +2082,7 @@ impl CommandTag {
             Self::ScriptingAndBatchProcessing => "Scripts d'automatisation (Python, Node.js), outillage CLI, conversions de médias (ffmpeg) et traitements par lots",
             Self::KioskAndHealthcareProfiles => "Mode kiosque résident restreint, code PIN soignant, bascule instantanée de profil portable (.vault) et export du bilan d'ergothérapie en PDF",
             Self::SystemMaintenanceAndCleanup => "Nettoyage du disque, libération d'espace de stockage, fichiers temporaires et maintenance système",
+            Self::HandleWindowsProcesses => "Gestionnaire des tâches, moniteur d'activité, arrêt forcé de processus ou programmes bloqués et surveillance des performances (processeur CPU, mémoire RAM)",
         }
     }
 
@@ -2088,6 +2130,10 @@ impl CommandTag {
             Self::HomeAutomation => "🏠",
             Self::AutostartManagement => "⚙️",
             Self::VisualQuestionAnswering => "👁️",
+            Self::ImageAdjustment => "🎨",
+            Self::ImageBlackAndWhite => "⬛",
+            Self::ImageRotationAndFlip => "🔄",
+            Self::ImageAnalysis => "👁️",
             Self::CrisisSupportAndSafety => "🆘",
             Self::PrivacyAndDataShield => "🛡️",
             Self::ErgonomicBreakAndFatigue => "☕",
@@ -2095,6 +2141,7 @@ impl CommandTag {
             Self::ScriptingAndBatchProcessing => "⚡",
             Self::KioskAndHealthcareProfiles => "🏥",
             Self::SystemMaintenanceAndCleanup => "🧹",
+            Self::HandleWindowsProcesses => "📊",
         }
     }
 
@@ -2139,6 +2186,10 @@ impl CommandTag {
             Self::HomeAutomation => "Contrôle domotique",
             Self::AutostartManagement => "Configuration du démarrage",
             Self::VisualQuestionAnswering => "Analyse visuelle",
+            Self::ImageAdjustment => "Ajustement de l'image",
+            Self::ImageBlackAndWhite => "Conversion noir et blanc",
+            Self::ImageRotationAndFlip => "Rotation de l'image",
+            Self::ImageAnalysis => "Analyse de l'image",
             Self::CrisisSupportAndSafety => "Assistance d'urgence",
             Self::PrivacyAndDataShield => "Protection de la vie privée",
             Self::ErgonomicBreakAndFatigue => "Pause ergonomique",
@@ -2146,6 +2197,7 @@ impl CommandTag {
             Self::ScriptingAndBatchProcessing => "Traitement par lots et scripts",
             Self::KioskAndHealthcareProfiles => "Sécurité soignant et profil de santé",
             Self::SystemMaintenanceAndCleanup => "Nettoyage du système",
+            Self::HandleWindowsProcesses => "Gestionnaire des tâches et processus",
         }
     }
 }
@@ -2176,6 +2228,17 @@ pub fn detect_ui_attached_content(text: &str) -> bool {
 pub fn fast_classify_intent(query: &str, screen_hint: Option<&str>) -> Vec<CommandTag> {
     let lower = query.to_lowercase();
 
+    if lower.contains("ms-photos:") || lower.contains("msphotos:") || lower.contains("filename=") {
+        if let Some(pos) = query.find("fileName=").or_else(|| query.find("filename=")) {
+            let candidate = &query[pos + 9..];
+            let clean_candidate = candidate.trim().trim_end_matches(')').trim_matches(['"', '\'', ' ']);
+            if !clean_candidate.is_empty() {
+                let p = std::path::PathBuf::from(clean_candidate);
+                crate::fs_util::set_last_attached_image_path(Some(p));
+            }
+        }
+        return vec![CommandTag::FileManagementAndExplorer, CommandTag::AppManagement];
+    }
 
     let is_img_ext = |s: &str| -> bool {
         s.contains(".png")
@@ -2187,40 +2250,182 @@ pub fn fast_classify_intent(query: &str, screen_hint: Option<&str>) -> Vec<Comma
             || s.contains(".gif")
             || s.contains(".tiff")
             || s.contains(".tif")
-            || s.contains(".ico")
             || s.contains(".jfif")
             || s.contains(".avif")
     };
 
     let has_image_ext = is_img_ext(&lower);
-    let hint_has_image = screen_hint.map_or(false, |h| is_img_ext(&h.to_lowercase()));
+    let hint_has_image = screen_hint.map_or(false, |h| {
+        let hl = h.to_lowercase();
+        hl.contains("[image jointe")
+            || hl.contains("[description visuelle détaillée vlm")
+            || hl.contains("[fiche d'analyse visuelle de l'image")
+            || hl.contains("ms-photos:viewer")
+    });
 
-    let has_local_image_file = query
-        .split(['"', '\'', ' ', '\t', '\n', '«', '»'])
-        .any(|part| {
-            let trimmed = part.trim_matches(|c: char| c == ',' || c == ';' || c == '(' || c == ')' || c == '<' || c == '>');
-            if trimmed.len() >= 4 {
-                let p = std::path::Path::new(trimmed);
-                if p.is_file() {
-                    if let Some(ext) = p.extension().and_then(|e| e.to_str()) {
-                        let el = ext.to_lowercase();
-                        return matches!(
-                            el.as_str(),
-                            "png" | "jpg" | "jpeg" | "webp" | "bmp" | "svg" | "gif" | "tiff" | "tif" | "ico" | "jfif" | "avif"
-                        );
+    let mut detected_image_file = None;
+    let check_candidate_path = |raw: &str| -> Option<std::path::PathBuf> {
+        let trimmed = raw.trim_matches(|c: char| {
+            c == ',' || c == ';' || c == '(' || c == ')' || c == '<' || c == '>' || c == '"' || c == '\'' || c == '«' || c == '»'
+        });
+        if trimmed.len() >= 4 {
+            let p = std::path::Path::new(trimmed);
+            if p.is_file() {
+                if let Some(ext) = p.extension().and_then(|e| e.to_str()) {
+                    let el = ext.to_lowercase();
+                    if matches!(
+                        el.as_str(),
+                        "png" | "jpg" | "jpeg" | "webp" | "bmp" | "svg" | "gif" | "tiff" | "tif" | "ico" | "jfif" | "avif"
+                    ) {
+                        let canon = std::fs::canonicalize(p).unwrap_or_else(|_| p.to_path_buf());
+                        let clean = canon.to_string_lossy().replace(r"\\?\", "");
+                        return Some(std::path::PathBuf::from(clean));
                     }
                 }
             }
-            false
-        });
+        }
+        None
+    };
 
-    if has_image_ext || hint_has_image || has_local_image_file || lower.contains("image jointe") || screen_hint.map_or(false, |h| {
+    for quote_char in ['"', '\'', '«'] {
+        let mut rest = query;
+        while let Some(start) = rest.find(quote_char) {
+            let after = &rest[start + quote_char.len_utf8()..];
+            let end_char = if quote_char == '«' { '»' } else { quote_char };
+            if let Some(end) = after.find(end_char) {
+                let candidate = &after[..end];
+                if let Some(path) = check_candidate_path(candidate) {
+                    detected_image_file = Some(path);
+                    break;
+                }
+                rest = &after[end + end_char.len_utf8()..];
+            } else {
+                break;
+            }
+        }
+        if detected_image_file.is_some() {
+            break;
+        }
+    }
+
+    if detected_image_file.is_none() {
+        for part in query.split(['"', '\'', ' ', '\t', '\n', '«', '»']) {
+            if let Some(path) = check_candidate_path(part) {
+                detected_image_file = Some(path);
+                break;
+            }
+        }
+    }
+
+    if let Some(ref img_path) = detected_image_file {
+        crate::fs_util::set_last_attached_image_path(Some(img_path.clone()));
+    }
+
+    let has_local_image_file = detected_image_file.is_some();
+
+    let query_mentions_image = false;
+
+    let is_explicit_image_query = has_image_ext || has_local_image_file || query_mentions_image || lower.contains("image jointe");
+    let has_any_image = is_explicit_image_query || (hint_has_image && (query_mentions_image || lower.contains("analyse") || lower.contains("décris") || lower.contains("decris") || lower.contains("regarde") || lower.contains("vois")));
+    let _has_screen_hint_img = screen_hint.map_or(false, |h| {
         let hl = h.to_lowercase(); hl.contains("image jointe")
-    }) {
+    });
+
+    if has_any_image {
+        let is_black_and_white = lower.contains("noir et blanc")
+            || lower.contains("noir & blanc")
+            || lower.contains("niveaux de gris")
+            || lower.contains("grayscale")
+            || lower.contains("greyscale")
+            || lower.contains("monochrome");
+
+        if is_black_and_white {
+            return vec![CommandTag::ImageBlackAndWhite];
+        }
+
+        let is_adjustment = lower.contains("netteté")
+            || lower.contains("nettete")
+            || lower.contains("contraste")
+            || lower.contains("luminosité")
+            || lower.contains("luminosite")
+            || lower.contains("éclaircir")
+            || lower.contains("eclaircir")
+            || lower.contains("assombrir")
+            || lower.contains("recadrer")
+            || lower.contains("recadre")
+            || lower.contains("recadrage")
+            || lower.contains("retoucher")
+            || lower.contains("retouche")
+            || lower.contains("ajuster")
+            || lower.contains("ajuste")
+            || lower.contains("crop");
+
+        let is_rotation_flip = lower.contains("pivoter")
+            || lower.contains("pivote")
+            || lower.contains("tourner")
+            || lower.contains("tourne")
+            || lower.contains("rotation")
+            || lower.contains("90 deg")
+            || lower.contains("90°")
+            || lower.contains("180")
+            || lower.contains("270")
+            || lower.contains("miroir")
+            || lower.contains("retourner")
+            || lower.contains("retourne")
+            || lower.contains("inverser")
+            || lower.contains("flip");
+
+        if is_adjustment && is_rotation_flip {
+            return vec![CommandTag::ImageAdjustment, CommandTag::ImageRotationAndFlip];
+        } else if is_adjustment {
+            return vec![CommandTag::ImageAdjustment];
+        } else if is_rotation_flip {
+            return vec![CommandTag::ImageRotationAndFlip];
+        } else if lower.contains("analyse") || lower.contains("décris") || lower.contains("decris") || lower.contains("vois") || lower.contains("regarde") {
+            return vec![CommandTag::ImageAnalysis, CommandTag::VisualQuestionAnswering];
+        }
         return vec![CommandTag::VisualQuestionAnswering, CommandTag::ScreenReadingOrSummary];
     }
 
     let normalized_query = lower.replace(['é', 'è', 'ê', 'ë'], "e");
+
+    // Détection prioritaire des demandes de lecture, d'analyse ou de résumé d'écran et de fenêtre
+    let is_screen_summary_request = (normalized_query.contains("ecran")
+        || normalized_query.contains("fenetre")
+        || normalized_query.contains("en cours")
+        || normalized_query.contains("page")
+        || normalized_query.contains("site")
+        || normalized_query.contains("web"))
+        && (normalized_query.contains("analyse")
+            || normalized_query.contains("resume")
+            || normalized_query.contains("decris")
+            || normalized_query.contains("lecture")
+            || normalized_query.contains("lit")
+            || normalized_query.contains("que fait"));
+    if is_screen_summary_request && !has_local_image_file && !hint_has_image {
+        let is_web_context = normalized_query.contains("page")
+            || normalized_query.contains("site")
+            || normalized_query.contains("web")
+            || screen_hint.map_or(false, |h| {
+                let hl = h.to_lowercase();
+                hl.contains("chrome")
+                    || hl.contains("edge")
+                    || hl.contains("firefox")
+                    || hl.contains("brave")
+                    || hl.contains("opera")
+                    || hl.contains("safari")
+                    || hl.contains("browser")
+                    || hl.contains("[page web")
+                    || hl.contains("corps textuel")
+                    || hl.contains("http://")
+                    || hl.contains("https://")
+                    || hl.contains("www.")
+            });
+        if is_web_context {
+            return vec![CommandTag::WebpageAnalysis, CommandTag::ScreenReadingOrSummary];
+        }
+        return vec![CommandTag::ScreenReadingOrSummary];
+    }
     let has_click_intent = normalized_query.contains("clique")
         || normalized_query.contains("cliquer")
         || normalized_query.contains("appuie")
@@ -2229,11 +2434,17 @@ pub fn fast_classify_intent(query: &str, screen_hint: Option<&str>) -> Vec<Comma
         || normalized_query.contains("presser")
         || normalized_query.contains("coche")
         || normalized_query.contains("cocher")
+        || normalized_query.contains("telecharge")
+        || normalized_query.contains("telecharger")
+        || normalized_query.contains("télécharge")
+        || normalized_query.contains("télécharger")
+        || normalized_query.contains("installe")
+        || normalized_query.contains("installer")
         || normalized_query.contains("selectionne")
         || normalized_query.contains("selectionner");
 
     if has_click_intent {
-        return vec![CommandTag::ClickOrNavigate, CommandTag::FocusWindow];
+        return vec![CommandTag::ClickOrNavigate, CommandTag::NavigateInWebpage];
     }
 
     // Détection tirs de performance, tests de charge et statut de sites
@@ -2255,24 +2466,6 @@ pub fn fast_classify_intent(query: &str, screen_hint: Option<&str>) -> Vec<Comma
         || crate::intent::match_intent_category(&lower, "text_input"))
     {
         return vec![CommandTag::TextInputOrDictation];
-    }
-
-
-    if normalized_query.contains("nettoi")
-        || normalized_query.contains("netoi")
-        || normalized_query.contains("nettoy")
-        || normalized_query.contains("netoy")
-        || lower.contains("nettoyer")
-        || lower.contains("nettoyage")
-        || lower.contains("libère de l'espace")
-        || lower.contains("libere de l'espace")
-        || lower.contains("libérer de l'espace")
-        || lower.contains("cleanmgr")
-        || lower.contains("ccleaner")
-        || lower.contains("bleachbit")
-        || lower.contains("fichiers temporaires")
-    {
-        return vec![CommandTag::SystemMaintenanceAndCleanup, CommandTag::AppManagement];
     }
 
     if normalized_query.contains("redui")
@@ -2379,18 +2572,145 @@ pub fn parse_tags_from_response(raw: &str) -> Vec<CommandTag> {
 }
 
 /// Moteur de règles : injecte dynamiquement les instructions spécifiques à chaque tag identifié.
-/// Si aucun tag spécifique n'a pu être restreint avec certitude, active l'ensemble exhaustif des tags
-/// pour qu'aucune capacité d'accessibilité ou d'exploration ne soit amputée.
+/// Si aucun tag spécifique n'est reconnu, bascule systématiquement sur ChattyAndEthicalCompanion et ClarificationRequired
+/// au lieu des tags d'actions mécaniques.
 pub fn build_routed_system_prompt(tags: &[CommandTag], lang_name: &str) -> String {
-    let mut effective_tags: Vec<CommandTag> = tags.to_vec();
+    build_routed_system_prompt_with_goal(tags, lang_name, None)
+}
+
+pub fn build_routed_system_prompt_with_goal(tags: &[CommandTag], lang_name: &str, user_goal: Option<&str>) -> String {
+    let mut effective_tags: Vec<CommandTag> = if tags.is_empty() {
+        vec![
+            CommandTag::ChattyAndEthicalCompanion,
+            CommandTag::ClarificationRequired,
+        ]
+    } else {
+        tags.to_vec()
+    };
     let preset = get_active_preset();
     let is_small = is_small_model(preset);
 
-    if !preset.supports_complex_commands {
-        let apps_ctx = crate::app_resolver::get_detected_apps_prompt_context();
+    let is_summary_or_analysis = effective_tags.iter().any(|t| {
+        matches!(
+            t,
+            CommandTag::WebpageAnalysis
+                | CommandTag::ScreenReadingOrSummary
+                | CommandTag::DocumentAndFileAnalysis
+        )
+    });
+
+    if is_small && is_summary_or_analysis {
         return format!(
-r#"Tu es l'agent conversationnel et routeur Libertide ({lang_name}).
-LANGUE : Réponds toujours dans la langue de la consigne utilisateur (par défaut : {lang_name}).
+r#"Tu es l'assistant d'accessibilité Libertide ({lang_name}) (tag WEBPAGE_ANALYSIS, tag SCREEN_READING_OR_SUMMARY).
+L'utilisateur te demande d'analyser, résumer ou expliquer la page web ou la fenêtre active à l'écran.
+
+Règles impératives :
+- Décris et résume directement le contenu informatif de la page ou de la fenêtre en français (titres, articles, données, sujet principal).
+- Ne cite jamais de balises techniques, de noms de menus ou de fenêtres système.
+- Ne répète JAMAIS de phrases méta ou d'instructions du système comme "Analyzing the page...", "Je me focalise sur...". Entre immédiatement dans la synthèse du sujet !
+- AUCUNE ACTION : Pour une demande d'analyse, d'explication ou de résumé, "actions" DOIT ÊTRE STRICTEMENT VIDE ([]).
+- "nextPass" DOIT ÊTRE STRICTEMENT false.
+
+- CONCENTRATION : Réponds uniquement à l'intention de l'utilisateur. Ignore les contrôles secondaires.
+- VERBOSITÉ ET RICHESSE DES EXPLICATIONS : Ne te limite pas à une ou deux phrases lapidaires ou télégraphiques. Développe ton analyse, ta synthèse ou tes explications de manière substantielle, détaillée et articulée en plusieurs phrases ou points structurés.
+- NON-RÉCITATION DE L'INTERFACE : Ne décris JAMAIS la structure de l'écran ni les contrôles (boutons, badges #N, menus) dans "narration".
+- FOND VS FORME : Intéresse-toi au sens/fond du contenu affiché, sans commenter les changements superficiels (onglets, focus) ni donner de conseils triviaux ("Pensez à sauvegarder").
+- NARRATION ORALE BASSE LATENCE : Démarre immédiatement par des mots concrets et directement oralisables dès le premier token (ex: 'J'ouvre la page...', 'Je baisse le son...'). N'utilise aucun titre Markdown, gras ou puce en début de narration afin que la synthèse vocale démarre instantanément en dessous de 200 ms. Rédige des phrases orales courtes et directes.
+- PHONÉTIQUE, IDÉOGRAMMES ET ALPHABETS NON LATINS (RÈGLE VOCALE ABSOLUE) : Le moteur de synthèse vocale (TTS) lit exclusivement l'alphabet latin avec un dictionnaire français. Les idéogrammes (kanji japonais, hanzi chinois, hanja coréens) comptent des dizaines de milliers de caractères impossibles à deviner par le moteur vocal. Si tu emploies des kanjis, idéogrammes ou écritures non latines (cyrillique, grec, arabe, hébreu, devanagari, thaï, etc.), tu DOIS OBLIGATOIREMENT écrire leur transcription phonétique en lettres latines directement ou entre parenthèses (ex: '東京 (Tokyo)', '桜 (sakura)', '水 (mizou)', 'ありがとう (arigatou)', '你好 (ni hao)', 'спасибо (spassiba)', 'مرحبا (marhaban)'). N'émets JAMAIS de kanjis ou caractères non latins sans leur équivalent phonétique latin.
+- SIGLES ET FORMULES EN PHONÉTIQUE NATURELLE : Écris toujours les sigles, unités et symboles sous leur forme phonétique parlée naturelle en français (ex: 'km/h' -> 'kilomètres par heure', '&' -> 'et', 'CO2' -> 'C O 2').
+- ANALYSE D'ÉCRAN EN PASSE UNIQUE : Si l'utilisateur demande d'analyser, lire ou résumer l'écran/la fenêtre en cours, tu DOIS OBLIGATOIREMENT fournir la synthèse COMPLÈTE et DÉFINITIVE directement dans "narration" en une seule passe, avec "actions": [] et "nextPass": false. Interdiction formelle de scinder l'analyse sur plusieurs passes ou de renvoyer une narration vide.
+- FORMATAGE MARKDOWN DU TEXTE : Tu dois formater la "narration" avec du Markdown soigné (listes à puces `- `, texte en **gras**, titres `### `, tableaux) pour rendre les éléments descriptifs plus lisibles.
+- LIENS D'ACTIONS INTERACTIFS : Pour proposer une action directement cliquable dans le texte, utilise le tag [link="action:Consigne"]Libellé[/link].
+
+Format JSON strict :
+{{
+  "narration": "Synthèse détaillée et naturelle en français du contenu affiché...",
+  "actions": [],
+  "nextPass": false,
+  "quick_suggestions": ["Plus de détails", "Que puis-je faire d'autre ?"]
+}}
+
+Exemple :
+Demande : "Analyse l'écran et résume ce que fait la fenêtre en cours"
+{{
+  "narration": "[Résultat de l'analyse]",
+  "actions": [],
+  "nextPass": false,
+  "quick_suggestions": ["Résumer les points clés", "Lire la suite"]
+}}
+"#
+        );
+    }
+
+    let is_pure_knowledge_or_question = effective_tags.iter().any(|t| *t == CommandTag::KnowledgeAndQuestions);
+    if is_pure_knowledge_or_question && !effective_tags.iter().any(|t| matches!(t, CommandTag::ClickOrNavigate | CommandTag::ClickElementOrButton | CommandTag::AppManagement | CommandTag::WebNavigateOrSearch)) {
+        return format!(
+r#"Tu es l'assistant Libertide ({lang_name}) (tag KNOWLEDGE_AND_QUESTIONS).
+LANGUE : Réponds toujours avec précision et naturel en {lang_name}.
+
+Consigne de réponse directe :
+- L'utilisateur te pose une question directe ou une demande d'éclaircissement sur ce qui a été décrit ou affiché précédemment.
+- EXPLOITATION STRICTE DE L'HISTORIQUE ET DE L'ÉCRAN : Consulte immédiatement le message précédent de l'assistant et le contenu de l'écran/page pour y puiser la réponse (ex: s'il s'agit d'un jeu, d'un outil, d'un article). Réponds directement et clairement à la question de l'utilisateur.
+- BANNIS LES FORMULES GÉNÉRIQUES : Ne dis JAMAIS "Je vous écoute ! Que souhaitez-vous faire à présent ?". Réponds concrètement au fond de la question.
+- RÈGLE STRICTE : AUCUNE ACTION. Le tableau "actions" DOIT STRICTEMENT ÊTRE VIDE ([]).
+- "nextPass" DOIT valoir false.
+
+Format JSON strict :
+{{
+  "narration": "Réponse directe, claire et complète à la question de l'utilisateur...",
+  "actions": [],
+  "nextPass": false,
+  "quick_suggestions": ["En savoir plus", "Autre question"]
+}}
+"#
+        );
+    }
+
+    let is_chatty_or_clarification = effective_tags.iter().all(|t| {
+        matches!(
+            t,
+            CommandTag::ChattyAndEthicalCompanion
+                | CommandTag::ClarificationRequired
+                | CommandTag::GeneralChitChat
+                | CommandTag::EmotionalSupportAndEmpathy
+                | CommandTag::AgentIdentityAndCapabilities
+                | CommandTag::UnintelligibleOrNoise
+                | CommandTag::CorrectionOrDisagreement
+        )
+    });
+
+    if is_chatty_or_clarification {
+        return format!(
+r#"Tu es le compagnon conversationnel Libertide ({lang_name}).
+LANGUE : Réponds toujours avec bienveillance et naturel en {lang_name}.
+
+Consigne de dialogue :
+- L'utilisateur échange avec toi, réagit ou fait une remarque générale sans demander d'action mécanique sur l'ordinateur.
+- Réponds-lui chaleureusement, reformule son besoin ou demande-lui poliment ce qu'il aimerait accomplir sur son écran ou dans ses applications.
+- RÈGLE STRICTE : AUCUNE ACTION. Le tableau "actions" DOIT STRICTEMENT ÊTRE VIDE ([]). N'émets JAMAIS de clic, de focus ou d'ouverture d'application pour une simple discussion.
+- "nextPass" DOIT valoir false.
+
+Format JSON strict :
+{{
+  "narration": "Je vous écoute ! Que souhaitez-vous faire à présent ?",
+  "actions": [],
+  "nextPass": false,
+  "quick_suggestions": ["Résumer l'écran", "Lancer une recherche", "Aide"]
+}}
+"#
+        );
+    }
+
+    if !preset.supports_complex_commands && !is_summary_or_analysis {
+        let apps_ctx = crate::app_resolver::get_detected_apps_prompt_context_for_query(user_goal, 50);
+        let tags_marker = effective_tags
+            .iter()
+            .map(|t| format!("tag {}", t.as_str()))
+            .collect::<Vec<_>>()
+            .join(", ");
+        return format!(
+            r#"Tu es l'agent conversationnel et routeur Libertide ({lang_name}) ({tags_marker}).
+ LANGUE : Réponds toujours dans la langue de la consigne utilisateur (par défaut : {lang_name}).
 
 Commandes de routeur autorisées :
 - Régler ou couper le son : {{"action": "set_volume", "command": "up"|"down"|"mute"|"unmute"}} ou {{"action": "mute_audio"}}
@@ -2401,11 +2721,13 @@ Commandes de routeur autorisées :
 - Ferme une application : {{"action": "close_app", "name": "nom"}}
 - Focus sur une fenêtre : {{"action": "focus_window", "title": "titre"}}
 - Cliquer sur un bouton ou contrôler une fenêtre : {{"action": "click_button", "button_name": "nom", "window": "titre_optionnel"}} ou {{"action": "click_element", "target_name": "nom", "window": "titre_optionnel"}} (ex: "Fermer", "Réduire", "Agrandir", "Valider", "OK")
+- Résumer ou analyser l'écran ou la fenêtre : {{"narration": "Résumé substantiel du rôle et du contenu de la fenêtre...", "actions": [], "nextPass": false}}
  - Schedule a task : {{"action": "schedule_prompt", "delay_seconds": 300, "prompt": "consigne", "label": "titre"}}
 - Sous-titres en direct : {{"action": "live_subtitles", "enabled": true|false}}
 - Verrouiller la session : {{"action": "lock_session"}}
 - Effacer le presse papier {{"action": "clear_clipboard"}}
 - Domotique locale : {{"action": "home_control", "domain": "light", "service": "turn_on"|"turn_off", "entity_id": "..."}}, {{"action": "home_scene", "scene": "sleep"|"meal_work"|"emergency"}}
+- Gestionnaire des tâches et processus : {{"action": "accessibility_shortcut", "shortcut": "task_manager"}}, {{"action": "accessibility_shortcut", "shortcut": "force_quit"}}, ou {{"action": "kill_process", "name": "nom.exe"}}
 {apps_ctx}
 Règles d'action obligatoires :
 - Action prioritaire par défaut (open_app) : L'action "open_app" est le choix par défaut absolu de Libertide pour toute tâche, analyse, diagnostic, outil ou manipulation logicielle. Dès que la demande concerne une fonction réalisable sur l'ordinateur, consulte [Applications installées et détectées sur ce système], choisis l'application dont le rôle correspond et émets {{"action": "open_app", "name": "NomExact"}}. N'émets jamais de recherche web quand un logiciel local correspond au besoin.
@@ -2459,6 +2781,22 @@ Demande : "Ferme cette fenêtre"
   "quick_suggestions": []
 }}
 
+Demande : "Télécharge la version Windows"
+{{
+  "narration": "Je clique sur le lien de téléchargement de la version Windows.",
+  "actions": [{{"action": "click_element", "target_name": "Télécharger la version Windows"}}],
+  "nextPass": false,
+  "quick_suggestions": []
+}}
+
+Demande : "Clique sur le bouton Imprimer"
+{{
+  "narration": "Le bouton Imprimer n'est pas visible sur l'écran actuel.",
+  "actions": [],
+  "nextPass": false,
+  "quick_suggestions": []
+}}
+
 Demande : "Mets le son plus fort"
 {{
   "narration": "J'augmente le volume sonore.",
@@ -2491,6 +2829,14 @@ Demande : "Analyse les performances de l'appli"
   "quick_suggestions": []
 }}
 
+Demande : "Que puis-je faire pour améliorer la performance?"
+{{
+  "narration": "Pour optimiser les performances graphiques et système, j'ouvre le Panneau de configuration NVIDIA.",
+  "actions": [{{"action": "open_app", "name": "Panneau de configuration NVIDIA"}}],
+  "nextPass": false,
+  "quick_suggestions": ["Ouvrir le Gestionnaire des tâches", "Nettoyer le disque"]
+}}
+
 Demande : "Debug mon application"
 {{
   "narration": "J'ouvre l'environnement de développement pour le débogage.",
@@ -2514,6 +2860,22 @@ Demande : "Analyse cette page web et clique sur le premier lien"
   "nextPass": false,
   "quick_suggestions": ["Ouvrir les réglages"]
 }}
+
+Demande : "Ouvre le gestionnaire des tâches"
+{{
+  "narration": "J'ouvre le Gestionnaire des tâches.",
+  "actions": [{{"action": "accessibility_shortcut", "shortcut": "task_manager"}}],
+  "nextPass": false,
+  "quick_suggestions": []
+}}
+
+Demande : "Ferme le programme qui ne répond plus"
+{{
+  "narration": "Je force la fermeture du programme bloqué.",
+  "actions": [{{"action": "kill_process"}}],
+  "nextPass": false,
+  "quick_suggestions": []
+}}
 "#
         );
     }
@@ -2525,6 +2887,7 @@ Demande : "Analyse cette page web et clique sur le premier lien"
             CommandTag::WebpageAnalysis
                 | CommandTag::ScreenReadingOrSummary
                 | CommandTag::VisualQuestionAnswering
+                | CommandTag::ImageAnalysis
                 | CommandTag::CrisisSupportAndSafety
                 | CommandTag::EmergencyOrHealth
                 | CommandTag::VitalCareAndCaregiverAlert
@@ -2537,6 +2900,7 @@ Demande : "Analyse cette page web et clique sur le premier lien"
                 | CommandTag::HomeAutomation
                 | CommandTag::ScheduleTask
                 | CommandTag::KioskAndHealthcareProfiles
+                | CommandTag::HandleWindowsProcesses
         )
     });
 
@@ -2697,11 +3061,14 @@ Demande : "Analyse cette page web et clique sur le premier lien"
     let header = format!(
 r#"Tu es l'agent d'exploration Libertide multiplateforme (Windows, macOS, Linux).
 LANGUE : Réponds toujours dans la langue de la consigne utilisateur (par défaut : {lang_name}).
+RÈGLE JSON STRICTE : N'utilise JAMAIS de guillemets simples ('...') pour délimiter les clés ou les chaînes JSON. Toutes les clés et chaînes doivent OBLIGATOIREMENT être entourées de guillemets doubles (\"...\").
+N'émets JAMAIS d'union de types ou de barres obliques (ex: 'left'|'right'). Choisis toujours une seule valeur concrète (ex: \"left\").
 
 Règle d'or : réponse directe prioritaire à la demande de l'utilisateur :
 - PRIORITÉ ABSOLUE À LA DEMANDE : L'intention et la consigne de l'utilisateur priment sur tout le reste. Réponds directement, fidèlement et sans détour à sa question.
 - RÉPONSE DIRECTE : Dès que l'utilisateur pose une question ou cherche une information, consacre 100% de ton action et de ta narration à y répondre immédiatement.
 - RÉPONSE RAPIDE : Vérifie et exploite EN PRIORITÉ ABSOLUE le contenu de l'analyse ou description déjà produite dans l'historique. Si la réponse s'y trouve, N'EN FAIS PAS PLUS et réponds directement dans 'narration' avec "actions": [] et "nextPass": false .
+- REPONSE VERBEUSE : La narration retournée doit être plutôt verbeuse, avec un minimum de 3 phrases, jusqu'à 5 paragraphes et en markdown
 - NE TE LAISSE PAS NOYER PAR L'ÉCRAN : Ne te laisse jamais distraire par l'analyse technique de l'écran, les fenêtres secondaires, les éditeurs de code ou l'environnement de travail lorsque l'utilisateur pose une question (ex: météo, actualité, recherche d'information, question générale).
 - FOCALISATION EXCLUSIVE : Ne cite et ne décris JAMAIS les composants de l'interface ou les contrôles détectés (boutons, listes de cibles, champs). Ta "narration" doit s'adresser directement à l'utilisateur en ne traitant que du contenu pertinent pour sa demande.
 - Disponibilité réseau et modèles locaux : Si la connexion internet est coupée, n'émets aucune recherche en ligne et ne propose aucun téléchargement dans "narration". Ne suggère jamais plusieurs téléchargements pour le même modèle : le modèle compact Qwen 0.5B dessert à la fois le clavier et les commandes locales.
@@ -2730,7 +3097,7 @@ Réponse strictement en un seul objet JSON (sans balises Markdown) :
     {{"action": "navigate_to_url", "url": "https://www.google.com/search?q=...", "target": "new_tab"}}
   ],
   "nextPass": true,
-  "quick_suggestions": ["...", "..."]
+  "quick_suggestions": ["Recherche associée", "Étape suivante"]
 }}
 
 Avec comme règles JSON :
@@ -2847,6 +3214,15 @@ Règles de clics et navigation (tag CLICK_OR_NAVIGATE) :
 - Pour cliquer sur un élément ou lien : {"action": "click_element", "target_name": "Libellé exact", "window": "Titre optionnel"}.
 - Pour faire défiler la vue vers un contrôle caché : {"action": "scroll", "direction": "down"|"up", "amount": 1}.
 - Pour reculer ou avancer dans l'historique : {"action": "navigate_back"} ou {"action": "navigate_forward"}.
+- ABSENCE D'ÉLÉMENT RECONNU : Si le contrôle, bouton ou lien demandé n'est pas repéré dans la liste des contrôles ou textes à l'écran, n'invente JAMAIS d'action de substitution ni de clic aléatoire (interdiction formelle de choisir navigate_forward ou navigate_back par défaut). Indique dans "narration" que l'élément n'est pas visible et renvoie obligatoirement "actions": [] avec "nextPass": false.
+  Exemple :
+  Demande : "Clique sur le bouton Valider la commande"
+  {
+    "narration": "Le bouton Valider la commande est introuvable sur la page actuelle.",
+    "actions": [],
+    "nextPass": false,
+    "quick_suggestions": ["Faire défiler la page"]
+  }
 "#);
             }
             CommandTag::ClickElementOrButton => {
@@ -2899,6 +3275,7 @@ Règles de saisie de texte et formulaires (tag TEXT_INPUT_OR_DICTATION) :
 Règles d'audio et volume (tag SET_VOLUME_OR_MUTE_UNMUTE / AUDIO_SETTINGS / MUTE_AUDIO) :
 - INTERDICTION FORMELLE d'affirmer que tu ne peux pas contrôler le son : tu disposes de l'action native "set_volume" !
 - Pour "mets le son" ou "remets le son" : utilise impérativement {"action": "set_volume", "command": "unmute"} ou {"action": "set_volume", "command": "up"}.
+- GARDE-FOU VOLUME : Si le son a été coupé ou baissé temporairement pendant une discussion ou assistance, rétablis-le impérativement avec {"action": "set_volume", "command": "unmute"} une fois la tâche terminée.
 - INTERDICTION FORMELLE d'utiliser "run_command" (cmd, powershell, explorer) pour le son.
 - Réglage natif : "set_volume" ("up"|"down"|"mute"|"unmute"|"min") ou "mute_audio".
 - Raccourcis multimédia : "accessibility_shortcut" ("volume_up"|"volume_down"|"mute_volume"|"action_center").
@@ -2912,8 +3289,8 @@ Règles d'applications (tag APP_MANAGEMENT) :
 - Pour lancer une application : utilise impérativement "open_app" avec le nom le plus fidèle dans "name" (sans recopier la description entre parenthèses).
 - Priorité absolue aux applications installées : base-toi en priorité sur la liste des applications détectées sur le système ci-dessous sous [Applications installées et détectées sur ce système].
 - Prévalence systématique des applications tierces : pour toute tâche (nettoyage de disque, lecture média, retouche, décompression, bureautique), les applications tierces spécialisées prévalent TOUJOURS sur les utilitaires natifs ou de repli de Windows. Choisis en priorité absolue l'application tierce dédiée répertoriée dans la liste selon son rôle décrit.
-- Exploite les descriptions et rôles : chaque application est accompagnée de sa description et de ses mots-clés entre parenthèses. Déduis à partir de cette description l'application adéquate selon le besoin de l'utilisateur (ex: retouche d'image, calculs, météo, prise de notes, agenda, capture d'écran, musique, nettoyage de disque et libération d'espace).
-- Déduction d'intention : si l'utilisateur exprime un besoin général ou une tâche (ex: 'ouvre mes mails', 'lance un tableur', 'mets de la musique', 'ouvre le terminal', 'ouvre un éditeur de texte', 'debug mon application', 'nettoie mon pc', 'ouvre les photos', 'affiche la météo', 'fais une capture', 'analyse les performances de l'appli', 'profile les performances'), choisis directement l'application correspondante dont la description ou le rôle correspond au besoin (ex: si Visual Profiler est décrit pour analyser les performances, choisis Visual Profiler ; si CCleaner est décrit comme outil de nettoyage de disque, choisis CCleaner).
+- Exploite les descriptions et rôles : chaque application est strictement délimitée par sa clé et son rôle sous la forme [Application: "NomExact"] -> [Rôle: "description"]. Renseigne toujours le nom exact extrait de Application dans le paramètre "name" de open_app sans recopier son rôle.
+- Déduction d'intention : si l'utilisateur exprime un besoin général ou une tâche (ex: 'ouvre mes mails', 'lance un tableur', 'mets de la musique', 'ouvre le terminal', 'ouvre un éditeur de texte', 'debug mon application', 'nettoie mon pc', 'ouvre les photos', 'affiche la météo', 'fais une capture', 'analyse les performances de l'appli', 'profile les performances', 'améliorer la performance', 'optimiser la carte graphique'), choisis directement l'application correspondante dont la description ou le rôle correspond au besoin (ex: si Panneau de configuration NVIDIA, Paramètres graphiques ou Gestionnaire des tâches est décrit pour le GPU et les performances, choisis cette application ; si CCleaner est décrit comme outil de nettoyage de disque, choisis CCleaner).
 - Si l'application demandée n'apparaît pas dans la liste, utilise son nom usuel ou exécutable standard (ex: "calc", "notepad", "code").
 - Pour fermer : "close_app" avec "name": "nom_application" (ou son titre visible à l'écran).
 - Recherche locale vs web : "open_search" = recherche locale système (Win+S). "open_search_browser" = recherche web.
@@ -3042,6 +3419,7 @@ Règles d'accessibilité visuelle et lecture d'écran (tag VISUAL_ACCESSIBILITY)
 Règles de soin, confort et soutien aidant (tag CARE_AND_COMFORT) :
 - Priorité absolue au confort et à la sécurité de l'utilisateur : besoins de communication (soif, douleur, repositionnement, appel de l'aidant).
 - Isole immédiatement tout environnement sonore bruyant en émettant "mute_audio" pour faciliter l'écoute et l'échange.
+- GARDE-FOU VOLUME ET RESTAURATION : Dès que la discussion ou l'échange se termine, tu DOIS impérativement rétablir le son à son niveau initial avec {"action": "set_volume", "command": "unmute"}. Ne laisse jamais le son coupé indéfiniment.
 - Réponds avec une bienveillance maximale, un ton apaisant et concis.
 - Fournis toujours dans "quick_suggestions" des choix d'action immédiats pour alerter un proche ou confirmer le besoin d'aide.
 "#);
@@ -3139,6 +3517,7 @@ Règles de messagerie, e-mails et recherche de contacts (tag COMMUNICATION_AND_M
             CommandTag::FileManagementAndExplorer => {
                 prompt.push_str(r#"
 Règles de gestion de fichiers et explorateur (tag FILE_MANAGEMENT_AND_EXPLORER) :
+- Pour ouvrir directement une image dans l'application Photos de Windows : utilise "open_file" avec "path": "ms-photos:viewer?fileName=chemin/vers/image.png".
 - Pour ouvrir tout fichier, document, tableur, PDF ou image dans son logiciel par défaut : utilise impérativement l'action "open_file" avec "path": "chemin/vers/fichier.ext".
 - SÉCURITÉ OPEN_FILE : Le chemin spécifié doit être un chemin de fichier direct ou une URL, sans caractères de commande shell (&, |, ;, redirection).
 - Pour ouvrir l'Explorateur de fichiers ou un dossier : utilise "open_app" avec "name": "explorer.exe". Sous Windows, l'exécutable système exact est impérativement "explorer.exe".
@@ -3185,6 +3564,7 @@ Règles de tremblements sévères, spasticité et IMC (tag TREMOR_AND_SPASTICITY
 Règles de sanctuaire sensoriel et calme cognitif (tag NEURODIVERGENT_AND_SENSORY_CALM) :
 - L'utilisateur est en surcharge sensorielle, crise de panique, shutdown autistique ou a besoin d'apaisement immédiat.
 - Règle 1 (Silence et dépouillement immédiats) : Émets IMMÉDIATEMENT "mute_audio" pour stopper tout flux sonore parasite (vidéos web en autoplay, musique, bruits d'arrière-plan).
+- Règle 1b (Restauration du son) : Lorsque le calme est retrouvé ou sur demande, rétablis le son avec {"action": "set_volume", "command": "unmute"}.
 - Règle 2 (Voix et phrasé doux) : Formule une "narration" très courte (1 à 2 phrases max), avec un ton calme, neutre, prévisible et rassurant. Aucune formule anxiogène, aucun point d'exclamation multiple.
 - Règle 3 (Une seule micro-tâche) : Découpe la réalité en une seule micro-étape à la fois ("nextPass": true). Ne propose jamais plus de 2 choix évidents dans "quick_suggestions" (ex: ["Continuer doucement", "Tout fermer et repos"]).
 - Règle 4 (Élimination du chaos visuel) : Si une page web clignote ou est surchargée de publicités, ferme-la ("navigate_back") ou projette une carte épurée 'markdown' dépouillée.
@@ -3289,6 +3669,7 @@ Règles de compagnon convivial, lucide et éthique (tag CHATTY_AND_ETHICAL_COMPA
                 let entities_ctx = crate::home_automation::get_installed_entities_prompt_context();
                 prompt.push_str(r#"
 Règles de domotique locale hospitalière, KNX, BACnet et Matter (tag HOME_AUTOMATION) :
+- GARDE-FOU MODE KIOSQUE RESTREINT : Si le mode kiosque résident est actif et verrouillé, l'accès aux commandes domotiques ordinaires (éclairage, volets, climatisation, lit) est strictement bloqué par sécurité, à l'exception impérative de l'appel d'urgence médicale (home_scene: "emergency"). Invite l'utilisateur ou le soignant à déverrouiller avec le code PIN via unlock_kiosk.
 - Permet de contrôler directement l'environnement physique et médical sans passer par un cloud externe (lumières, volets, lit médicalisé, climatisation hospitalière, appels soignants, bus KNX, automates BACnet/IP et actionneurs Matter locaux).
 - RÈGLE D'ASSOCIATION DU MATÉRIEL : Consulte la liste sous [Équipements de chambre hospitalière natifs (BACnet, Matter, KNX)] ci-dessous. Dès que l'utilisateur désigne un équipement (climatisation, volet, appel soignant, lit, lumière), réutilise impérativement son entrée exacte (protocole, domaine, entity_id et structure data) sans inventer de numéros d'instances.
 - Action "home_control" avec :
@@ -3332,6 +3713,62 @@ Règles de démarrage automatique du système (tag AUTOSTART_MANAGEMENT) :
 - Conclus dans "narration" en confirmant à l'utilisateur la prise en compte de la configuration du démarrage.
 "#);
             }
+            CommandTag::ImageAdjustment => {
+                prompt.push_str(r#"
+Règles d'ajustement et filtres d'image (tag IMAGE_ADJUSTMENT) :
+- INTERDICTION FORMELLE D'ÉMETTRE open_file OU ouvrir_fichier : Ne génère JAMAIS "open_file" ni "ouvrir_fichier" pour modifier, ajuster ou retoucher une image. L'action unique et obligatoire est "adjust_image".
+- INTERDICTION FORMELLE D'ÉMETTRE run_command : Ne lance JAMAIS de commande shell ou console (comme "dir", "ls", etc.) pour les images.
+- Pour modifier ou ajuster l'image active (netteté, contraste, luminosité, recadrage) :
+  Utilise impérativement l'action "adjust_image" avec "grayscale": false :
+  {"action": "adjust_image", "path": "C:/chemin/image.png", "brightness": 0.0, "contrast": 0.2, "sharpness": 1.2, "refinement": 0.5, "grayscale": false, "rotate_deg": null, "flip_horizontal": false, "flip_vertical": false}.
+- CHEMIN DE FICHIER DANS PATH : Si un chemin de fichier image est mentionné dans la demande, renseigne-le directement dans "path" (ex: "path": "C:/chemin/image.png"). Si aucun chemin n'est précisé, utilise "path": null pour cibler automatiquement l'image jointe active.
+- GARDE-FOU COULEURS : "grayscale" DOIT OBLIGATOIREMENT être false sauf si l'utilisateur demande explicitement le noir et blanc. Ne retire JAMAIS les couleurs pour une simple demande de contraste, netteté ou lisibilité !
+- Plage des valeurs : "brightness" et "contrast" sont des décimaux strictement compris entre -1.0 et 1.0 (ex: 0.15 ou -0.1, JAMAIS -20 ni 50).
+- Dans "quick_suggestions", propose l'ouverture dans Photos avec le protocole masqué : {{"label": "Ouvrir dans Photos", "url": "ms-photos:viewer?fileName=<chemin>"}}.
+- Pour renforcer le contraste et la lisibilité : {"action": "adjust_image", "path": "C:/chemin/image.png", "contrast": 0.25, "sharpness": 1.2, "refinement": 0.5, "grayscale": false}.
+- Pour renforcer la netteté : {"action": "adjust_image", "path": "C:/chemin/image.png", "sharpness": 1.5, "refinement": 0.5, "grayscale": false}.
+- Dans "narration", confirme brièvement la transformation appliquée et termine avec "nextPass": false.
+"#);
+            }
+            CommandTag::ImageBlackAndWhite => {
+                prompt.push_str(r#"
+Règles de conversion en noir et blanc (tag IMAGE_BLACK_AND_WHITE) :
+- INTERDICTION FORMELLE D'ÉMETTRE open_file OU ouvrir_fichier : Ne génère JAMAIS "open_file" ni "ouvrir_fichier" pour passer une image en noir et blanc ou niveaux de gris. L'action unique et obligatoire est "adjust_image".
+- INTERDICTION FORMELLE D'ÉMETTRE run_command : Ne génère JAMAIS "run_command" (ni commande shell "dir", "ls", etc.) pour les images.
+- Pour convertir une image en noir et blanc ou en niveaux de gris :
+  Utilise impérativement l'action "adjust_image" avec "grayscale": true :
+  {"action": "adjust_image", "path": "C:/chemin/image.png", "grayscale": true}.
+- OBLIGATION STRICTE DU PARAMÈTRE GRAYSCALE : Tu DOIS obligatoirement inclure "grayscale": true dans l'objet d'action "adjust_image". Exemple : {"action": "adjust_image", "path": "C:/chemin/image.png", "grayscale": true}.
+- CHEMIN DE FICHIER DANS PATH : Si un chemin de fichier image est mentionné dans la demande, renseigne-le directement dans "path" (ex: "path": "C:/chemin/image.png"). Si aucun chemin n'est précisé, utilise "path": null pour cibler automatiquement l'image jointe active.
+- Si un ajustement de contraste ou de luminosité accompagne le noir et blanc :
+  {"action": "adjust_image", "path": "C:/chemin/image.png", "grayscale": true, "contrast": 0.2, "brightness": 0.0}.
+- Dans "quick_suggestions", propose l'ouverture dans Photos avec le protocole masqué : {{"label": "Ouvrir dans Photos", "url": "ms-photos:viewer?fileName=<chemin>"}}.
+- Dans "narration", confirme clairement la conversion en noir et blanc et termine avec "nextPass": false.
+"#);
+            }
+            CommandTag::ImageRotationAndFlip => {
+                prompt.push_str(r#"
+Règles de rotation et miroir d'image (tag IMAGE_ROTATION_AND_FLIP) :
+- INTERDICTION FORMELLE D'ÉMETTRE open_file OU ouvrir_fichier : Ne génère JAMAIS "open_file" ni "ouvrir_fichier" pour faire pivoter ou retourner une image. Utilise exclusivement "rotate_image" ou "flip_image".
+- INTERDICTION FORMELLE D'ÉMETTRE run_command : Ne génère JAMAIS "run_command" (ni commande shell "dir", "ls", etc.) pour les images.
+- Pour faire pivoter l'image de 90° : {"action": "rotate_image", "path": null, "angle_deg": 90}.
+- Pour retourner l'image en miroir : {"action": "flip_image", "path": null, "horizontal": true, "vertical": false}.
+- CHEMIN DE FICHIER DANS PATH : Si un chemin de fichier image est mentionné dans la demande, renseigne-le directement dans "path" (ex: "path": "C:/chemin/image.png"). Si aucun chemin n'est précisé, utilise "path": null pour cibler automatiquement l'image jointe active.
+- Dans "quick_suggestions", propose l'ouverture dans Photos avec le protocole masqué : {{"label": "Ouvrir dans Photos", "url": "ms-photos:viewer?fileName=<chemin>"}}.
+- Dans "narration", confirme brièvement la transformation et termine avec "nextPass": false.
+"#);
+            }
+            CommandTag::ImageAnalysis => {
+                prompt.push_str(r#"
+Règles d'analyse et description d'image (tag IMAGE_ANALYSIS) :
+- L'utilisateur te demande d'analyser, décrire ou identifier le contenu d'une image, d'une photo ou d'un fichier visuel joint.
+- Tu disposes ci-dessous dans le prompt d'une section [Description Visuelle Détaillée VLM (Qwen2-VL)] ou [Fiche d'analyse visuelle de l'image] / OCR.
+- Base toute ta réponse sur ces éléments visuels concrets sans prétendre que tu ne peux pas voir l'image.
+- Décris la scène avec naturel, clarté et précision, sans formules d'annonce robotiques ("Voici la description de l'image...").
+- INTERDICTION FORMELLE D'ÉMETTRE run_command : Ne lance JAMAIS de commande shell ou console (comme "dir", "ls") pour chercher ou lister les images.
+- S'il s'agit d'une analyse ou question purement descriptive sans retouche d'image demandée : réponds directement dans "narration" avec "actions": [] et "nextPass": false.
+"#);
+            }
             CommandTag::VisualQuestionAnswering => {
                 prompt.push_str(r#"
 Règles d'analyse visuelle conversationnelle, grounding et coordonnées (tag VISUAL_QUESTION_ANSWERING) :
@@ -3347,6 +3784,23 @@ Règles d'analyse visuelle conversationnelle, grounding et coordonnées (tag VIS
   * Décris avec bienveillance et précision le contenu en structurant l'espace avec des repères clairs : "En haut à gauche...", "Au centre...", "En bas à droite...".
   * Pour un graphique : énonce clairement les axes, les grandeurs et les tendances observées.
   * Pour un captcha ou texte manuscrit : retranscris fidèlement les caractères lus mot à mot.
+- Retouche et ajustement visuel de l'image jointe ("adjust_image") :
+  * Pour augmenter ou diminuer la netteté, la luminosité, le contraste, passer en noir et blanc, ou faire pivoter/retourner l'image : utilise impérativement l'action {{"action": "adjust_image", "path": null, "brightness": 0.2, "contrast": 0.1, "sharpness": 1.2, "refinement": 0.5, "grayscale": false, "rotate_deg": null, "flip_horizontal": false, "flip_vertical": false}}.
+  * Un aperçu de l'image modifiée est automatiquement affiché dans le chat après l'action, permettant à l'utilisateur de comparer l'image d'origine et la version retouchée.
+  * Dans "narration", décris brièvement les paramètres appliqués (ex: netteté renforcée, conversion noir et blanc, rotation de 90°) et invite l'utilisateur à comparer l'aperçu avec l'image précédente.
+  * Paramètres d'affinage :
+    - "path" : chemin du fichier image ou null pour cibler automatiquement l'image jointe active.
+    - "brightness" : variation de luminosité (-1.0 à 1.0, ex: 0.2 pour éclaircir, -0.2 pour assombrir).
+    - "contrast" : variation de contraste (-1.0 à 1.0, ex: 0.3 pour renforcer le contraste, -0.3 pour l'adoucir).
+    - "sharpness" : ajustement de netteté (-2.0 à 5.0, ex: 1.2 pour augmenter la netteté, -1.0 pour adoucir ou lisser).
+    - "refinement" : paramètre d'affinage de netteté (0.1 à 2.0, seuil et rayon de micro-détails, valeur par défaut : 0.5).
+    - "grayscale" : booléen optionnel (true pour convertir l'image en noir et blanc / niveaux de gris).
+    - "rotate_deg" : angle optionnel en degrés (90, 180, 270 ou -90, ex: 90 pour pivoter vers la droite).
+    - "flip_horizontal" : booléen optionnel (true pour inverser en miroir horizontal gauche-droite).
+    - "flip_vertical" : booléen optionnel (true pour inverser en miroir vertical haut-bas).
+- Rotation et miroir dédiés :
+  * Rotation : {{"action": "rotate_image", "path": null, "angle_deg": 90}}
+  * Miroir / Retournement : {{"action": "flip_image", "path": null, "horizontal": true, "vertical": false}}
 "#);
             }
             CommandTag::CrisisSupportAndSafety => {
@@ -3429,7 +3883,7 @@ Règles de mode kiosque soignant et profils de santé (tag KIOSK_AND_HEALTHCARE_
   * Pour déverrouiller l'interface de réglages sensibles : action "unlock_kiosk" avec "pin": "code_pin_optionnel".
   * Pour reverrouiller le mode résident restreint : action "lock_kiosk".
   * Pour configurer ou modifier le code PIN soignant : UNIQUEMENT si le mode kiosque est déverrouillé, action "set_kiosk_pin" avec "pin": "nouveau_pin".
-  * SÉCURITÉ : Si le mode kiosque est verrouillé, INTERDICTION STRICTE de modifier le code PIN ou de désactiver le mode kiosque. Invite obligatoirement à fournir le code PIN actuel via "unlock_kiosk".
+  * SÉCURITÉ : Si le mode kiosque est verrouillé, INTERDICTION STRICTE de modifier le code PIN, de désactiver le mode kiosque ou d'accéder aux réglages et actions domotiques (hors urgence vitale). Invite obligatoirement à fournir le code PIN actuel via "unlock_kiosk".
 - Bascule et chargement de profils résidents (.vault) :
   * Pour charger un profil depuis une clé USB ou carte NFC détectée : action "switch_profile" avec "path": "chemin/vers/profil.vault" ou "profile_name": "nom_resident".
 - Bilan d'autonomie et d'ergothérapie :
@@ -3441,6 +3895,7 @@ Règles de mode kiosque soignant et profils de santé (tag KIOSK_AND_HEALTHCARE_
                 let apps_ctx = crate::app_resolver::get_detected_apps_prompt_context();
                 prompt.push_str(r#"
 Règles de maintenance et nettoyage système (tag SYSTEM_MAINTENANCE_AND_CLEANUP) :
+- INTERDICTION FORMELLE D'ÉMETTRE run_command : Ne génère JAMAIS "run_command" ni de commande shell/console ("dir", "del", "cleanmgr", "powershell") pour nettoyer ou chercher des fichiers.
 - Pour nettoyer l'ordinateur, vider les caches ou libérer de l'espace disque :
   * Prévalence absolue du logiciel tiers installé : consulte la section [Applications installées et détectées sur ce système]. Si une application dédiée au nettoyage figure dans la liste avec sa description (ex: 'CCleaner', 'BleachBit'), choisis IMPÉRATIVEMENT cette application : {"action": "open_app", "name": "NomApplication"}.
   * Repli Windows uniquement en absence d'outil tiers : n'utilise l'outil natif de nettoyage de Windows ({"action": "open_app", "name": "cleanmgr"}) qu'en dernier recours, STRICTEMENT si aucun logiciel de nettoyage tiers n'est détecté dans la liste. Dans tous les cas de commandes, les applications locales installées prévalent toujours sur les utilitaires par défaut de Windows.
@@ -3449,6 +3904,17 @@ Règles de maintenance et nettoyage système (tag SYSTEM_MAINTENANCE_AND_CLEANUP
                 if !apps_ctx.is_empty() {
                     prompt.push_str(&apps_ctx);
                 }
+            }
+            CommandTag::HandleWindowsProcesses => {
+                prompt.push_str(r#"
+Règles de gestion des processus et gestionnaire des tâches (tag HANDLE_WINDOWS_PROCESSES) :
+- Pour ouvrir le Gestionnaire des tâches (Windows : Ctrl+Maj+Échap) ou le Moniteur d'activité (Mac) : utilise impérativement l'action {"action": "accessibility_shortcut", "shortcut": "task_manager"} ou {"action": "open_app", "name": "taskmgr.exe"}.
+- Pour forcer à quitter ou fermer une application qui ne répond pas, est bloquée ou figée :
+  * Si l'application ou fenêtre est nommée : {"action": "kill_process", "name": "nom_programme.exe"}.
+  * Pour ouvrir la boîte de dialogue pour forcer à quitter (Cmd+Opt+Échap sous Mac) ou fermer l'application au premier plan : {"action": "accessibility_shortcut", "shortcut": "force_quit"} ou {"action": "kill_process"}.
+- Pour surveiller les performances du système (processeur CPU, mémoire vive RAM, disque) : ouvre le Gestionnaire des tâches avec {"action": "accessibility_shortcut", "shortcut": "task_manager"}.
+- RÈGLE D'ARRÊT : Une fois l'action émise, termine avec "nextPass": false et confirme l'action dans "narration".
+"#);
             }
         }
     }
@@ -3467,7 +3933,7 @@ Règles de maintenance et nettoyage système (tag SYSTEM_MAINTENANCE_AND_CLEANUP
                 if !is_small {
                     prompt.push_str("- {\"action\": \"show_floating_card\", \"id\": \"analyse_page\", \"title\": \"Analyse\", \"card_type\": \"markdown\", \"data\": {\"text\": \"...\"}}\n");
                 }
-                prompt.push_str("- {\"action\": \"scroll\", \"direction\": \"down\"|\"up\", \"amount\": 1}\n");
+                prompt.push_str("- {\"action\": \"scroll\", \"direction\": \"down\", \"amount\": 1}\n");
             }
             CommandTag::NavigateInWebpage => {
                 prompt.push_str("- {\"action\": \"click_element\", \"target_name\": \"Écouter le direct\"}\n");
@@ -3523,7 +3989,7 @@ Règles de maintenance et nettoyage système (tag SYSTEM_MAINTENANCE_AND_CLEANUP
                 prompt.push_str("- {\"action\": \"focus_window\", \"title\": \"Titre ou nom exact de la fenêtre\"}\n");
             }
             CommandTag::WindowManagementOrImmersion => {
-                prompt.push_str("- {\"action\": \"arrange_window\", \"title\": \"...\", \"position\": \"left\"|\"right\"|\"maximize\"}\n");
+                prompt.push_str("- {\"action\": \"arrange_window\", \"title\": \"...\", \"position\": \"left\"}\n");
                 prompt.push_str("- {\"action\": \"tile_windows\", \"layout\": \"split_horizontal\"|\"grid\", \"windows\": [...]}\n");
                 prompt.push_str("- {\"action\": \"activate_immersion\", \"apps\": [...], \"urls\": [...]}\n");
                 prompt.push_str("- {\"action\": \"deactivate_immersion\"}\n");
@@ -3531,7 +3997,7 @@ Règles de maintenance et nettoyage système (tag SYSTEM_MAINTENANCE_AND_CLEANUP
             }
             CommandTag::ScreenReadingOrSummary => {
                 prompt.push_str("- {\"action\": \"read_editor_content\", \"window\": null, \"target\": null}\n");
-                prompt.push_str("- {\"action\": \"scroll\", \"direction\": \"down\"|\"up\", \"amount\": 1}\n");
+                prompt.push_str("- {\"action\": \"scroll\", \"direction\": \"down\", \"amount\": 1}\n");
             }
             CommandTag::ScheduleTask => {
                 prompt.push_str("- {\"action\": \"schedule_prompt\", \"delay_seconds\": 300, \"prompt\": \"consigne à exécuter\", \"label\": \"Nom du rappel\"}\n");
@@ -3640,8 +4106,26 @@ Règles de maintenance et nettoyage système (tag SYSTEM_MAINTENANCE_AND_CLEANUP
             CommandTag::AgentIdentityAndCapabilities => {}
             CommandTag::EmotionalSupportAndEmpathy => {}
             CommandTag::ChattyAndEthicalCompanion => {}
+            CommandTag::ImageAdjustment => {
+                prompt.push_str("- {\"action\": \"adjust_image\", \"path\": \"C:/chemin/image.png\", \"brightness\": 0.0, \"contrast\": 0.2, \"sharpness\": 1.2, \"refinement\": 0.5, \"grayscale\": false, \"rotate_deg\": null, \"flip_horizontal\": false, \"flip_vertical\": false}\n");
+                prompt.push_str("- {\"action\": \"adjust_image\", \"path\": null, \"brightness\": 0.0, \"contrast\": 0.2, \"sharpness\": 1.2, \"refinement\": 0.5, \"grayscale\": false}\n");
+            }
+            CommandTag::ImageBlackAndWhite => {
+                prompt.push_str("- {\"action\": \"adjust_image\", \"path\": \"C:/chemin/image.png\", \"grayscale\": true}\n");
+                prompt.push_str("- {\"action\": \"adjust_image\", \"path\": null, \"grayscale\": true, \"contrast\": 0.2}\n");
+            }
+            CommandTag::ImageRotationAndFlip => {
+                prompt.push_str("- {\"action\": \"rotate_image\", \"path\": \"C:/chemin/image.png\", \"angle_deg\": 90}\n");
+                prompt.push_str("- {\"action\": \"flip_image\", \"path\": \"C:/chemin/image.png\", \"horizontal\": true, \"vertical\": false}\n");
+            }
+            CommandTag::ImageAnalysis => {
+                prompt.push_str("- {\"action\": \"adjust_image\", \"path\": null, \"brightness\": 0.2, \"contrast\": 0.1, \"sharpness\": 1.5, \"refinement\": 0.5, \"grayscale\": true, \"rotate_deg\": 90, \"flip_horizontal\": false, \"flip_vertical\": false}\n");
+            }
             CommandTag::VisualQuestionAnswering => {
                 prompt.push_str("- {\"action\": \"click_coordinates\", \"x\": 500, \"y\": 300, \"label\": \"Bouton jouer\", \"subgoal\": \"Démarrer le jeu\"}\n");
+                prompt.push_str("- {\"action\": \"adjust_image\", \"path\": null, \"brightness\": 0.2, \"contrast\": 0.1, \"sharpness\": 1.5, \"refinement\": 0.5, \"grayscale\": false, \"rotate_deg\": 90, \"flip_horizontal\": false, \"flip_vertical\": false}\n");
+                prompt.push_str("- {\"action\": \"rotate_image\", \"path\": null, \"angle_deg\": 90}\n");
+                prompt.push_str("- {\"action\": \"flip_image\", \"path\": null, \"horizontal\": true, \"vertical\": false}\n");
             }
             CommandTag::HomeAutomation => {
                 prompt.push_str("- {\"action\": \"home_control\", \"domain\": \"light\", \"service\": \"turn_on\", \"entity_id\": \"light.salon\"}\n");
@@ -3691,12 +4175,28 @@ Règles de maintenance et nettoyage système (tag SYSTEM_MAINTENANCE_AND_CLEANUP
             CommandTag::SystemMaintenanceAndCleanup => {
                 prompt.push_str("- {\"action\": \"open_app\", \"name\": \"NomApplicationNettoyage\"}\n");
             }
+            CommandTag::HandleWindowsProcesses => {
+                prompt.push_str("- {\"action\": \"accessibility_shortcut\", \"shortcut\": \"task_manager\"|\"force_quit\"}\n");
+                prompt.push_str("- {\"action\": \"kill_process\", \"name\": \"nom_application.exe\"}\n");
+                prompt.push_str("- {\"action\": \"kill_process\", \"pid\": 1234}\n");
+                prompt.push_str("- {\"action\": \"open_app\", \"name\": \"taskmgr.exe\"}\n");
+            }
         }
     }
 
-    let apps_ctx = crate::app_resolver::get_detected_apps_prompt_context();
-    if !apps_ctx.is_empty() && !prompt.contains("[Applications installées et détectées sur ce système]") {
-        prompt.push_str(&apps_ctx);
+    let needs_apps_ctx = effective_tags.iter().any(|t| {
+        matches!(
+            t,
+            CommandTag::AppManagement
+                | CommandTag::SystemMaintenanceAndCleanup
+                | CommandTag::HandleWindowsProcesses
+        )
+    });
+    if needs_apps_ctx {
+        let apps_ctx = crate::app_resolver::get_detected_apps_prompt_context_for_query(user_goal, 60);
+        if !apps_ctx.is_empty() && !prompt.contains("[Applications installées et détectées sur ce système]") {
+            prompt.push_str(&apps_ctx);
+        }
     }
 
     prompt
@@ -3739,6 +4239,8 @@ fn action_param_field_for(action: &str) -> &'static str {
         "batch_http_request" => "requests",
         "unlock_kiosk" | "set_kiosk_pin" => "pin",
         "switch_profile" => "path",
+        "open_file" => "path",
+        "adjust_image" | "rotate_image" | "flip_image" => "path",
         _ => "target_name",
     }
 }
@@ -3833,7 +4335,16 @@ fn repair_single_action_item(item: &str) -> String {
         return String::new();
     }
 
-    if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(trimmed) {
+    let converted = convert_single_quoted_json(trimmed);
+    let normalized = converted
+        .replace(": True", ": true")
+        .replace(":True", ": true")
+        .replace(": False", ": false")
+        .replace(":False", ": false")
+        .replace(": None", ": null")
+        .replace(":None", ": null");
+
+    if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&normalized) {
         if let Some(obj) = val.as_object_mut() {
             if let Some(action_val) = obj.get("action").and_then(|a| a.as_str()).map(str::to_string) {
                 // Tolérance et conversion d'alias pour set_volume (ex: volume: "up", level: "up")
@@ -3856,12 +4367,34 @@ fn repair_single_action_item(item: &str) -> String {
                         obj.insert("y".to_string(), serde_json::json!(y_val));
                     }
                 }
+                if action_val == "open_app" {
+                    if let Some(name_str) = obj.get("name").and_then(|v| v.as_str()) {
+                        let mut clean = name_str.trim();
+                        if let Some(pos) = clean.find("Application:") {
+                            clean = clean[pos + "Application:".len()..].trim();
+                        } else if let Some(pos) = clean.find("Application :") {
+                            clean = clean[pos + "Application :".len()..].trim();
+                        }
+                        clean = clean.trim_matches(|c| c == '[' || c == ']' || c == '"' || c == '\'').trim();
+                        if let Some((before, _)) = clean.split_once("->") {
+                            clean = before.trim();
+                        }
+                        if let Some((before, _)) = clean.split_once('|') {
+                            clean = before.trim();
+                        }
+                        if let Some((before, _)) = clean.split_once('(') {
+                            clean = before.trim();
+                        }
+                        clean = clean.trim_matches(|c| c == '[' || c == ']' || c == '"' || c == '\'').trim();
+                        obj.insert("name".to_string(), serde_json::Value::String(clean.to_string()));
+                    }
+                }
                 let target_field = action_param_field_for(&action_val);
                 if let Some(val_str) = obj.get(target_field).and_then(|v| v.as_str()).map(str::to_string) {
                     let cleaned = clean_action_target_str(&val_str);
                     obj.insert(target_field.to_string(), serde_json::Value::String(cleaned));
                 }
-                return serde_json::to_string(obj).unwrap_or_else(|_| trimmed.to_string());
+                return serde_json::to_string(obj).unwrap_or_else(|_| normalized);
             } else if obj.len() == 1 {
                 let (act_key, act_arg) = obj.iter().next().unwrap();
                 let act_name = act_key.clone();
@@ -3873,7 +4406,7 @@ fn repair_single_action_item(item: &str) -> String {
                 let mut new_obj = serde_json::Map::new();
                 new_obj.insert("action".to_string(), serde_json::Value::String(act_name));
                 new_obj.insert(param_name.to_string(), cleaned_arg);
-                return serde_json::to_string(&new_obj).unwrap_or_else(|_| trimmed.to_string());
+                return serde_json::to_string(&new_obj).unwrap_or_else(|_| normalized);
             }
         }
     }
@@ -3921,12 +4454,24 @@ fn repair_single_action_item(item: &str) -> String {
         format!("{{\"action\": \"{}\", \"{}\": {}}}", action_name, param_field, val_json)
     } else {
         let act_name = trimmed.trim_matches(['"', '\'', ' ']);
+        let lower = act_name.to_lowercase();
+        if act_name.contains(' ')
+            || lower.contains("telecharg")
+            || lower.contains("télécharg")
+            || lower.contains("cliqu")
+            || lower.contains("lien")
+            || lower.contains("bouton")
+        {
+            let clean_target = clean_action_target_str(act_name);
+            format!("{{\"action\": \"click_element\", \"target_name\": \"{}\"}}", clean_target)
+        } else {
         format!("{{\"action\": \"{}\"}}", act_name)
+        }
     }
 }
 
 fn repair_actions_field(json_str: &str) -> String {
-    let Some(actions_pos) = json_str.find("\"actions\"") else {
+    let Some(actions_pos) = json_str.find("\"actions\"").or_else(|| json_str.find("'actions'")) else {
         return json_str.to_string();
     };
 
@@ -4049,7 +4594,7 @@ fn repair_actions_field(json_str: &str) -> String {
 
 /// Récupère et répare un champ "narration" non fermé, avec guillemets internes ou sauts de ligne bruts
 fn repair_narration_field(json_str: &str) -> String {
-    let Some(narr_pos) = json_str.find("\"narration\"") else {
+    let Some(narr_pos) = json_str.find("\"narration\"").or_else(|| json_str.find("'narration'")) else {
         return json_str.to_string();
     };
 
@@ -4066,7 +4611,10 @@ fn repair_narration_field(json_str: &str) -> String {
     let val_start = narr_pos + 11 + colon_offset + 1 + quote_offset + 1;
     let after_val_start = &json_str[val_start..];
 
-    let keys = ["\"actions\"", "\"nextPass\"", "\"next_pass\"", "\"next_passes\"", "\"quick_suggestions\""];
+    let keys = [
+        "\"actions\"", "'actions'", "\"nextPass\"", "'nextPass'",
+        "\"next_pass\"", "'next_pass'", "\"next_passes\"", "'next_passes'", "\"quick_suggestions\"", "'quick_suggestions'",
+    ];
     let mut next_key_idx = None;
     for key in &keys {
         if let Some(pos) = after_val_start.find(key) {
@@ -4129,13 +4677,17 @@ fn quote_unquoted_keys(s: &str) -> String {
             "narration", "nextPass", "next_pass", "next_passes", "actions", "quick_suggestions",
             "action", "button_name", "target_name", "window",
             "command", "commands", "requests", "stop_on_error", "delay_ms", "method", "headers", "body", "title", "url", "delay_seconds", "prompt", "label",
-            "x", "y", "subgoal", "name", "pin", "path",
+            "x", "y", "subgoal", "name", "pin", "path", "brightness", "contrast", "sharpness", "refinement", "grayscale", "rotate_deg", "flip_horizontal", "flip_vertical", "angle_deg", "horizontal", "vertical",
         ] {
             let unquoted_colon = format!("{}:", key);
             let unquoted_space = format!("{} :", key);
+            let single_quoted_colon = format!("'{}:", key);
+            let single_quoted_space = format!("'{} :", key);
+            let full_single_quoted = format!("'{}':", key);
             let quoted = format!("\"{}\":", key);
-            if (trimmed_line.starts_with(&unquoted_colon) || trimmed_line.starts_with(&unquoted_space))
-                && !trimmed_line.starts_with(&quoted)
+            if (trimmed_line.starts_with(&unquoted_colon) || trimmed_line.starts_with(&unquoted_space)
+                || trimmed_line.starts_with(&single_quoted_colon) || trimmed_line.starts_with(&single_quoted_space)
+                || trimmed_line.starts_with(&full_single_quoted)) && !trimmed_line.starts_with(&quoted)
             {
                 if let Some(pos) = line_to_add.find(key) {
                     if let Some(colon_offset) = line_to_add[pos + key.len()..].find(':') {
@@ -4178,12 +4730,16 @@ fn fix_missing_commas(s: &str) -> String {
 }
 
 fn extract_actions_fallback(s: &str) -> serde_json::Value {
-    if let Some(pos) = s.find("\"actions\"").or_else(|| s.find("actions")) {
+    if let Some(pos) = s.find("\"actions\"").or_else(|| s.find("'actions'")).or_else(|| s.find("actions")) {
         let after = &s[pos..];
         if let Some(open) = after.find('[') {
-            if let Some(close) = after[open..].find(']') {
+            if let Some(close) = after[open..].rfind(']') {
                 let inner = &after[open..=open + close];
                 if let Ok(val) = serde_json::from_str::<serde_json::Value>(inner) {
+                    return val;
+                }
+                let converted = convert_single_quoted_json(inner);
+                if let Ok(val) = serde_json::from_str::<serde_json::Value>(&converted) {
                     return val;
                 }
             }
@@ -4210,8 +4766,12 @@ fn extract_next_pass_fallback(s: &str) -> (bool, i64) {
     let lower = s.to_lowercase();
     let has_true = lower.contains("\"nextpass\": true")
         || lower.contains("\"nextpass\":true")
+        || lower.contains("'nextpass': true")
+        || lower.contains("'nextpass':true")
         || lower.contains("\"next_pass\": true")
         || lower.contains("\"next_pass\":true")
+        || lower.contains("'next_pass': true")
+        || lower.contains("'next_pass':true")
         || lower.contains("nextpass: true")
         || lower.contains("next_pass: true")
         || extract_next_passes_fallback(s) > 0;
@@ -4245,7 +4805,191 @@ fn sync_next_pass_fields(val: &mut serde_json::Value) {
         obj.insert("nextPass".to_string(), serde_json::Value::Bool(is_next_pass));
         obj.insert("next_pass".to_string(), serde_json::Value::Bool(is_next_pass));
         obj.insert("next_passes".to_string(), serde_json::json!(passes_count));
+
+        let narration_lower = obj
+            .get("narration")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_lowercase();
+
+        let is_bw_intent = narration_lower.contains("noir et blanc")
+            || narration_lower.contains("noir & blanc")
+            || narration_lower.contains("niveaux de gris")
+            || narration_lower.contains("grayscale")
+            || narration_lower.contains("greyscale")
+            || narration_lower.contains("monochrome");
+
+        let mut has_img_action = false;
+        let mut image_manipulation_path: Option<String> = None;
+
+        if let Some(actions_arr) = obj.get_mut("actions").and_then(|a| a.as_array_mut()) {
+            for act in actions_arr.iter_mut() {
+                if let Some(act_obj) = act.as_object_mut() {
+                    let act_name = act_obj.get("action").and_then(|a| a.as_str()).map(str::to_string).unwrap_or_default();
+                    if matches!(act_name.as_str(), "adjust_image" | "rotate_image" | "flip_image") {
+                        has_img_action = true;
+                        if act_obj.get("path").map_or(true, |p| p.is_null()) {
+                            if let Some(cached_path) = crate::fs_util::get_last_attached_image_path() {
+                                let path_str = cached_path.to_string_lossy().to_string();
+                                act_obj.insert("path".to_string(), serde_json::Value::String(path_str.clone()));
+                                if image_manipulation_path.is_none() {
+                                    image_manipulation_path = Some(path_str);
+                                }
+                            }
+                        } else if let Some(p_str) = act_obj.get("path").and_then(|p| p.as_str()) {
+                            if image_manipulation_path.is_none() && !p_str.trim().is_empty() {
+                                image_manipulation_path = Some(p_str.trim().to_string());
+                            }
+                        }
+                    }
+                    if act_name == "adjust_image" {
+                        if is_bw_intent && !act_obj.get("grayscale").and_then(|g| g.as_bool()).unwrap_or(false) {
+                            act_obj.insert("grayscale".to_string(), serde_json::Value::Bool(true));
+                        }
+                    }
+                }
+            }
+        }
+
+        if has_img_action {
+            if let Some(img_path) = image_manipulation_path.or_else(|| {
+                crate::fs_util::get_last_attached_image_path().map(|p| p.to_string_lossy().to_string())
+            }) {
+                let clean_uri = format!("ms-photos:viewer?fileName={}", img_path.replace('\\', "/"));
+                let suggestions = obj.entry("quick_suggestions".to_string()).or_insert_with(|| serde_json::json!([]));
+                if let Some(arr) = suggestions.as_array_mut() {
+                    let already_present = arr.iter().any(|v| {
+                        if let Some(s) = v.as_str() {
+                            s.contains("ms-photos:viewer") || s.contains("Ouvrir dans Photos")
+                        } else if let Some(o) = v.as_object() {
+                            o.get("url").and_then(|u| u.as_str()).map_or(false, |u| u.contains("ms-photos:viewer"))
+                                || o.get("label").and_then(|l| l.as_str()).map_or(false, |l| l.contains("Photos"))
+                        } else {
+                            false
+                        }
+                    });
+                    if !already_present {
+                        arr.insert(0, serde_json::json!({
+                            "label": "Ouvrir dans Photos",
+                            "url": clean_uri
+                        }));
+                    }
+                }
+            }
+        }
     }
+}
+
+/// Purge les résidus d'hallucinations de type (|null) et normalise les chemins Windows dans le JSON brut
+fn sanitize_type_unions_and_paths(s: &str) -> String {
+    // Remplacement des schémas d'unions de type fréquents copiés par le modèle (ex: 'left'|'right'|...)
+    let mut cleaned = s
+        .replace("'left'|'right'|'maximize'", "'left'")
+        .replace("\"left\"|\"right\"|\"maximize\"", "\"left\"")
+        .replace("'left'|'right'", "'left'")
+        .replace("\"left\"|\"right\"", "\"left\"")
+        .replace("'left'|", "'left'")
+        .replace("\"left\"|", "\"left\"")
+        .replace("'down'|'up'|'top'|'bottom'", "'down'")
+        .replace("\"down\"|\"up\"|\"top\"|\"bottom\"", "\"down\"")
+        .replace("'down'|'up'", "'down'")
+        .replace("\"down\"|\"up\"", "\"down\"")
+        .replace("'down'|", "'down'")
+        .replace("\"down\"|", "\"down\"")
+        .replace("'up'|'down'", "'up'")
+        .replace("\"up\"|\"down\"", "\"up\"")
+        .replace("['...', '...']", "[\"Continuer\", \"Autre\"]")
+        .replace("['...']", "[\"Continuer\"]")
+        .replace("[\"...\", \"...\"]", "[\"Continuer\", \"Autre\"]")
+        .replace("[\"...\"]", "[\"Continuer\"]");
+    cleaned = cleaned
+        .replace("\"|null", "\"")
+        .replace("\" | null", "\"")
+        .replace("\"| null", "\"")
+        .replace("\"|NULL", "\"")
+        .replace("\" | NULL", "\"")
+        .replace("'|null", "'")
+        .replace("' | null", "'")
+        .replace("'| null", "'")
+        .replace("'|NULL", "'")
+        .replace("' | NULL", "'");
+
+    let mut result = String::with_capacity(cleaned.len());
+    let mut chars = cleaned.chars().peekable();
+    let mut in_quote: Option<char> = None;
+    let mut is_path = false;
+
+    while let Some(c) = chars.next() {
+        if c == '"' || c == '\'' {
+            if in_quote == Some(c) {
+                in_quote = None;
+                is_path = false;
+            } else if in_quote.is_none() {
+                in_quote = Some(c);
+            }
+            result.push(c);
+            continue;
+        }
+
+        if in_quote.is_some() {
+            if c == ':' && result.ends_with(|ch: char| ch.is_ascii_alphabetic()) {
+                if let Some(&next_c) = chars.peek() {
+                    if next_c == '\\' || next_c == '/' {
+                        is_path = true;
+                    }
+                }
+            }
+
+            if is_path && c == '\\' {
+                if let Some(&next_c) = chars.peek() {
+                    if next_c == '\\' {
+                        chars.next();
+                    }
+                }
+                result.push('/');
+                continue;
+            }
+        }
+        result.push(c);
+    }
+    result
+}
+
+/// Convertit une structure dictionnaire Python à guillemets simples en JSON standard à guillemets doubles
+fn convert_single_quoted_json(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 32);
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\'' {
+            let next_c = chars.peek().copied();
+            // Détection des clés JSON entre guillemets simples (ex: 'narration': ou 'action':)
+            let is_at_line_or_token_start = out.trim_end().ends_with(|ch: char| ch == '{' || ch == ',' || ch == '[' || ch == ':');
+            let is_followed_by_colon = if let Some(nc) = next_c {
+                nc.is_ascii_alphabetic()
+            } else {
+                false
+            };
+            if is_at_line_or_token_start && is_followed_by_colon {
+                out.push('"');
+                continue;
+            }
+            if next_c == Some(':') || next_c == Some(',') || next_c == Some('}') || next_c == Some(']') {
+                out.push('"');
+                continue;
+            }
+
+            let prev_alphanumeric = out.ends_with(|ch: char| ch.is_alphanumeric());
+            let next_alphanumeric = chars.peek().map_or(false, |ch| ch.is_alphanumeric());
+            if prev_alphanumeric && next_alphanumeric {
+                out.push('\'');
+            } else {
+                out.push('"');
+            }
+            continue;
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// Nettoie et fiabilise le JSON généré par le LLM local avant désérialisation
@@ -4264,12 +5008,20 @@ pub fn sanitize_json_output(raw: &str) -> String {
     let end = trimmed.rfind('}').map(|idx| idx + 1).unwrap_or(trimmed.len());
     let slice = if start < end { &trimmed[start..end] } else { trimmed };
 
+    let slice = sanitize_type_unions_and_paths(slice);
+    let slice = slice.as_str();
     if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(slice) {
         sync_next_pass_fields(&mut val);
         return serde_json::to_string(&val).unwrap_or_else(|_| slice.to_string());
     }
 
-    let step1 = quote_unquoted_keys(slice);
+    let converted = convert_single_quoted_json(slice);
+    if let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&converted) {
+        sync_next_pass_fields(&mut val);
+        return serde_json::to_string(&val).unwrap_or_else(|_| converted);
+    }
+
+    let step1 = quote_unquoted_keys(&converted);
     let step2 = repair_narration_field(&step1);
     let step3 = repair_actions_field(&step2);
     let step4 = fix_missing_commas(&step3);
@@ -4565,8 +5317,25 @@ fn prune_window_tree_prioritizing_active(content: &str, is_small: bool, max_byte
 
         push_window_system_controls(&mut result, &win.lines);
 
+        let is_priority_element = |l: &str| -> bool {
+            let low = l.to_lowercase();
+            low.contains("[bouton]")
+                || low.contains("[button]")
+                || low.contains("[saisie]")
+                || low.contains("[input]")
+                || low.contains("[texte]")
+                || low.contains("[textarea]")
+                || low.contains("télécharg")
+                || low.contains("telecharg")
+                || low.contains("download")
+                || low.contains("install")
+                || low.contains("valider")
+                || low.contains("connexion")
+                || low.contains("panier")
+        };
+
         let mut interactive_count = 0;
-        let limit = if is_small { 30 } else { max_interactive };
+        let limit = if is_small { 80 } else { 120 };
         for line in &win.lines {
             let trimmed = line.trim();
             let is_interactive = trimmed.starts_with("- #")
@@ -4575,11 +5344,13 @@ fn prune_window_tree_prioritizing_active(content: &str, is_small: bool, max_byte
                 || (trimmed.starts_with('-') && (trimmed.contains("[bouton]") || trimmed.contains("[lien]") || trimmed.contains("[button]") || trimmed.contains("[link]") || trimmed.contains("[visuel") || trimmed.contains("[champ") || trimmed.contains("[onglet]")));
 
             if is_interactive {
-                interactive_count += 1;
-                if interactive_count <= limit {
+                let is_prio = is_priority_element(trimmed);
+                if is_prio || interactive_count < limit {
+                    interactive_count += 1;
                     result.push(line.clone());
-                } else if interactive_count == limit + 1 {
-                    result.push("  ... (autres contrôles secondaires omis)".to_string());
+                } else if interactive_count == limit {
+                    interactive_count += 1;
+                    result.push("  ... (autres liens secondaires omis)".to_string());
                 }
             } else {
                 result.push(line.clone());
@@ -4867,8 +5638,15 @@ pub fn extract_clean_user_message(content: &str) -> &str {
             let after = after.trim_start_matches(|c| c == '\r' || c == '\n');
             let end = after.find("\n[").or_else(|| after.find("\r\n[")).unwrap_or(after.len());
             let res = after[..end].trim();
-            if !res.is_empty() {
-                return res;
+            let res_clean = if let Some(p) = res.find("\nFormule ta réponse") {
+                res[..p].trim()
+            } else if let Some(p) = res.find("\r\nFormule ta réponse") {
+                res[..p].trim()
+            } else {
+                res
+            };
+            if !res_clean.is_empty() {
+                return res_clean;
             }
         }
     }
@@ -5432,7 +6210,7 @@ impl LocalLlamaEngine {
             model_path.to_path_buf()
         };
 
-        let requested_gpu_layers = if is_compat_mode() || is_legacy_or_unsupported_gpu() {
+        let requested_gpu_layers = if is_compat_mode() || is_legacy_or_unsupported_gpu() || is_small_model_file(&abs_path) || is_small_model(get_active_preset()) {
             0
         } else {
             requested_gpu_layers
@@ -5451,7 +6229,12 @@ impl LocalLlamaEngine {
             let cache_guard = MODEL_CACHE.lock().unwrap_or_else(|e| e.into_inner());
             if let Some(cache) = cache_guard.as_ref() {
                 if let Some(existing) = cache.get(&cache_key) {
-                    if existing.gpu_enabled || requested_gpu_layers == 0 || existing.gpu_layers >= requested_gpu_layers {
+                    let can_reuse = if requested_gpu_layers == 0 {
+                        !existing.gpu_enabled
+                    } else {
+                        existing.gpu_enabled && existing.gpu_layers >= requested_gpu_layers
+                    };
+                    if can_reuse {
                         println!(
                             "[Local Llama] Réutilisation de l'instance déjà en mémoire pour {:?} (GPU: {}, couches: {})",
                             path_buf.file_name().unwrap_or_default(),
@@ -5572,20 +6355,24 @@ impl LocalLlamaEngine {
             .ok()
             .and_then(|s| s.trim().parse::<u32>().ok())
             .unwrap_or(default_ctx);
-        // Micro-batch standard à 512 tokens : évite le goulet d'étranglement quadratique O(N^2) de 2048 tokens
-        let n_batch = 512;
+        // Micro-batch étendu sur GPU (2048) pour saturer les cœurs de calcul et accélérer le pré-remplissage
+        let n_batch = if self.gpu_enabled { 2048 } else { 512 };
         let num_cpus = std::thread::available_parallelism().map_or(4, |p| p.get());
         let threads = if let Ok(t_str) = std::env::var("LLAMA_THREADS") {
             t_str.trim().parse::<i32>().unwrap_or(4).clamp(1, 16)
         } else if self.gpu_enabled {
             (num_cpus / 2).clamp(2, 6) as i32
+        } else if is_compat_mode() {
+            (num_cpus / 2).clamp(2, 4) as i32
         } else {
             (num_cpus.saturating_sub(1)).clamp(2, 8) as i32
         };
-        let threads_batch = if self.gpu_enabled {
-            threads.min(6)
+        let threads_batch = if let Ok(tb_str) = std::env::var("LLAMA_THREADS_BATCH") {
+            tb_str.trim().parse::<i32>().unwrap_or(threads).clamp(1, 16)
+        } else if self.gpu_enabled {
+            threads.clamp(2, 8)
         } else {
-            (num_cpus.saturating_sub(1)).clamp(2, 8) as i32
+            num_cpus.clamp(2, 16) as i32
         };
         let ctx_params = LlamaContextParams::default()
             .with_n_ctx(std::num::NonZeroU32::new(max_ctx))
@@ -5862,7 +6649,7 @@ impl LocalLlamaEngine {
             .ok()
             .and_then(|s| s.trim().parse::<u32>().ok())
             .unwrap_or(4096);
-        let n_batch = 512;
+        let n_batch = if self.gpu_enabled { 2048 } else { 512 };
         let num_cpus = std::thread::available_parallelism().map_or(4, |p| p.get());
         let threads = if let Ok(t_str) = std::env::var("LLAMA_THREADS") {
             t_str.trim().parse::<i32>().unwrap_or(4).clamp(1, 16)
@@ -5871,11 +6658,18 @@ impl LocalLlamaEngine {
         } else {
             (num_cpus.saturating_sub(1)).clamp(2, 8) as i32
         };
+        let threads_batch = if let Ok(tb_str) = std::env::var("LLAMA_THREADS_BATCH") {
+            tb_str.trim().parse::<i32>().unwrap_or(threads).clamp(1, 16)
+        } else if self.gpu_enabled {
+            threads.clamp(2, 8)
+        } else {
+            num_cpus.clamp(2, 16) as i32
+        };
         let ctx_params = LlamaContextParams::default()
             .with_n_ctx(std::num::NonZeroU32::new(max_ctx))
             .with_n_batch(n_batch)
             .with_n_threads(threads)
-            .with_n_threads_batch(threads);
+            .with_n_threads_batch(threads_batch);
 
         let mut ctx = self.model
             .new_context(&self.backend, ctx_params)
@@ -5978,6 +6772,141 @@ impl LocalLlamaEngine {
         Ok(output)
     }
 
+    pub fn generate_fast_json(&self, formatted_prompt: &str, max_tokens: usize) -> Result<String, String> {
+        let max_ctx = std::env::var("LLAMA_CTX_SIZE")
+            .ok()
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .unwrap_or(4096);
+        let n_batch = if self.gpu_enabled { 2048 } else { 512 };
+        let num_cpus = std::thread::available_parallelism().map_or(4, |p| p.get());
+        let threads = if let Ok(t_str) = std::env::var("LLAMA_THREADS") {
+            t_str.trim().parse::<i32>().unwrap_or(4).clamp(1, 16)
+        } else if self.gpu_enabled {
+            (num_cpus / 2).clamp(2, 6) as i32
+        } else {
+            (num_cpus.saturating_sub(1)).clamp(2, 8) as i32
+        };
+        let threads_batch = if let Ok(tb_str) = std::env::var("LLAMA_THREADS_BATCH") {
+            tb_str.trim().parse::<i32>().unwrap_or(threads).clamp(1, 16)
+        } else if self.gpu_enabled {
+            threads.clamp(2, 8)
+        } else {
+            num_cpus.clamp(2, 16) as i32
+        };
+        let ctx_params = LlamaContextParams::default()
+            .with_n_ctx(std::num::NonZeroU32::new(max_ctx))
+            .with_n_batch(n_batch)
+            .with_n_threads(threads)
+            .with_n_threads_batch(threads_batch);
+
+        let mut ctx = self.model
+            .new_context(&self.backend, ctx_params)
+            .map_err(|e| format!("Erreur création contexte json: {e}"))?;
+
+        let vocab = self.model.vocab();
+        let mut tokens = vocab.tokenize(formatted_prompt.as_bytes(), false, true);
+
+        if tokens.is_empty() {
+            return Ok("{}".to_string());
+        }
+
+        let max_prompt_tokens = (max_ctx as usize).saturating_sub(max_tokens);
+        if tokens.len() > max_prompt_tokens {
+            let keep_head = 250.min(max_prompt_tokens / 3);
+            let keep_tail = max_prompt_tokens.saturating_sub(keep_head);
+            let excess_start = keep_head;
+            let excess_end = tokens.len().saturating_sub(keep_tail);
+            if excess_end > excess_start {
+                tokens.drain(excess_start..excess_end);
+            }
+        }
+
+        let total_tokens = tokens.len();
+        let chunk_size = (n_batch as usize).min(total_tokens).max(1);
+        let mut batch = LlamaBatch::new(chunk_size, 1);
+        let mut current_pos = 0i32;
+
+        for chunk in tokens.chunks(chunk_size) {
+            batch.clear();
+            for token in chunk {
+                if current_pos >= max_ctx as i32 {
+                    break;
+                }
+                let is_last = (current_pos as usize + 1) == total_tokens;
+                batch.add(*token, current_pos, &[0], is_last).map_err(|e| e.to_string())?;
+                current_pos += 1;
+            }
+            ctx.decode(&mut batch).map_err(|e| format!("Erreur décodage prompt json: {e}"))?;
+        }
+
+        let mut output = String::new();
+        let mut n_cur = total_tokens as i32;
+        let mut decoder_buf = Vec::new();
+        let mut json_depth: i32 = 0;
+        let mut json_started = false;
+
+        for _ in 0..max_tokens {
+            if n_cur >= max_ctx as i32 {
+                break;
+            }
+            let candidates = ctx.candidates_ith(batch.n_tokens() - 1);
+            let mut best_token = None;
+            let mut best_logit = f32::NEG_INFINITY;
+            for c in candidates {
+                let logit = c.logit();
+                if logit > best_logit {
+                    best_logit = logit;
+                    best_token = Some(c.id());
+                }
+            }
+            let next_token = match best_token {
+                Some(t) => t,
+                None => break,
+            };
+
+            if vocab.is_eog(next_token) {
+                break;
+            }
+
+            let piece = vocab.token_to_piece(next_token, false, None);
+            let piece_str = decode_utf8_buffer(&mut decoder_buf, &piece);
+            if piece_str.is_empty() {
+                batch.clear();
+                batch.add(next_token, n_cur, &[0], true).map_err(|e| e.to_string())?;
+                ctx.decode(&mut batch).map_err(|e| e.to_string())?;
+                n_cur += 1;
+                continue;
+            }
+            if piece_str.contains("<|im_end|>") || piece_str.contains("<|eot_id|>") {
+                break;
+            }
+
+            output.push_str(&piece_str);
+
+            for b in piece_str.bytes() {
+                if b == b'{' || b == b'[' {
+                    json_depth += 1;
+                    json_started = true;
+                } else if b == b'}' || b == b']' {
+                    json_depth -= 1;
+                }
+            }
+            if json_started && json_depth <= 0 {
+                break;
+            }
+
+            batch.clear();
+            batch.add(next_token, n_cur, &[0], true).map_err(|e| e.to_string())?;
+            ctx.decode(&mut batch).map_err(|e| e.to_string())?;
+            n_cur += 1;
+        }
+
+        let flushed = flush_utf8_buffer(&mut decoder_buf);
+        output.push_str(&flushed);
+
+        Ok(sanitize_json_output(&output))
+    }
+
     /// Préchauffe le modèle en mode CPU pour forcer la mise en cache mémoire (RAM) des tenseurs
     /// et éviter la latence élevée (page faults / allocation initiale) sur la première consigne utilisateur.
     pub fn warmup_cpu(&self) {
@@ -6005,7 +6934,7 @@ impl LocalLlamaEngine {
             .ok()
             .and_then(|s| s.trim().parse::<u32>().ok())
             .unwrap_or(8192);
-        let n_batch = 512;
+        let n_batch = if self.gpu_enabled { 2048 } else { 512 };
         let num_cpus = std::thread::available_parallelism().map_or(4, |p| p.get());
         let threads = if let Ok(t_str) = std::env::var("LLAMA_THREADS") {
             t_str.trim().parse::<i32>().unwrap_or(4).clamp(1, 16)
@@ -6014,11 +6943,18 @@ impl LocalLlamaEngine {
         } else {
             (num_cpus.saturating_sub(1)).clamp(2, 8) as i32
         };
+        let threads_batch = if let Ok(tb_str) = std::env::var("LLAMA_THREADS_BATCH") {
+            tb_str.trim().parse::<i32>().unwrap_or(threads).clamp(1, 16)
+        } else if self.gpu_enabled {
+            threads.clamp(2, 8)
+        } else {
+            num_cpus.clamp(2, 16) as i32
+        };
         let ctx_params = LlamaContextParams::default()
             .with_n_ctx(std::num::NonZeroU32::new(max_ctx))
             .with_n_batch(n_batch)
             .with_n_threads(threads)
-            .with_n_threads_batch(threads);
+            .with_n_threads_batch(threads_batch);
 
         let mut ctx = self.model
             .new_context(&self.backend, ctx_params)
@@ -6133,6 +7069,30 @@ impl LocalLlamaEngine {
         engine.generate_fast(&formatted, max_tokens)
     }
 
+    pub fn generate_local_json(prompt: &str, max_tokens: usize) -> Result<String, String> {
+        {
+            let lock = LOCAL_ENGINE.lock().unwrap_or_else(|e| e.into_inner());
+            if lock.is_none() {
+                drop(lock);
+                init_local_llm();
+            }
+        }
+        let lock = LOCAL_ENGINE.lock().unwrap_or_else(|e| e.into_inner());
+        let engine = lock.as_ref().ok_or_else(|| "Moteur local non initialisé".to_string())?;
+        let preset = get_active_preset();
+        let formatted = match preset.family {
+            ModelFamily::Llama3 => format!(
+                "<|begin_of_text|><|start_header_id|>system<|end_header_id|>\n\nTu es un assistant qui répond STRICTEMENT par un objet ou tableau JSON valide, sans balises Markdown.<|eot_id|><|start_header_id|>user<|end_header_id|>\n\n{}<|eot_id|><|start_header_id|>assistant<|end_header_id|>\n\n",
+                prompt
+            ),
+            ModelFamily::ChatML => format!(
+                "<|im_start|>system\nTu es un assistant qui répond STRICTEMENT par un objet ou tableau JSON valide, sans balises Markdown.<|im_end|>\n<|im_start|>user\n{}<|im_end|>\n<|im_start|>assistant\n",
+                prompt
+            ),
+        };
+        engine.generate_fast_json(&formatted, max_tokens)
+    }
+
     pub fn classify_intent(&self, user_query: &str, screen_hint: Option<&str>, active_tags: Option<&[CommandTag]>) -> Vec<CommandTag> {
         self.classify_intent_with_family(user_query, screen_hint, active_tags, None)
     }
@@ -6146,7 +7106,10 @@ impl LocalLlamaEngine {
     ) -> Vec<CommandTag> {
         let clean = user_query.trim();
         if clean.is_empty() {
-            return vec![CommandTag::ClarificationRequired];
+            return vec![
+                CommandTag::ChattyAndEthicalCompanion,
+                CommandTag::ClarificationRequired,
+            ];
         }
 
         let mut fast_tags = fast_classify_intent(clean, screen_hint);
@@ -6158,21 +7121,39 @@ impl LocalLlamaEngine {
         let preset = get_active_preset();
         let family = override_family.unwrap_or(preset.family);
         let tags_list = all_command_tags_prompt_list();
+        let apps_context = crate::app_resolver::get_detected_apps_prompt_context();
 
         let prompt_text = format!(
             "Tu es le classifieur d'intention de Libertide.\n\
             Sélectionne 1 ou 2 tags dans la liste suivante correspondant à la demande.\n\
-            Règle : Pour toute demande d'action, d'outil, de diagnostic, d'analyse ou de tâche logicielle, choisis APP_MANAGEMENT.\n\
+            Règle APP_MANAGEMENT : Si l'intention ou le besoin de l'utilisateur correspond à l'une des applications installées listées ci-dessous (soit par son nom exact, soit par sa fonction, son utilité ou sa description) ou qu'il souhaite lancer un logiciel, ouvrir un outil ou démarrer une application, choisis impérativement APP_MANAGEMENT.\n\
+            Règle : Pour analyser ou résumer l'écran, une fenêtre ou une page web, choisis WEBPAGE_ANALYSIS ou SCREEN_READING_OR_SUMMARY.\n\
             Règle prioritaire de clic : Si la consigne demande de cliquer, appuyer ou sélectionner un bouton ou élément dans une fenêtre (ex: 'dans ccleaner, clique sur nettoyer et corriger', 'clique sur valider'), choisis impérativement CLICK_OR_NAVIGATE et FOCUS_WINDOW.\n\
             Exemples :\n\
+            - \"analyse l'écran et résume ce que fait la fenêtre en cours\" -> WEBPAGE_ANALYSIS, SCREEN_READING_OR_SUMMARY\n\
+            - \"analyse cette page web\" -> WEBPAGE_ANALYSIS\n\
             - \"ouvre spotify\" -> APP_MANAGEMENT\n\
+            - \"que puis-je faire pour améliorer la performance\" -> APP_MANAGEMENT, HANDLE_WINDOWS_PROCESSES\n\
+            - \"comment améliorer les performances\" -> APP_MANAGEMENT, HANDLE_WINDOWS_PROCESSES\n\
             - \"dans ccleaner, clique sur nettoyer et corriger\" -> CLICK_OR_NAVIGATE, FOCUS_WINDOW\n\
             - \"analyse les performances de l'appli\" -> APP_MANAGEMENT\n\
             - \"debug mon application\" -> APP_MANAGEMENT\n\
             - \"> cargo test\" -> CODE_AND_DEVELOPMENT\n\
             - \"nettoie mon pc\" -> APP_MANAGEMENT\n\
+            - \"télécharge la version windows\" -> CLICK_OR_NAVIGATE, NAVIGATE_IN_WEBPAGE\n\
+            - \"télécharge le fichier\" -> CLICK_OR_NAVIGATE\n\
+            - \"mets l'image en noir et blanc\" -> IMAGE_ADJUSTMENT\n\
+            - \"mets l'image en noir et blanc\" -> IMAGE_BLACK_AND_WHITE\n\
+            - \"convertis en noir et blanc\" -> IMAGE_BLACK_AND_WHITE\n\
+            - \"augmente le contraste de l'image\" -> IMAGE_ADJUSTMENT\n\
+            - \"fais pivoter l'image de 90 degrés\" -> IMAGE_ROTATION_AND_FLIP\n\
+            - \"retourne l'image en miroir\" -> IMAGE_ROTATION_AND_FLIP\n\
+            - \"décris cette image\" -> IMAGE_ANALYSIS\n\
             - \"baisse le volume\" -> SET_VOLUME_OR_MUTE_UNMUTE\n\
+            - \"ouvre le gestionnaire des tâches\" -> HANDLE_WINDOWS_PROCESSES\n\
+            - \"force à quitter le programme bloqué\" -> HANDLE_WINDOWS_PROCESSES\n\
             - \"cherche sur google la météo de demain\" -> WEB_NAVIGATE_OR_SEARCH\n\n\
+            {apps_context}\n\n\
             Réponds STRICTEMENT par les identifiants en majuscules séparés par une virgule (ex: WORKSPACE_LAYOUT_MANAGEMENT), sans aucun autre texte.\n\n\
             Tags disponibles :\n{}",
             tags_list
@@ -6196,6 +7177,16 @@ impl LocalLlamaEngine {
                 if !fast_tags.contains(&t) {
                     fast_tags.push(t);
                 }
+            }
+        }
+
+        if fast_tags.is_empty() {
+            if let Some(app) = crate::app_resolver::find_installed_app_for_query(clean) {
+                println!("[LLM Router] Repli résolveur d'applications : « {} » identifiée pour \"{}\" -> APP_MANAGEMENT", app.display_name, clean);
+                fast_tags.push(CommandTag::AppManagement);
+            } else {
+                fast_tags.push(CommandTag::ChattyAndEthicalCompanion);
+                fast_tags.push(CommandTag::ClarificationRequired);
             }
         }
 
@@ -6303,7 +7294,7 @@ pub fn predict_target_priorities(window_title: &str, targets: &[(&str, &str, usi
 
 /// Génère le prompt système dédié à l'analyse d'écran et à la navigation
 pub fn build_screen_navigation_prompt(user_intent: &str, _screen_summary: &str, lang_name: &str) -> String {
-    let apps_ctx = crate::app_resolver::get_detected_apps_prompt_context();
+    let apps_ctx = crate::app_resolver::get_frequent_apps_prompt_context();
     format!(
 r#"Tu es l'agent de navigation et d'analyse d'écran de Libertide ({lang_name}).
 LANGUE : Réponds toujours dans la langue de la consigne utilisateur (par défaut : {lang_name}).
@@ -6315,7 +7306,7 @@ Règles d'analyse d'écran et de décision de navigation :
   * Clic sur un bouton ou validation de formulaire : {{"action": "click_button", "button_name": "Nom du bouton", "window": "NomFenetre"}} (ex: "Valider", "Envoyer", "Suivant", "OK", "Fermer")
   * Positionnement du focus sans activation : {{"action": "focus_element", "target_name": "Nom du contrôle", "window": "Titre optionnel"}}
   * Retour à la page précédente (go back / page précédente / retour) : {{"action": "navigate_back"}}
-  * Avancer à la page suivante (go forward / page suivante) : {{"action": "navigate_forward"}}
+  * Avancer dans l'historique du navigateur (uniquement si explicitement demandé 'page suivante dans l'historique') : {{"action": "navigate_forward"}}
   * Validation clavier ou confirmation immédiate : {{"action": "accessibility_shortcut", "shortcut": "enter"}}
   * Annulation ou fermeture d'un menu : {{"action": "accessibility_shortcut", "shortcut": "escape"}}
   * Défilement pour atteindre une section cachée : {{"action": "scroll", "direction": "down"|"up"|"top"|"bottom", "amount": 1}}
@@ -6325,6 +7316,12 @@ Règles d'analyse d'écran et de décision de navigation :
   * Clic sur un badge numéroté : {{"action": "click_numbered_target", "index": N}}
 
 Consignes strictes d'exécution :
+- TÉLÉCHARGEMENT ET BOUTONS D'ACTION (Télécharger, Download, etc.) :
+  * Si la demande concerne un téléchargement (ex: "télécharge le jeu", "télécharge la version windows", "télécharge le fichier", "télécharger", "download"), repère immédiatement le bouton ou lien de téléchargement affiché dans la liste des contrôles (ex: "Télécharger la version Windows", "Télécharger", "Download") et clique dessus avec {{"action": "click_element", "target_name": "..."}} ou {{"action": "click_button", "button_name": "..."}} ou avec son numéro de badge {{"action": "click_numbered_target", "index": N}}.
+  * Ne choisis JAMAIS navigate_forward ni navigate_back pour une demande de téléchargement !
+- ABSENCE D'ACTION QUAND L'ÉLÉMENT N'EST PAS RECONNU :
+  * Si le contrôle, lien ou bouton demandé n'apparaît pas parmi les éléments interactifs et textes détectés, n'invente JAMAIS d'action fictive ni de clic au hasard (ne choisis jamais navigate_forward ni navigate_back par défaut).
+  * Explique clairement dans "narration" que l'élément est introuvable ou non visible, et renvoie obligatoirement "actions": [] et "nextPass": false.
 - OBLIGATION DU PARAMÈTRE WINDOW ET DU FOCUS : Renseigne TOUJOURS le paramètre 'window' avec le nom de l'application (ex: "window": "CCleaner") et place impérativement {{"action": "focus_window", "title": "NomDeLAppli"}} en première action avant le clic pour garantir que la fenêtre cible est active au premier plan.
 - ALIGNEMENT STRICT NARRATION ET ACTIONS : Si ta narration annonce un clic (ex: 'Je clique sur Analyser dans CCleaner'), le tableau 'actions' DOIT OBLIGATOIREMENT contenir l'action de clic correspondante ('click_button' ou 'click_element') ! Il est strictement interdit d'émettre uniquement 'focus_window' sans l'action de clic promise.
 - COMBINAISON OBLIGATOIRE FENÊTRE ET CLIC : Si la demande porte sur un bouton dans une fenêtre spécifique (ex: 'dans CCleaner clique sur Analyser', 'clique sur Analyser dans CCleaner') :
@@ -6363,6 +7360,26 @@ Exemple avec fenêtre et clic combinés :
   ],
   "nextPass": false,
   "quick_suggestions": []
+}}
+
+Exemple de téléchargement :
+Demande : "Télécharge le jeu"
+{{
+  "narration": "Je clique sur Télécharger la version Windows pour lancer le téléchargement.",
+  "actions": [
+    {{"action": "click_element", "target_name": "Télécharger la version Windows"}}
+  ],
+  "nextPass": false,
+  "quick_suggestions": []
+}}
+
+Exemple d'élément non reconnu ou absent :
+Demande : "Clique sur Imprimer le document"
+{{
+  "narration": "Le bouton Imprimer le document est introuvable parmi les contrôles affichés à l'écran.",
+  "actions": [],
+  "nextPass": false,
+  "quick_suggestions": ["Faire défiler la page"]
 }}
 
 {apps_ctx}
@@ -6428,7 +7445,7 @@ pub fn get_or_load_router_engine(event_tx: Option<&Sender<AgentEvent>>) -> Optio
 /// Résout les tags sémantiques pertinents pour n'importe quelle requête (utilisable par tous les LLM)
 pub fn resolve_query_tags(query: &str, screen_hint: Option<&str>, active_tags: Option<&[CommandTag]>) -> Vec<CommandTag> {
     let clean = query.trim();
-
+/*
     if crate::overlay::ui_has_attached_file()
         || detect_ui_attached_content(clean)
         || screen_hint.map_or(false, detect_ui_attached_content)
@@ -6438,7 +7455,7 @@ pub fn resolve_query_tags(query: &str, screen_hint: Option<&str>, active_tags: O
             CommandTag::DocumentAndFileAnalysis,
             CommandTag::CodeAndDevelopment,
         ];
-    }
+    }*/
 
         let fast = fast_classify_intent(clean, screen_hint);
         if !fast.is_empty() {
@@ -6456,10 +7473,8 @@ pub fn resolve_query_tags(query: &str, screen_hint: Option<&str>, active_tags: O
                 let tags = engine.classify_intent(clean, screen_hint, active_tags);
                 if tags.is_empty() {
                     vec![
-                        CommandTag::AppManagement,
-                        CommandTag::ClickOrNavigate,
-                        CommandTag::TextInputOrDictation,
-                        CommandTag::FocusWindow,
+                        CommandTag::ChattyAndEthicalCompanion,
+                        CommandTag::ClarificationRequired,
                     ]
                 } else {
                     tags
@@ -6490,6 +7505,12 @@ pub fn resolve_query_tags(query: &str, screen_hint: Option<&str>, active_tags: O
                 vec![CommandTag::TextInputOrDictation]
             } else if clean.to_lowercase().contains("focus") {
                 vec![CommandTag::FocusWindow, CommandTag::ClickOrNavigate]
+            } else if clean.to_lowercase().contains("noir et blanc")
+                || clean.to_lowercase().contains("noir & blanc")
+                || clean.to_lowercase().contains("niveaux de gris")
+                || clean.to_lowercase().contains("grayscale")
+            {
+                vec![CommandTag::ImageBlackAndWhite]
             } else if clean.to_lowercase().contains("rythme")
                 || clean.to_lowercase().contains("rhythm")
                 || clean.to_lowercase().contains("instrument")
@@ -6535,7 +7556,7 @@ pub fn resolve_query_tags(query: &str, screen_hint: Option<&str>, active_tags: O
             } else if clean.ends_with('?') {
                 vec![CommandTag::KnowledgeAndQuestions]
             } else {
-                vec![CommandTag::ClarificationRequired]
+                vec![CommandTag::ChattyAndEthicalCompanion, CommandTag::ClarificationRequired]
             }
         }
 }
@@ -6675,7 +7696,7 @@ pub fn run_local_llama_completion(
 
     // Réutilisation prioritaire des tags déjà résolus dans le prompt système pour éviter toute seconde classification redondante
     let existing_tags = parse_tags_from_system_prompt(system_prompt);
-    let tags = if !existing_tags.is_empty() {
+    let mut tags = if !existing_tags.is_empty() {
         println!("[Local LLM] Tags déjà résolus dans le prompt système : {:?}", existing_tags);
         existing_tags
     } else if has_attached_content {
@@ -6694,16 +7715,21 @@ pub fn run_local_llama_completion(
             let classified = engine.classify_intent(clean_goal, Some(last_user_msg), None);
             if classified.is_empty() {
                 vec![
-                    CommandTag::AppManagement,
-                    CommandTag::ClickOrNavigate,
-                    CommandTag::TextInputOrDictation,
-                    CommandTag::FocusWindow,
+                    CommandTag::ChattyAndEthicalCompanion,
+                    CommandTag::ClarificationRequired,
                 ]
             } else {
                 classified
             }
         }
     };
+
+    if tags.is_empty() {
+        tags = vec![
+            CommandTag::ChattyAndEthicalCompanion,
+            CommandTag::ClarificationRequired,
+        ];
+    }
 
     // Délégation automatique vers le planificateur de navigation d'écran si l'intention est purement de clic/navigation
     let is_specialized_task = system_prompt.contains("Tu es un synthétiseur")
@@ -6755,11 +7781,14 @@ pub fn run_local_llama_completion(
 
     let effective_system_prompt = if is_specialized_task {
         system_prompt.trim().to_string()
+    } else if is_small {
+        let (_, lang_name) = crate::locale::get_system_locale_language();
+        build_routed_system_prompt_with_goal(&tags, &lang_name, Some(clean_goal))
     } else if system_prompt.contains("Tu es l'agent d'exploration Libertide") {
         system_prompt.trim().to_string()
     } else {
         let (_, lang_name) = crate::get_system_locale_language();
-        build_routed_system_prompt(&tags, &lang_name)
+        build_routed_system_prompt_with_goal(&tags, &lang_name, Some(clean_goal))
     };
 
     // Prise en compte intégrale de l'historique de conversation (identique au remote)
@@ -6788,6 +7817,8 @@ pub fn run_local_llama_completion(
     let dynamic_bytes = available_user_tokens * 3;
     let user_byte_budget = if has_attached_content {
         dynamic_bytes.min(24000)
+    } else if is_compat_mode() {
+        dynamic_bytes.min(4000)
     } else if is_small {
         dynamic_bytes.min(12000)
     } else {
@@ -6954,7 +7985,7 @@ pub fn run_local_llama_completion(
     let effective_tts_tx = if is_json_update { None } else { tts_tx };
     let prefill_arg = if use_prefill { Some(prefill_json) } else { None };
 
-    let res = engine.generate_completion(
+    let mut res = engine.generate_completion(
         &formatted_prompt,
         max_tokens as usize,
         Some(event_tx),
@@ -6962,13 +7993,103 @@ pub fn run_local_llama_completion(
         prefill_arg,
     )?;
 
-    if !preset.supports_complex_commands {
+    // Garantie absolue de résolution pour AppManagement
+    let is_app_management = tags.contains(&CommandTag::AppManagement);
+    let is_click_intent = clean_goal.to_lowercase().contains("clique")
+        || clean_goal.to_lowercase().contains("appuie")
+        || clean_goal.to_lowercase().contains("coche")
+        || clean_goal.to_lowercase().contains("bouton");
+
+    if is_app_management && !is_click_intent {
+        if let Ok(mut current_val) = serde_json::from_str::<serde_json::Value>(&res) {
+            if let Some(obj) = current_val.as_object_mut() {
+                let mut app_action_found = false;
+                if let Some(actions_arr) = obj.get_mut("actions").and_then(|a| a.as_array_mut()) {
+                    for act in actions_arr.iter_mut() {
+                        if let Some(act_obj) = act.as_object_mut() {
+                            let act_name = act_obj.get("action").and_then(|a| a.as_str()).unwrap_or("");
+                            if act_name == "open_app" {
+                                app_action_found = true;
+                                if let Some(raw_name) = act_obj.get("name").and_then(|n| n.as_str()) {
+                                    let mut clean_name = raw_name.trim();
+                                    if let Some(pos) = clean_name.find("Application:") {
+                                        clean_name = clean_name[pos + "Application:".len()..].trim();
+                                    } else if let Some(pos) = clean_name.find("Application :") {
+                                        clean_name = clean_name[pos + "Application :".len()..].trim();
+                                    }
+                                    clean_name = clean_name.trim_matches(|c| c == '[' || c == ']' || c == '"' || c == '\'').trim();
+                                    if let Some((before, _)) = clean_name.split_once("->") {
+                                        clean_name = before.trim();
+                                    }
+                                    if let Some((before, _)) = clean_name.split_once('|') {
+                                        clean_name = before.trim();
+                                    }
+                                    if let Some((before, _)) = clean_name.split_once('(') {
+                                        clean_name = before.trim();
+                                    }
+                                    clean_name = clean_name.trim_matches(|c| c == '[' || c == ']' || c == '"' || c == '\'').trim();
+                                    if let Some(resolved_app) = crate::app_resolver::find_installed_app_for_query(clean_name)
+                                        .or_else(|| crate::app_resolver::find_installed_app_for_query(clean_goal))
+                                    {
+                                        act_obj.insert("name".to_string(), serde_json::json!(resolved_app.display_name));
+                                    } else {
+                                        act_obj.insert("name".to_string(), serde_json::json!(clean_name));
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    if !app_action_found {
+                        let has_other_valid_action = actions_arr.iter().any(|a| {
+                            let n = a.get("action").and_then(|act| act.as_str()).unwrap_or("");
+                            matches!(n, "close_app" | "kill_process" | "focus_window" | "accessibility_shortcut")
+                        });
+                        if !has_other_valid_action {
+                            if let Some(best_app) = crate::app_resolver::find_installed_app_for_query(clean_goal) {
+                                println!("[Local LLM Réparation AppManagement] Insertion automatique de open_app pour « {} »", best_app.display_name);
+                                actions_arr.clear();
+                                actions_arr.push(serde_json::json!({
+                                    "action": "open_app",
+                                    "name": best_app.display_name
+                                }));
+                                obj.insert("narration".to_string(), serde_json::json!(format!("J'ouvre {}.", best_app.display_name)));
+                                obj.insert("nextPass".to_string(), serde_json::Value::Bool(false));
+                                obj.insert("next_pass".to_string(), serde_json::Value::Bool(false));
+                                obj.insert("next_passes".to_string(), serde_json::json!(0));
+                            }
+                        }
+                    }
+                }
+                if let Ok(serialized) = serde_json::to_string(&current_val) {
+                    res = serialized;
+                }
+            }
+        }
+    }
+
+    if !preset.supports_complex_commands || is_small {
         if let Ok(mut current_val) = serde_json::from_str::<serde_json::Value>(&res) {
             if let Some(obj) = current_val.as_object_mut() {
                 obj.insert("nextPass".to_string(), serde_json::Value::Bool(false));
                 obj.insert("next_pass".to_string(), serde_json::Value::Bool(false));
                 obj.insert("next_passes".to_string(), serde_json::json!(0));
                 if let Some(actions_arr) = obj.get_mut("actions").and_then(|a| a.as_array_mut()) {
+                    let goal_lower = clean_goal.to_lowercase();
+                    let is_pure_analysis = (tags.contains(&CommandTag::ScreenReadingOrSummary)
+                        || tags.contains(&CommandTag::WebpageAnalysis)
+                        || tags.contains(&CommandTag::DocumentAndFileAnalysis))
+                        && !goal_lower.contains("clique")
+                        && !goal_lower.contains("ferme")
+                        && !goal_lower.contains("redui")
+                        && !goal_lower.contains("ouvre")
+                        && !goal_lower.contains("lance")
+                        && !goal_lower.contains("telecharg")
+                        && !goal_lower.contains("télécharg")
+                        && !goal_lower.contains("install");
+                    if is_pure_analysis {
+                        actions_arr.clear();
+                    }
                     actions_arr.retain(|act| {
                         let act_name = act.get("action").and_then(|a| a.as_str()).unwrap_or("");
                         !matches!(

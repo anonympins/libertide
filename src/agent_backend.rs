@@ -33,7 +33,29 @@ pub fn format_compact_window_elements(win_title: &str, targets: &[NumberedElemen
         out.push_str("(Aucun contrôle interactif identifié)\n");
     } else {
         out.push_str("Contrôles interactifs détectés :\n");
-        for t in targets.iter().take(110) {
+        let mut sorted_targets: Vec<&NumberedElementTarget> = targets.iter().collect();
+        sorted_targets.sort_by_key(|t| {
+            let n_low = t.name.to_lowercase();
+            let is_cta = n_low.contains("telecharg")
+                || n_low.contains("télécharg")
+                || n_low.contains("download")
+                || n_low.contains("install");
+            let rank = if is_cta {
+                0
+            } else if t.role == "bouton" || t.role == "button" {
+                1
+            } else if t.role.contains("saisie") || t.role.contains("texte") || t.role == "input" {
+                2
+            } else if t.role == "onglet" || t.role == "tab" {
+                3
+            } else if t.role == "lien" || t.role == "link" {
+                4
+            } else {
+                5
+            };
+            (rank, t.index)
+        });
+        for t in sorted_targets.into_iter().take(110) {
             let role = match t.role.as_str() {
                 "bouton" | "button" => "bouton",
                 "champ de saisie" | "input" => "saisie",
@@ -184,6 +206,7 @@ fn action_coarse_key(action: &AgentAction) -> String {
 pub struct BusyGuard;
 impl Drop for BusyGuard {
     fn drop(&mut self) {
+        crate::audio_player::restore_volume_safeguard();
         AGENT_BUSY.store(false, Ordering::SeqCst);
     }
 }
@@ -507,7 +530,7 @@ pub async fn call_llm_prompt(
             "[Universal LLM Router] Modèle: {:?} ({}) | Consigne: \"{}\" | Tags: {:?}",
             llm_config.provider, llm_config.model, clean_goal, tags
         );
-        local_llm::build_routed_system_prompt(&tags, &system_lang)
+        local_llm::build_routed_system_prompt_with_goal(&tags, &system_lang, Some(clean_goal))
     };
 
     {
@@ -533,6 +556,7 @@ pub async fn call_llm_prompt(
     let mut last_executed_actions: Vec<String> = Vec::new();
 
     while pass <= max_agent_passes {
+        crate::audio_player::check_volume_watchdog();
         if is_request_cancelled(request_id) {
             return;
         }
@@ -1107,6 +1131,46 @@ pub async fn call_llm_prompt(
 
         let mut actions_to_run = payload.actions;
 
+        for act in &actions_to_run {
+            match act {
+                AgentAction::MuteAudio => {
+                    crate::audio_player::record_temporary_mute();
+                }
+                AgentAction::SetVolume { command } if command == "mute" || command == "min" => {
+                    crate::audio_player::record_temporary_mute();
+                }
+                AgentAction::SetVolume { command } if command == "unmute" || command == "up" => {
+                    crate::audio_player::clear_temporary_mute_flag();
+                }
+                _ => {}
+            }
+        }
+
+        let lower_user_cmd = safe_user_instruction.to_lowercase();
+        let is_bw_requested = lower_user_cmd.contains("noir et blanc")
+            || lower_user_cmd.contains("noir & blanc")
+            || lower_user_cmd.contains("niveaux de gris")
+            || lower_user_cmd.contains("grayscale")
+            || lower_user_cmd.contains("greyscale")
+            || lower_user_cmd.contains("monochrome");
+
+        for act in &mut actions_to_run {
+            if let AgentAction::AdjustImage { grayscale, brightness, contrast, .. } = act {
+                if !is_bw_requested && grayscale.unwrap_or(false) {
+                    println!("[Garde-fou Image] Grayscale désactivé : non demandé par l'utilisateur.");
+                    *grayscale = Some(false);
+                }
+                if let Some(b) = brightness {
+                    let val = if b.abs() > 1.0 && b.abs() <= 100.0 { *b / 100.0 } else { *b };
+                    *brightness = Some(val.clamp(-1.0, 1.0));
+                }
+                if let Some(c) = contrast {
+                    let val = if c.abs() > 1.0 && c.abs() <= 100.0 { *c / 100.0 } else { *c };
+                    *contrast = Some(val.clamp(-1.0, 1.0));
+                }
+            }
+        }
+
         let lower_user_cmd = safe_user_instruction.to_lowercase();
         let is_media_request = lower_user_cmd.contains("radio")
             || lower_user_cmd.contains("radio france")
@@ -1239,6 +1303,12 @@ pub async fn call_llm_prompt(
 
         if is_request_cancelled(request_id) {
             return;
+        }
+
+        if let Ok(mut lock) = crate::commands::LAST_ADJUSTED_IMAGE.lock() {
+            if let Some(adjusted_path) = lock.take() {
+                let _ = event_tx.send(AgentEvent::AttachImageToLastAgentMessage(adjusted_path));
+            }
         }
 
         // Si un lot de requêtes HTTP vient de s'exécuter et qu'aucune fenêtre volante de rapport n'a été spécifiée
@@ -1715,8 +1785,11 @@ pub fn spawn_agent_backend(
                                 }
                                 for word in clean_prompt.split_whitespace() {
                                     let clean_w = word.trim_matches(['"', '\'', '(', ')', '<', '>', ',', ';']);
-                                    if !clean_w.is_empty() && !path_candidates.iter().any(|p| p == clean_w) {
-                                        path_candidates.push(clean_w.to_string());
+                                    if clean_w.len() >= 3 && (clean_w.contains('.') || clean_w.contains('/') || clean_w.contains('\\')) {
+                                        let p = std::path::Path::new(clean_w);
+                                        if (p.is_file() || p.is_dir()) && !path_candidates.iter().any(|p_cand| p_cand == clean_w) {
+                                            path_candidates.push(clean_w.to_string());
+                                        }
                                     }
                                 }
                                 println!("[Fichier/Image] Candidats potentiels extraits de la consigne : {:?}", path_candidates);
@@ -1770,16 +1843,26 @@ pub fn spawn_agent_backend(
                                     }
                                 }
 
-                                let is_visual_or_file_read = !has_attached_directory && (has_attached_image
-                                    || (detected_tags.contains(&local_llm::CommandTag::VisualQuestionAnswering)
-                                        && (clean_prompt.to_lowercase().contains("image")
-                                            || clean_prompt.to_lowercase().contains("photo")
-                                            || clean_prompt.to_lowercase().contains("vois")
-                                            || clean_prompt.to_lowercase().contains("regarde"))));
+                                let is_image_manipulation = detected_tags.contains(&local_llm::CommandTag::ImageBlackAndWhite)
+                                    || detected_tags.contains(&local_llm::CommandTag::ImageAdjustment)
+                                    || detected_tags.contains(&local_llm::CommandTag::ImageRotationAndFlip);
+
+                                if is_image_manipulation {
+                                    detected_tags.retain(|t| *t != local_llm::CommandTag::VisualQuestionAnswering);
+                                }
+
+                                let is_visual_or_file_read = !has_attached_directory
+                                    && !is_image_manipulation
+                                    && (has_attached_image
+                                        || (detected_tags.contains(&local_llm::CommandTag::VisualQuestionAnswering)
+                                            && (clean_prompt.to_lowercase().contains("image")
+                                                || clean_prompt.to_lowercase().contains("photo")
+                                                || clean_prompt.to_lowercase().contains("vois")
+                                                || clean_prompt.to_lowercase().contains("regarde"))));
 
                                 if is_visual_or_file_read {
                                     println!("[VLM] Requête identifiée comme visuelle (has_attached_image: {has_attached_image})");
-                                    if !detected_tags.contains(&local_llm::CommandTag::VisualQuestionAnswering) {
+                                    if detected_tags.contains(&local_llm::CommandTag::VisualQuestionAnswering) {
                                         detected_tags.push(local_llm::CommandTag::VisualQuestionAnswering);
                                     }
                                 }
@@ -2053,7 +2136,7 @@ pub fn spawn_agent_backend(
                                 let (_, prompt_lang) = get_system_locale_language();
                                 prompt_sections.push(format!(
                                     "[Demande utilisateur]\n{prompt}\n\
-                                    Formule ta réponse en langue {prompt_lang})" ));
+                                    Formule ta réponse en langue {prompt_lang}." ));
                                 let final_prompt = prompt_sections.join("\n\n");
 
                                 call_llm_prompt(
@@ -2075,6 +2158,7 @@ pub fn spawn_agent_backend(
                         if let Some(handle) = current_task.take() {
                             handle.abort();
                         }
+                        crate::audio_player::restore_volume_safeguard();
                         let _ = bg_tts_tx.send(TtsCommand::Stop);
                         cancel_all_scheduled_tasks();
                         IS_EMERGENCY_STOPPED.store(false, Ordering::SeqCst);

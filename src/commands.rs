@@ -138,6 +138,7 @@ pub struct BatchHttpReport {
 }
 
 pub static LAST_BATCH_HTTP_REPORT: std::sync::Mutex<Option<BatchHttpReport>> = std::sync::Mutex::new(None);
+pub static LAST_ADJUSTED_IMAGE: std::sync::Mutex<Option<std::path::PathBuf>> = std::sync::Mutex::new(None);
 
 fn sanitize_target_name(target: &str) -> String {
     let t = target.trim();
@@ -335,6 +336,9 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
     println!("[Actions] Exécution de {} action(s) système...", actions.len());
 
     let mut newly_spawned_hwnd: Option<HWND> = None;
+    let overlay_hwnd = unsafe {
+        FindWindowW(None, w!("Libertide overlay")).unwrap_or(HWND(std::ptr::null_mut()))
+    };
 
     for action in actions {
         if is_request_cancelled(request_id) {
@@ -381,14 +385,28 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
             }
         }
         if let AgentAction::OpenApp { name } = action {
+            let clean_name = if let Some((before, _)) = name.split_once('(') {
+                before.trim()
+            } else {
+                name.trim()
+            };
             let current_windows = list_user_windows();
-            let matched_hwnds = find_windows_matching(name, &current_windows, None);
+            let matched_hwnds = find_windows_matching(clean_name, &current_windows, None);
             if let Some(&hwnd) = matched_hwnds.first() {
                 force_foreground_window(hwnd);
                 restore_if_iconic(hwnd);
-                println!("[Actions] Fenêtre déjà existante pour '{}' [HWND {:?}], restaurée et placée au premier plan.", name, hwnd.0);
+                crate::app_resolver::record_app_usage(clean_name);
+                println!("[Actions] Fenêtre déjà existante pour '{}' [HWND {:?}], restaurée et placée au premier plan.", clean_name, hwnd.0);
                 newly_spawned_hwnd = Some(hwnd);
-                feedback.push(format!("Application '{}' déjà ouverte : fenêtre restaurée et placée au premier plan.", name));
+                feedback.push(format!("Application '{}' déjà ouverte : fenêtre restaurée et placée au premier plan.", clean_name));
+                #[cfg(windows)]
+                {
+                    std::thread::sleep(Duration::from_millis(250));
+                    force_foreground_window(hwnd);
+                    const VK_MENU: VIRTUAL_KEY = VIRTUAL_KEY(0x12);
+                    send_hotkey(&[], VK_MENU);
+                    println!("[Actions] Touche Alt envoyée à la fenêtre existante pour activer les contrôles d'accessibilité.");
+                }
                 continue;
             }
 
@@ -397,7 +415,7 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
                 .map(|(h, _)| h.0 as isize)
                 .collect();
 
-            let launched = if let Some(exe_path) = find_executable_in_path(name) {
+            let launched = if let Some(exe_path) = find_executable_in_path(clean_name) {
                 let stem = exe_path
                     .file_stem()
                     .and_then(|s| s.to_str())
@@ -409,28 +427,29 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
                     cmd.creation_flags(CREATE_NEW_CONSOLE);
                 }
                 cmd.spawn().is_ok()
-            } else if let Ok(msg) = crate::app_resolver::resolve_and_launch_app(name) {
+            } else if let Ok(msg) = crate::app_resolver::resolve_and_launch_app(clean_name) {
                 feedback.push(msg);
                 true
             } else {
-                let mut cmd = std::process::Command::new(name.trim());
+                let mut cmd = std::process::Command::new(clean_name);
                 cmd.creation_flags(CREATE_NEW_CONSOLE);
                 cmd.spawn().is_ok()
             };
 
             if !launched {
                 if crate::overlay::is_internet_connected() {
-                    let search_url = format!("https://www.google.com/search?q={}", urlencoding_simple(name));
+                    let search_url = format!("https://www.google.com/search?q={}", urlencoding_simple(clean_name));
                     println!("[Actions] Exécutable introuvable, ouverture de la recherche : {}", search_url);
                     let browser_hwnd = launch_browser_new_window(&search_url);
                     newly_spawned_hwnd = browser_hwnd;
-                    feedback.push(format!("Application non trouvée localement ; recherche web lancée pour '{}'.", name));
+                    feedback.push(format!("Application non trouvée localement ; recherche web lancée pour '{}'.", clean_name));
                 } else {
-                    println!("[Actions] Exécutable introuvable pour '{}' et machine hors-ligne.", name);
-                    feedback.push(format!("Application '{}' introuvable sur le système (hors-ligne).", name));
+                    println!("[Actions] Exécutable introuvable pour '{}' et machine hors-ligne.", clean_name);
+                    feedback.push(format!("Application '{}' introuvable sur le système (hors-ligne).", clean_name));
                 }
             } else {
-                feedback.push(format!("Application '{}' lancée.", name));
+                crate::app_resolver::record_app_usage(clean_name);
+                feedback.push(format!("Application '{}' lancée.", clean_name));
             }
 
             if newly_spawned_hwnd.is_none() {
@@ -440,6 +459,25 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
                     newly_spawned_hwnd = Some(hwnd);
                 } else if is_request_cancelled(request_id) {
                     return "Lancement d'application interrompu par une nouvelle consigne.".to_string();
+                }
+            }
+
+            #[cfg(windows)]
+            {
+                let target_h = newly_spawned_hwnd.or_else(|| {
+                    let fg = unsafe { GetForegroundWindow() };
+                    if !fg.0.is_null() && fg != overlay_hwnd {
+                        Some(fg)
+                    } else {
+                        None
+                    }
+                });
+                if let Some(hwnd) = target_h {
+                    std::thread::sleep(Duration::from_millis(400));
+                    force_foreground_window(hwnd);
+                    const VK_MENU: VIRTUAL_KEY = VIRTUAL_KEY(0x12);
+                    send_hotkey(&[], VK_MENU);
+                    println!("[Actions] Touche Alt envoyée pour afficher les contrôles d'accessibilité sur '{}'.", clean_name);
                 }
             }
         }
@@ -471,9 +509,6 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
     let mut preferred_target_hwnd = newly_spawned_hwnd.or(active_user_hwnd);
     let mut click_executed_in_batch = false;
     let mut overlay_auto_minimized = false;
-    let overlay_hwnd = unsafe {
-        FindWindowW(None, w!("Libertide overlay")).unwrap_or(HWND(std::ptr::null_mut()))
-    };
 
     for (idx, action) in actions.iter().enumerate() {
         if is_request_cancelled(request_id) {
@@ -802,6 +837,11 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
                             if t_clean == e_clean || t_clean.contains(&e_clean) {
                                 return true;
                             }
+                            let is_both_download = (e_clean.contains("telecharg") || e_clean.contains("télécharg") || e_clean.contains("download"))
+                                && (t_clean.contains("telecharg") || t_clean.contains("télécharg") || t_clean.contains("download"));
+                            if is_both_download {
+                                return true;
+                            }
                             t_clean.len() >= 4 && (e_clean.starts_with(&t_clean) || t_clean.len() * 10 >= e_clean.len() * 7) && e_clean.contains(&t_clean)
                         });
                         if let Some(target) = ocr_match {
@@ -1041,6 +1081,11 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
                                 return false;
                             }
                             if t_clean == b_clean || t_clean.contains(&b_clean) {
+                                return true;
+                            }
+                            let is_both_download = (b_clean.contains("telecharg") || b_clean.contains("télécharg") || b_clean.contains("download"))
+                                && (t_clean.contains("telecharg") || t_clean.contains("télécharg") || t_clean.contains("download"));
+                            if is_both_download {
                                 return true;
                             }
                             t_clean.len() >= 4 && (b_clean.starts_with(&t_clean) || t_clean.len() * 10 >= b_clean.len() * 7) && b_clean.contains(&t_clean)
@@ -2183,6 +2228,7 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
                     "toggle_desktop" => send_hotkey(&[VK_LWIN], VIRTUAL_KEY(0x44)),
                     "snap_layouts" => send_hotkey(&[VK_LWIN], VIRTUAL_KEY(0x5A)),
                     "task_manager" => send_hotkey(&[VK_CONTROL, VK_SHIFT], VK_ESCAPE),
+                    "force_quit" => send_hotkey(&[VK_CONTROL, VK_SHIFT], VK_ESCAPE),
                     "snip_screenshot" => send_hotkey(&[VK_LWIN, VK_SHIFT], VIRTUAL_KEY(0x53)),
                     "action_center" => send_hotkey(&[VK_LWIN], VIRTUAL_KEY(0x41)),
                     "notification_center" => send_hotkey(&[VK_LWIN], VIRTUAL_KEY(0x4E)),
@@ -3253,6 +3299,101 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
                 crate::home_automation::lock_workstation_os();
                 feedback.push("Session de l'ordinateur verrouillée.".to_string());
             }
+            AgentAction::AdjustImage { path, brightness, contrast, sharpness, refinement, grayscale, rotate_deg, flip_horizontal, flip_vertical } => {
+                let target_path = path.as_deref()
+                    .map(std::path::PathBuf::from)
+                    .or_else(crate::fs_util::get_last_attached_image_path);
+
+                if let Some(img_path) = target_path {
+                    let safe_brightness = brightness.map(|b| {
+                        let val = if b.abs() > 1.0 && b.abs() <= 100.0 { b / 100.0 } else { b };
+                        val.clamp(-1.0, 1.0)
+                    });
+                    let safe_contrast = contrast.map(|c| {
+                        let val = if c.abs() > 1.0 && c.abs() <= 100.0 { c / 100.0 } else { c };
+                        val.clamp(-1.0, 1.0)
+                    });
+                    let safe_sharpness = sharpness.map(|s| s.clamp(-3.0, 5.0));
+                    let safe_refinement = refinement.map(|r| r.clamp(0.0, 2.0));
+                    match crate::fs_util::adjust_image_properties_full(
+                        &img_path,
+                        safe_brightness,
+                        safe_contrast,
+                        safe_sharpness,
+                        safe_refinement,
+                        *grayscale,
+                        *rotate_deg,
+                        *flip_horizontal,
+                        *flip_vertical,
+                    ) {
+                        Ok(new_path) => {
+                            crate::app_ui::invalidate_chat_image_cache(&img_path);
+                            crate::app_ui::invalidate_chat_image_cache(&new_path);
+                            crate::fs_util::set_last_attached_image_path(Some(new_path.clone()));
+
+                            if let Ok(mut lock) = crate::commands::LAST_ADJUSTED_IMAGE.lock() {
+                                *lock = Some(new_path.clone());
+                            }
+
+                            let mut desc = Vec::new();
+                            if let Some(s) = sharpness { desc.push(format!("netteté : {:+.2} (affinage : {:.2})", s, refinement.unwrap_or(0.5))); }
+                            if let Some(b) = brightness { desc.push(format!("luminosité : {:+.2}", b)); }
+                            if let Some(c) = contrast { desc.push(format!("contraste : {:+.2}", c)); }
+                            if grayscale.unwrap_or(false) { desc.push("noir et blanc".to_string()); }
+                            if let Some(deg) = rotate_deg { desc.push(format!("rotation : {}°", deg)); }
+                            if flip_horizontal.unwrap_or(false) { desc.push("miroir horizontal".to_string()); }
+                            if flip_vertical.unwrap_or(false) { desc.push("miroir vertical".to_string()); }
+                            let details = if desc.is_empty() { "paramètres appliqués".to_string() } else { desc.join(", ") };
+                            feedback.push(format!("Ajustement de l'image réussi ({details})."));
+                        }
+                        Err(err) => feedback.push(format!("Erreur lors de l'ajustement de l'image : {err}")),
+                    }
+                } else {
+                    feedback.push("Aucune image jointe disponible pour l'ajustement.".to_string());
+                }
+            }
+            AgentAction::RotateImage { path, angle_deg } => {
+                let target_path = path.as_deref()
+                    .map(std::path::PathBuf::from)
+                    .or_else(crate::fs_util::get_last_attached_image_path);
+                if let Some(img_path) = target_path {
+                    match crate::fs_util::rotate_image_file(&img_path, *angle_deg) {
+                        Ok(new_path) => {
+                            crate::app_ui::invalidate_chat_image_cache(&img_path);
+                            crate::app_ui::invalidate_chat_image_cache(&new_path);
+                            crate::fs_util::set_last_attached_image_path(Some(new_path.clone()));
+                            if let Ok(mut lock) = crate::commands::LAST_ADJUSTED_IMAGE.lock() {
+                                *lock = Some(new_path.clone());
+                            }
+                            feedback.push(format!("Rotation de l'image réussie ({}°).", angle_deg));
+                        }
+                        Err(err) => feedback.push(format!("Erreur lors de la rotation de l'image : {err}")),
+                    }
+                } else {
+                    feedback.push("Aucune image jointe disponible pour la rotation.".to_string());
+                }
+            }
+            AgentAction::FlipImage { path, horizontal, vertical } => {
+                let target_path = path.as_deref()
+                    .map(std::path::PathBuf::from)
+                    .or_else(crate::fs_util::get_last_attached_image_path);
+                if let Some(img_path) = target_path {
+                    match crate::fs_util::flip_image_file(&img_path, *horizontal, *vertical) {
+                        Ok(new_path) => {
+                            crate::app_ui::invalidate_chat_image_cache(&img_path);
+                            crate::app_ui::invalidate_chat_image_cache(&new_path);
+                            crate::fs_util::set_last_attached_image_path(Some(new_path.clone()));
+                            if let Ok(mut lock) = crate::commands::LAST_ADJUSTED_IMAGE.lock() {
+                                *lock = Some(new_path.clone());
+                            }
+                            feedback.push("Retournement de l'image réussi.".to_string());
+                        }
+                        Err(err) => feedback.push(format!("Erreur lors du retournement de l'image : {err}")),
+                    }
+                } else {
+                    feedback.push("Aucune image jointe disponible pour le retournement.".to_string());
+                }
+            }
             AgentAction::SaveWorkspaceLayout { .. } => {}
             AgentAction::RestoreWorkspaceLayout { .. } => {}
         }
@@ -4118,6 +4259,12 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
                         #[cfg(not(target_os = "macos"))]
                         let _ = std::process::Command::new("sh").arg("-c").arg("gnome-system-monitor || xfce4-taskmanager || ksysguard || xterm -e htop &").spawn();
                     }
+                    "force_quit" => {
+                        #[cfg(target_os = "macos")]
+                        let _ = std::process::Command::new("osascript").args(["-e", "tell application \"System Events\" to key code 53 using {command down, option down}"]).status();
+                        #[cfg(all(not(windows), not(target_os = "macos")))]
+                        let _ = std::process::Command::new("sh").arg("-c").arg("xkill || killall -9 $(xdotool getwindowpid $(xdotool getactivewindow))").spawn();
+                    }
                     "sound_settings" => {
                         #[cfg(target_os = "macos")]
                         let _ = std::process::Command::new("open").arg("/System/Library/PreferencePanes/Sound.prefPane").spawn();
@@ -4334,6 +4481,101 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
             AgentAction::LockSession => {
                 crate::home_automation::lock_workstation_os();
                 feedback.push("Session de l'ordinateur verrouillée.".to_string());
+            }
+            AgentAction::AdjustImage { path, brightness, contrast, sharpness, refinement, grayscale, rotate_deg, flip_horizontal, flip_vertical } => {
+                let target_path = path.as_deref()
+                    .map(std::path::PathBuf::from)
+                    .or_else(crate::fs_util::get_last_attached_image_path);
+
+                if let Some(img_path) = target_path {
+                    let safe_brightness = brightness.map(|b| {
+                        let val = if b.abs() > 1.0 && b.abs() <= 100.0 { b / 100.0 } else { b };
+                        val.clamp(-1.0, 1.0)
+                    });
+                    let safe_contrast = contrast.map(|c| {
+                        let val = if c.abs() > 1.0 && c.abs() <= 100.0 { c / 100.0 } else { c };
+                        val.clamp(-1.0, 1.0)
+                    });
+                    let safe_sharpness = sharpness.map(|s| s.clamp(-3.0, 5.0));
+                    let safe_refinement = refinement.map(|r| r.clamp(0.0, 2.0));
+                    match crate::fs_util::adjust_image_properties_full(
+                        &img_path,
+                        safe_brightness,
+                        safe_contrast,
+                        safe_sharpness,
+                        safe_refinement,
+                        *grayscale,
+                        *rotate_deg,
+                        *flip_horizontal,
+                        *flip_vertical,
+                    ) {
+                        Ok(new_path) => {
+                            crate::app_ui::invalidate_chat_image_cache(&img_path);
+                            crate::app_ui::invalidate_chat_image_cache(&new_path);
+                            crate::fs_util::set_last_attached_image_path(Some(new_path.clone()));
+
+                            if let Ok(mut lock) = crate::commands::LAST_ADJUSTED_IMAGE.lock() {
+                                *lock = Some(new_path.clone());
+                            }
+
+                            let mut desc = Vec::new();
+                            if let Some(s) = sharpness { desc.push(format!("netteté : {:+.2} (affinage : {:.2})", s, refinement.unwrap_or(0.5))); }
+                            if let Some(b) = brightness { desc.push(format!("luminosité : {:+.2}", b)); }
+                            if let Some(c) = contrast { desc.push(format!("contraste : {:+.2}", c)); }
+                            if grayscale.unwrap_or(false) { desc.push("noir et blanc".to_string()); }
+                            if let Some(deg) = rotate_deg { desc.push(format!("rotation : {}°", deg)); }
+                            if flip_horizontal.unwrap_or(false) { desc.push("miroir horizontal".to_string()); }
+                            if flip_vertical.unwrap_or(false) { desc.push("miroir vertical".to_string()); }
+                            let details = if desc.is_empty() { "paramètres appliqués".to_string() } else { desc.join(", ") };
+                            feedback.push(format!("Ajustement de l'image réussi ({details})."));
+                        }
+                        Err(err) => feedback.push(format!("Erreur lors de l'ajustement de l'image : {err}")),
+                    }
+                } else {
+                    feedback.push("Aucune image jointe disponible pour l'ajustement.".to_string());
+                }
+            }
+            AgentAction::RotateImage { path, angle_deg } => {
+                let target_path = path.as_deref()
+                    .map(std::path::PathBuf::from)
+                    .or_else(crate::fs_util::get_last_attached_image_path);
+                if let Some(img_path) = target_path {
+                    match crate::fs_util::rotate_image_file(&img_path, *angle_deg) {
+                        Ok(new_path) => {
+                            crate::app_ui::invalidate_chat_image_cache(&img_path);
+                            crate::app_ui::invalidate_chat_image_cache(&new_path);
+                            crate::fs_util::set_last_attached_image_path(Some(new_path.clone()));
+                            if let Ok(mut lock) = crate::commands::LAST_ADJUSTED_IMAGE.lock() {
+                                *lock = Some(new_path.clone());
+                            }
+                            feedback.push(format!("Rotation de l'image réussie ({}°).", angle_deg));
+                        }
+                        Err(err) => feedback.push(format!("Erreur lors de la rotation de l'image : {err}")),
+                    }
+                } else {
+                    feedback.push("Aucune image jointe disponible pour la rotation.".to_string());
+                }
+            }
+            AgentAction::FlipImage { path, horizontal, vertical } => {
+                let target_path = path.as_deref()
+                    .map(std::path::PathBuf::from)
+                    .or_else(crate::fs_util::get_last_attached_image_path);
+                if let Some(img_path) = target_path {
+                    match crate::fs_util::flip_image_file(&img_path, *horizontal, *vertical) {
+                        Ok(new_path) => {
+                            crate::app_ui::invalidate_chat_image_cache(&img_path);
+                            crate::app_ui::invalidate_chat_image_cache(&new_path);
+                            crate::fs_util::set_last_attached_image_path(Some(new_path.clone()));
+                            if let Ok(mut lock) = crate::commands::LAST_ADJUSTED_IMAGE.lock() {
+                                *lock = Some(new_path.clone());
+                            }
+                            feedback.push("Retournement de l'image réussi.".to_string());
+                        }
+                        Err(err) => feedback.push(format!("Erreur lors du retournement de l'image : {err}")),
+                    }
+                } else {
+                    feedback.push("Aucune image jointe disponible pour le retournement.".to_string());
+                }
             }
             _ => {}
         }

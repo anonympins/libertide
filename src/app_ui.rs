@@ -19,6 +19,14 @@ use crate::OverlayApp;
 
 static CHAT_IMAGE_CACHE: std::sync::Mutex<Option<std::collections::HashMap<std::path::PathBuf, (egui::TextureHandle, f32, f32)>>> = std::sync::Mutex::new(None);
 
+pub fn invalidate_chat_image_cache(path: &std::path::Path) {
+    if let Ok(mut cache_guard) = CHAT_IMAGE_CACHE.lock() {
+        if let Some(ref mut map) = *cache_guard {
+            map.remove(path);
+        }
+    }
+}
+
 pub fn is_image_path(path: &std::path::Path) -> bool {
     let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
     matches!(
@@ -42,11 +50,12 @@ pub fn extract_image_path_from_text(text: &str) -> Option<(std::path::PathBuf, S
     None
 }
 
-pub fn render_attached_image_preview(ui: &mut egui::Ui, path: &std::path::Path, theme: &ThemeColors) {
+pub fn render_attached_image_preview(ui: &mut egui::Ui, path: &std::path::Path, theme: &ThemeColors) -> Option<String> {
     if !path.is_file() {
-        return;
+        return None;
     }
 
+    let mut clicked_consigne: Option<String> = None;
     let texture_info = {
         let mut cache_guard = CHAT_IMAGE_CACHE.lock().unwrap_or_else(|e| e.into_inner());
         let cache = cache_guard.get_or_insert_with(std::collections::HashMap::new);
@@ -120,8 +129,13 @@ pub fn render_attached_image_preview(ui: &mut egui::Ui, path: &std::path::Path, 
                     let stroke_col = if resp.hovered() { theme.accent } else { theme.border_subtle };
                     painter.rect_stroke(rect, egui::CornerRadius::same(6), egui::Stroke::new(1.0, stroke_col), egui::StrokeKind::Outside);
 
-                    if resp.on_hover_text(format!("🖼️ {} ({}×{} px)\nCliquer pour ouvrir", fname, orig_w as u32, orig_h as u32)).clicked() {
-                        let _ = crate::fs_util::open_path_with_default_app(&path.to_string_lossy());
+                    let resp = resp.on_hover_text(format!("🖼️ {} ({}×{} px)\nCliquer pour ouvrir dans Photos", fname, orig_w as u32, orig_h as u32));
+                    if resp.clicked() {
+                        let clean_uri = format!("ms-photos:viewer?fileName={}", path.to_string_lossy().replace('\\', "/"));
+                        if !crate::overlay::open_url_or_protocol(&clean_uri) {
+                            let _ = crate::fs_util::open_path_with_default_app(&path.to_string_lossy());
+                        }
+                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Minimized(true));
                     }
 
                     ui.add_space(2.0);
@@ -132,10 +146,83 @@ pub fn render_attached_image_preview(ui: &mut egui::Ui, path: &std::path::Path, 
                                 .color(theme.text_secondary),
                         );
                     });
+
+                    ui.add_space(4.0);
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = 4.0;
+                        let mk_icon_btn = |icon: &str| {
+                            egui::Button::new(
+                                egui::RichText::new(icon)
+                                    .size(13.0)
+                                    .color(theme.accent)
+                            )
+                            .min_size(egui::vec2(24.0, 22.0))
+                            .fill(theme.tab_active_bg)
+                            .stroke(egui::Stroke::new(1.0, theme.border))
+                            .corner_radius(egui::CornerRadius::same(5))
+                        };
+
+                        let photos_tooltip = {
+                            let tr = t!("ui.img_btn_photos_tooltip").to_string();
+                            if tr.is_empty() || tr == "ui.img_btn_photos_tooltip" {
+                                "Ouvrir dans Photos".to_string()
+                            } else {
+                                tr
+                            }
+                        };
+                        if ui.add(mk_icon_btn("✂"))
+                            .on_hover_text(photos_tooltip)
+                            .clicked()
+                        {
+                            let clean_uri = format!("ms-photos:viewer?fileName={}", path.to_string_lossy().replace('\\', "/"));
+                            if !crate::overlay::open_url_or_protocol(&clean_uri) {
+                                let _ = crate::fs_util::open_path_with_default_app(&path.to_string_lossy());
+                            }
+                            crate::overlay::play_earcon(crate::overlay::Earcon::Success);
+                            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                        }
+
+                        if ui.add(mk_icon_btn("✨"))
+                            .on_hover_text(t!("ui.img_btn_sharpen_tooltip"))
+                            .clicked()
+                        {
+                            clicked_consigne = Some(t!("ui.img_btn_sharpen_prompt").to_string());
+                        }
+
+                        if ui.add(mk_icon_btn("🌓"))
+                            .on_hover_text(t!("ui.img_btn_contrast_tooltip"))
+                            .clicked()
+                        {
+                            clicked_consigne = Some(t!("ui.img_btn_contrast_prompt").to_string());
+                        }
+
+                        if ui.add(mk_icon_btn("⬛"))
+                            .on_hover_text(t!("ui.img_btn_grayscale_tooltip"))
+                            .clicked()
+                        {
+                            clicked_consigne = Some(t!("ui.img_btn_grayscale_prompt").to_string());
+                        }
+
+                        if ui.add(mk_icon_btn("🔄"))
+                            .on_hover_text(t!("ui.img_btn_rotate_tooltip"))
+                            .clicked()
+                        {
+                            clicked_consigne = Some(t!("ui.img_btn_rotate_prompt").to_string());
+                        }
+
+                        if ui.add(mk_icon_btn("🪞"))
+                            .on_hover_text(t!("ui.img_btn_flip_tooltip"))
+                            .clicked()
+                        {
+                            clicked_consigne = Some(t!("ui.img_btn_flip_prompt").to_string());
+                        }
+                    });
                 });
             });
+        clicked_consigne
     } else {
         render_attached_file_chip(ui, path, theme);
+        None
     }
 }
 
@@ -952,6 +1039,23 @@ impl OverlayApp {
                         ctx.request_repaint();
                     }
                 }
+                AgentEvent::AttachImageToLastAgentMessage(path) => {
+                    if let Some(entry) = self.chat_history.iter_mut().rev().find(|e| e.role == ChatRole::Agent) {
+                        entry.attached_file = Some(path);
+                    } else if let Some(last) = self.chat_history.last_mut() {
+                        last.attached_file = Some(path);
+                    } else {
+                        self.chat_history.push(ChatEntry {
+                            role: ChatRole::Agent,
+                            text: String::new(),
+                            timestamp: current_time_str(),
+                            quick_suggestions: Vec::new(),
+                            screen_size_kb: None,
+                            attached_file: Some(path),
+                        });
+                    }
+                    ctx.request_repaint();
+                }
             }
         }
     }
@@ -978,6 +1082,7 @@ impl OverlayApp {
         let mut prompt = prompt;
         if let Some(ref attached) = attached_opt {
             let path_str = attached.to_string_lossy();
+            crate::fs_util::set_last_attached_image_path(Some(attached.clone()));
             let is_default_screen = display_prompt == t!("commands.analyze_screen_prompt").to_string()
                 || display_prompt.eq_ignore_ascii_case("analyse l'écran")
                 || display_prompt.eq_ignore_ascii_case("analyze the screen");
@@ -3278,11 +3383,11 @@ impl OverlayApp {
                                     })
                                 });
                                 let analyze_btn_hit = analyze_resp.clicked() || analyze_dwell || is_analyze_key;
-                                let enter_with_text = enter_hit && !self.input_text.trim().is_empty();
+                                let enter_with_content = enter_hit && (!self.input_text.trim().is_empty() || self.attached_file_path.is_some());
 
-                                if analyze_btn_hit || enter_with_text {
+                                if analyze_btn_hit || enter_with_content {
                                     let typed_raw = std::mem::take(&mut self.input_text).trim().to_string();
-                                    let prompt_raw = if analyze_btn_hit && typed_raw.is_empty() {
+                                    let prompt_raw = if typed_raw.is_empty() {
                                         if self.attached_file_path.is_some() {
                                             String::new()
                                         } else {
@@ -3812,10 +3917,45 @@ impl OverlayApp {
 
         if let Some(ref attached) = attached_opt {
             let path_str = attached.to_string_lossy();
+            crate::fs_util::set_last_attached_image_path(Some(attached.clone()));
+
+            if prompt_raw.trim().is_empty() {
+                play_earcon(Earcon::Success);
+                let clean_uri = format!("ms-photos:viewer?fileName={}", path_str.replace('\\', "/"));
+                let quick_suggestions = if is_image_path(attached) {
+                    vec![
+                        QuickSuggestionItem::Text(format!("[Ouvrir dans Photos]({clean_uri})")),
+                        QuickSuggestionItem::Text("Décris cette image".to_string()),
+                        QuickSuggestionItem::Text("Extrais le texte de cette image".to_string()),
+                    ]
+                } else if attached.is_dir() {
+                    let dname = attached.file_name().and_then(|n| n.to_str()).unwrap_or("dossier");
+                    vec![
+                        QuickSuggestionItem::Text(format!("Analyse et explore le dossier « {dname} »")),
+                    ]
+                } else {
+                    let fname = attached.file_name().and_then(|n| n.to_str()).unwrap_or("document");
+                    vec![
+                        QuickSuggestionItem::Text(format!("Analyse et décris ce fichier ({fname})")),
+                    ]
+                };
+
+                self.chat_history.push(ChatEntry {
+                    role: ChatRole::User,
+                    text: String::new(),
+                    timestamp: current_time_str(),
+                    quick_suggestions,
+                    screen_size_kb: None,
+                    attached_file: attached_opt,
+                });
+                self.status = AgentStatus::Idle;
+                return;
+            }
+
             let is_default_screen = display_text == t!("commands.analyze_screen_prompt").to_string()
                 || display_text.eq_ignore_ascii_case("analyse l'écran")
                 || display_text.eq_ignore_ascii_case("analyze the screen");
-            if display_text.is_empty() || is_default_screen {
+            if is_default_screen {
                 display_text = if attached.is_dir() {
                     let dname = attached.file_name().and_then(|n| n.to_str()).unwrap_or("dossier");
                     format!("Analyse et explore le dossier de code/recherche « {dname} »")
@@ -3838,6 +3978,12 @@ impl OverlayApp {
         self.live_transcript.clear();
 
         let norm_prompt = normalize_for_command_match(&prompt);
+        if crate::types::is_protocol_or_url(&prompt) {
+            crate::overlay::open_url_or_protocol(&prompt);
+            play_earcon(Earcon::Success);
+            self.status = AgentStatus::Idle;
+            return;
+        }
         if is_start_subtitles_command(&norm_prompt) {
             self.start_live_subtitles(None);
             return;
@@ -4117,10 +4263,12 @@ impl OverlayApp {
                             let last_user_idx = self.chat_history.iter().rposition(|e| e.role == ChatRole::User);
                             let last_agent_idx = self.chat_history.iter().rposition(|e| e.role == ChatRole::Agent);
                             let mut clicked_quick_suggestion: Option<String> = None;
+                            let mut clicked_quick_url: Option<String> = None;
                             let mut trigger_update_from_suggestion = false;
                             let mut dismiss_update_suggestion = false;
                             let mut request_stop_speaking = false;
                             let mut speak_message: Option<String> = None;
+                            let mut prompt_to_mark_in_input: Option<String> = None;
                             let agent_display_name = self.current_agent_model_display_name();
                             let is_speaking = self.status == AgentStatus::Speaking;
                             let dwell_state = &mut self.dwell_state;
@@ -4213,7 +4361,9 @@ impl OverlayApp {
                                     }
 
                                     if let Some(ref img_path) = resolved_img_path {
-                                        render_attached_image_preview(ui, img_path, theme);
+                                        if let Some(prompt_text) = render_attached_image_preview(ui, img_path, theme) {
+                                            prompt_to_mark_in_input = Some(prompt_text);
+                                        }
                                         ui.add_space(4.0);
                                     }
 
@@ -4326,7 +4476,12 @@ impl OverlayApp {
                                                         .stroke(egui::Stroke::new(1.0, theme.border))
                                                         .corner_radius(egui::CornerRadius::same(10));
 
-                                                    let resp = ui.add(btn).on_hover_text(t!("ui.quick_suggestion_tooltip"));
+                                                    let tip = if sug.target_url().is_some() {
+                                                        format!("Ouvrir {clean_label}")
+                                                    } else {
+                                                        t!("ui.quick_suggestion_tooltip").to_string()
+                                                    };
+                                                    let resp = ui.add(btn).on_hover_text(tip);
                                                     let sug_dwell_id = ui.make_persistent_id(format!("dwell_quick_sug_{idx}_{sug_idx}"));
                                                     let is_quick_hit = make_widget_accessible_and_activated(ui, &resp, theme.accent);
                                                     if apply_dwell_to_response(ui, dwell_state, sug_dwell_id, &resp) || is_quick_hit {
@@ -4334,6 +4489,8 @@ impl OverlayApp {
                                                             trigger_update_from_suggestion = true;
                                                         } else if is_update_prompt && sug_idx == 1 {
                                                             dismiss_update_suggestion = true;
+                                                        } else if let Some(target_url) = sug.target_url() {
+                                                            clicked_quick_url = Some(target_url);
                                                         } else {
                                                             clicked_quick_suggestion = Some(clean_label.to_string());
                                                         }
@@ -4346,6 +4503,12 @@ impl OverlayApp {
                                 ui.add_space(if is_highlighted { 8.0 } else { 5.0 });
                             }
 
+                            if let Some(consigne) = prompt_to_mark_in_input {
+                                self.input_text = consigne;
+                                let input_id = egui::Id::NULL.with("prompt_input_text");
+                                ui.ctx().memory_mut(|m| m.request_focus(input_id));
+                            }
+
                             if trigger_update_from_suggestion {
                                 if let Some(e) = self.chat_history.iter_mut().find(|e| e.text.contains("Souhaitez-vous installer la mise à jour maintenant ?")) {
                                     e.quick_suggestions.clear();
@@ -4355,8 +4518,25 @@ impl OverlayApp {
                                 if let Some(e) = self.chat_history.iter_mut().find(|e| e.text.contains("Souhaitez-vous installer la mise à jour maintenant ?")) {
                                     e.quick_suggestions.clear();
                                 }
+                            } else if let Some(url) = clicked_quick_url {
+                                let is_photos = url.contains("ms-photos") || url.contains("msphotos");
+                                crate::overlay::open_url_or_protocol(&url);
+                                play_earcon(Earcon::Success);
+                                if is_photos {
+                                    ui.ctx().send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                                }
                             } else if let Some(prompt) = clicked_quick_suggestion {
-                                self.submit_prompt(prompt);
+                                let (_, url_opt) = crate::types::extract_label_and_url_from_text(&prompt);
+                                if let Some(url) = url_opt {
+                                    let is_photos = url.contains("ms-photos") || url.contains("msphotos");
+                                    crate::overlay::open_url_or_protocol(&url);
+                                    play_earcon(Earcon::Success);
+                                    if is_photos {
+                                        ui.ctx().send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+                                    }
+                                } else {
+                                    self.submit_prompt(prompt);
+                                }
                             }
 
                             if let Some(text_to_speak) = speak_message {
