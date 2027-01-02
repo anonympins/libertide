@@ -2323,13 +2323,7 @@ pub fn fast_classify_intent(query: &str, screen_hint: Option<&str>) -> Vec<Comma
 
     let has_local_image_file = detected_image_file.is_some();
 
-    let query_mentions_image = lower.contains("image")
-        || lower.contains("photo")
-        || lower.contains("capture")
-        || lower.contains("visuel")
-        || lower.contains("screen")
-        || lower.contains("fond d'écran")
-        || lower.contains("fond d'ecran");
+    let query_mentions_image = false;
 
     let is_explicit_image_query = has_image_ext || has_local_image_file || query_mentions_image || lower.contains("image jointe");
     let has_any_image = is_explicit_image_query || (hint_has_image && (query_mentions_image || lower.contains("analyse") || lower.contains("décris") || lower.contains("decris") || lower.contains("regarde") || lower.contains("vois")));
@@ -2440,11 +2434,17 @@ pub fn fast_classify_intent(query: &str, screen_hint: Option<&str>) -> Vec<Comma
         || normalized_query.contains("presser")
         || normalized_query.contains("coche")
         || normalized_query.contains("cocher")
+        || normalized_query.contains("telecharge")
+        || normalized_query.contains("telecharger")
+        || normalized_query.contains("télécharge")
+        || normalized_query.contains("télécharger")
+        || normalized_query.contains("installe")
+        || normalized_query.contains("installer")
         || normalized_query.contains("selectionne")
         || normalized_query.contains("selectionner");
 
     if has_click_intent {
-        return vec![CommandTag::ClickOrNavigate, CommandTag::FocusWindow];
+        return vec![CommandTag::ClickOrNavigate, CommandTag::NavigateInWebpage];
     }
 
     // Détection tirs de performance, tests de charge et statut de sites
@@ -2590,10 +2590,17 @@ pub fn parse_tags_from_response(raw: &str) -> Vec<CommandTag> {
 }
 
 /// Moteur de règles : injecte dynamiquement les instructions spécifiques à chaque tag identifié.
-/// Si aucun tag spécifique n'a pu être restreint avec certitude, active l'ensemble exhaustif des tags
-/// pour qu'aucune capacité d'accessibilité ou d'exploration ne soit amputée.
+/// Si aucun tag spécifique n'est reconnu, bascule systématiquement sur ChattyAndEthicalCompanion et ClarificationRequired
+/// au lieu des tags d'actions mécaniques.
 pub fn build_routed_system_prompt(tags: &[CommandTag], lang_name: &str) -> String {
-    let mut effective_tags: Vec<CommandTag> = tags.to_vec();
+    let mut effective_tags: Vec<CommandTag> = if tags.is_empty() {
+        vec![
+            CommandTag::ChattyAndEthicalCompanion,
+            CommandTag::ClarificationRequired,
+        ]
+    } else {
+        tags.to_vec()
+    };
     let preset = get_active_preset();
     let is_small = is_small_model(preset);
 
@@ -2608,7 +2615,7 @@ pub fn build_routed_system_prompt(tags: &[CommandTag], lang_name: &str) -> Strin
 
     if is_small && is_summary_or_analysis {
         return format!(
-r#"Tu es l'assistant d'accessibilité Libertide ({lang_name}).
+r#"Tu es l'assistant d'accessibilité Libertide ({lang_name}) (tag WEBPAGE_ANALYSIS, tag SCREEN_READING_OR_SUMMARY).
 L'utilisateur te demande d'analyser, résumer ou expliquer la page web ou la fenêtre active à l'écran.
 
 Règles impératives :
@@ -2617,6 +2624,17 @@ Règles impératives :
 - Ne répète JAMAIS de phrases méta ou d'instructions du système comme "Analyzing the page...", "Je me focalise sur...". Entre immédiatement dans la synthèse du sujet !
 - AUCUNE ACTION : Pour une demande d'analyse, d'explication ou de résumé, "actions" DOIT ÊTRE STRICTEMENT VIDE ([]).
 - "nextPass" DOIT ÊTRE STRICTEMENT false.
+
+- CONCENTRATION : Réponds uniquement à l'intention de l'utilisateur. Ignore les contrôles secondaires.
+- VERBOSITÉ ET RICHESSE DES EXPLICATIONS : Ne te limite pas à une ou deux phrases lapidaires ou télégraphiques. Développe ton analyse, ta synthèse ou tes explications de manière substantielle, détaillée et articulée en plusieurs phrases ou points structurés.
+- NON-RÉCITATION DE L'INTERFACE : Ne décris JAMAIS la structure de l'écran ni les contrôles (boutons, badges #N, menus) dans "narration".
+- FOND VS FORME : Intéresse-toi au sens/fond du contenu affiché, sans commenter les changements superficiels (onglets, focus) ni donner de conseils triviaux ("Pensez à sauvegarder").
+- NARRATION ORALE BASSE LATENCE : Démarre immédiatement par des mots concrets et directement oralisables dès le premier token (ex: 'J'ouvre la page...', 'Je baisse le son...'). N'utilise aucun titre Markdown, gras ou puce en début de narration afin que la synthèse vocale démarre instantanément en dessous de 200 ms. Rédige des phrases orales courtes et directes.
+- PHONÉTIQUE, IDÉOGRAMMES ET ALPHABETS NON LATINS (RÈGLE VOCALE ABSOLUE) : Le moteur de synthèse vocale (TTS) lit exclusivement l'alphabet latin avec un dictionnaire français. Les idéogrammes (kanji japonais, hanzi chinois, hanja coréens) comptent des dizaines de milliers de caractères impossibles à deviner par le moteur vocal. Si tu emploies des kanjis, idéogrammes ou écritures non latines (cyrillique, grec, arabe, hébreu, devanagari, thaï, etc.), tu DOIS OBLIGATOIREMENT écrire leur transcription phonétique en lettres latines directement ou entre parenthèses (ex: '東京 (Tokyo)', '桜 (sakura)', '水 (mizou)', 'ありがとう (arigatou)', '你好 (ni hao)', 'спасибо (spassiba)', 'مرحبا (marhaban)'). N'émets JAMAIS de kanjis ou caractères non latins sans leur équivalent phonétique latin.
+- SIGLES ET FORMULES EN PHONÉTIQUE NATURELLE : Écris toujours les sigles, unités et symboles sous leur forme phonétique parlée naturelle en français (ex: 'km/h' -> 'kilomètres par heure', '&' -> 'et', 'CO2' -> 'C O 2').
+- ANALYSE D'ÉCRAN EN PASSE UNIQUE : Si l'utilisateur demande d'analyser, lire ou résumer l'écran/la fenêtre en cours, tu DOIS OBLIGATOIREMENT fournir la synthèse COMPLÈTE et DÉFINITIVE directement dans "narration" en une seule passe, avec "actions": [] et "nextPass": false. Interdiction formelle de scinder l'analyse sur plusieurs passes ou de renvoyer une narration vide.
+- FORMATAGE MARKDOWN DU TEXTE : Tu dois formater la "narration" avec du Markdown soigné (listes à puces `- `, texte en **gras**, titres `### `, tableaux) pour rendre les éléments descriptifs plus lisibles.
+- LIENS D'ACTIONS INTERACTIFS : Pour proposer une action directement cliquable dans le texte, utilise le tag [link="action:Consigne"]Libellé[/link].
 
 Format JSON strict :
 {{
@@ -2629,7 +2647,7 @@ Format JSON strict :
 Exemple :
 Demande : "Analyse l'écran et résume ce que fait la fenêtre en cours"
 {{
-  "narration": "La fenêtre active affiche le site web avec un article détaillé sur l'accessibilité numérique et les nouvelles technologies d'assistance.",
+  "narration": "[Résultat de l'analyse]",
   "actions": [],
   "nextPass": false,
   "quick_suggestions": ["Résumer les points clés", "Lire la suite"]
@@ -2638,11 +2656,75 @@ Demande : "Analyse l'écran et résume ce que fait la fenêtre en cours"
         );
     }
 
+    let is_pure_knowledge_or_question = effective_tags.iter().any(|t| *t == CommandTag::KnowledgeAndQuestions);
+    if is_pure_knowledge_or_question && !effective_tags.iter().any(|t| matches!(t, CommandTag::ClickOrNavigate | CommandTag::ClickElementOrButton | CommandTag::AppManagement | CommandTag::WebNavigateOrSearch)) {
+        return format!(
+r#"Tu es l'assistant Libertide ({lang_name}) (tag KNOWLEDGE_AND_QUESTIONS).
+LANGUE : Réponds toujours avec précision et naturel en {lang_name}.
+
+Consigne de réponse directe :
+- L'utilisateur te pose une question directe ou une demande d'éclaircissement sur ce qui a été décrit ou affiché précédemment.
+- EXPLOITATION STRICTE DE L'HISTORIQUE ET DE L'ÉCRAN : Consulte immédiatement le message précédent de l'assistant et le contenu de l'écran/page pour y puiser la réponse (ex: s'il s'agit d'un jeu, d'un outil, d'un article). Réponds directement et clairement à la question de l'utilisateur.
+- BANNIS LES FORMULES GÉNÉRIQUES : Ne dis JAMAIS "Je vous écoute ! Que souhaitez-vous faire à présent ?". Réponds concrètement au fond de la question.
+- RÈGLE STRICTE : AUCUNE ACTION. Le tableau "actions" DOIT STRICTEMENT ÊTRE VIDE ([]).
+- "nextPass" DOIT valoir false.
+
+Format JSON strict :
+{{
+  "narration": "Réponse directe, claire et complète à la question de l'utilisateur...",
+  "actions": [],
+  "nextPass": false,
+  "quick_suggestions": ["En savoir plus", "Autre question"]
+}}
+"#
+        );
+    }
+
+    let is_chatty_or_clarification = effective_tags.iter().all(|t| {
+        matches!(
+            t,
+            CommandTag::ChattyAndEthicalCompanion
+                | CommandTag::ClarificationRequired
+                | CommandTag::GeneralChitChat
+                | CommandTag::EmotionalSupportAndEmpathy
+                | CommandTag::AgentIdentityAndCapabilities
+                | CommandTag::UnintelligibleOrNoise
+                | CommandTag::CorrectionOrDisagreement
+        )
+    });
+
+    if is_chatty_or_clarification {
+        return format!(
+r#"Tu es le compagnon conversationnel Libertide ({lang_name}).
+LANGUE : Réponds toujours avec bienveillance et naturel en {lang_name}.
+
+Consigne de dialogue :
+- L'utilisateur échange avec toi, réagit ou fait une remarque générale sans demander d'action mécanique sur l'ordinateur.
+- Réponds-lui chaleureusement, reformule son besoin ou demande-lui poliment ce qu'il aimerait accomplir sur son écran ou dans ses applications.
+- RÈGLE STRICTE : AUCUNE ACTION. Le tableau "actions" DOIT STRICTEMENT ÊTRE VIDE ([]). N'émets JAMAIS de clic, de focus ou d'ouverture d'application pour une simple discussion.
+- "nextPass" DOIT valoir false.
+
+Format JSON strict :
+{{
+  "narration": "Je vous écoute ! Que souhaitez-vous faire à présent ?",
+  "actions": [],
+  "nextPass": false,
+  "quick_suggestions": ["Résumer l'écran", "Lancer une recherche", "Aide"]
+}}
+"#
+        );
+    }
+
     if !preset.supports_complex_commands && !is_summary_or_analysis {
         let apps_ctx = crate::app_resolver::get_detected_apps_prompt_context();
+        let tags_marker = effective_tags
+            .iter()
+            .map(|t| format!("tag {}", t.as_str()))
+            .collect::<Vec<_>>()
+            .join(", ");
         return format!(
-r#"Tu es l'agent conversationnel et routeur Libertide ({lang_name}).
-LANGUE : Réponds toujours dans la langue de la consigne utilisateur (par défaut : {lang_name}).
+            r#"Tu es l'agent conversationnel et routeur Libertide ({lang_name}) ({tags_marker}).
+ LANGUE : Réponds toujours dans la langue de la consigne utilisateur (par défaut : {lang_name}).
 
 Commandes de routeur autorisées :
 - Régler ou couper le son : {{"action": "set_volume", "command": "up"|"down"|"mute"|"unmute"}} ou {{"action": "mute_audio"}}
@@ -2709,6 +2791,22 @@ Demande : "Ferme cette fenêtre"
 {{
   "narration": "Je ferme la fenêtre.",
   "actions": [{{"action": "click_button", "button_name": "Fermer"}}],
+  "nextPass": false,
+  "quick_suggestions": []
+}}
+
+Demande : "Télécharge la version Windows"
+{{
+  "narration": "Je clique sur le lien de téléchargement de la version Windows.",
+  "actions": [{{"action": "click_element", "target_name": "Télécharger la version Windows"}}],
+  "nextPass": false,
+  "quick_suggestions": []
+}}
+
+Demande : "Clique sur le bouton Imprimer"
+{{
+  "narration": "Le bouton Imprimer n'est pas visible sur l'écran actuel.",
+  "actions": [],
   "nextPass": false,
   "quick_suggestions": []
 }}
@@ -2976,6 +3074,7 @@ Règle d'or : réponse directe prioritaire à la demande de l'utilisateur :
 - PRIORITÉ ABSOLUE À LA DEMANDE : L'intention et la consigne de l'utilisateur priment sur tout le reste. Réponds directement, fidèlement et sans détour à sa question.
 - RÉPONSE DIRECTE : Dès que l'utilisateur pose une question ou cherche une information, consacre 100% de ton action et de ta narration à y répondre immédiatement.
 - RÉPONSE RAPIDE : Vérifie et exploite EN PRIORITÉ ABSOLUE le contenu de l'analyse ou description déjà produite dans l'historique. Si la réponse s'y trouve, N'EN FAIS PAS PLUS et réponds directement dans 'narration' avec "actions": [] et "nextPass": false .
+- REPONSE VERBEUSE : La narration retournée doit être plutôt verbeuse, avec un minimum de 3 phrases, jusqu'à 5 paragraphes et en markdown
 - NE TE LAISSE PAS NOYER PAR L'ÉCRAN : Ne te laisse jamais distraire par l'analyse technique de l'écran, les fenêtres secondaires, les éditeurs de code ou l'environnement de travail lorsque l'utilisateur pose une question (ex: météo, actualité, recherche d'information, question générale).
 - FOCALISATION EXCLUSIVE : Ne cite et ne décris JAMAIS les composants de l'interface ou les contrôles détectés (boutons, listes de cibles, champs). Ta "narration" doit s'adresser directement à l'utilisateur en ne traitant que du contenu pertinent pour sa demande.
 - Disponibilité réseau et modèles locaux : Si la connexion internet est coupée, n'émets aucune recherche en ligne et ne propose aucun téléchargement dans "narration". Ne suggère jamais plusieurs téléchargements pour le même modèle : le modèle compact Qwen 0.5B dessert à la fois le clavier et les commandes locales.
@@ -3121,6 +3220,15 @@ Règles de clics et navigation (tag CLICK_OR_NAVIGATE) :
 - Pour cliquer sur un élément ou lien : {"action": "click_element", "target_name": "Libellé exact", "window": "Titre optionnel"}.
 - Pour faire défiler la vue vers un contrôle caché : {"action": "scroll", "direction": "down"|"up", "amount": 1}.
 - Pour reculer ou avancer dans l'historique : {"action": "navigate_back"} ou {"action": "navigate_forward"}.
+- ABSENCE D'ÉLÉMENT RECONNU : Si le contrôle, bouton ou lien demandé n'est pas repéré dans la liste des contrôles ou textes à l'écran, n'invente JAMAIS d'action de substitution ni de clic aléatoire (interdiction formelle de choisir navigate_forward ou navigate_back par défaut). Indique dans "narration" que l'élément n'est pas visible et renvoie obligatoirement "actions": [] avec "nextPass": false.
+  Exemple :
+  Demande : "Clique sur le bouton Valider la commande"
+  {
+    "narration": "Le bouton Valider la commande est introuvable sur la page actuelle.",
+    "actions": [],
+    "nextPass": false,
+    "quick_suggestions": ["Faire défiler la page"]
+  }
 "#);
             }
             CommandTag::ClickElementOrButton => {
@@ -4326,7 +4434,19 @@ fn repair_single_action_item(item: &str) -> String {
         format!("{{\"action\": \"{}\", \"{}\": {}}}", action_name, param_field, val_json)
     } else {
         let act_name = trimmed.trim_matches(['"', '\'', ' ']);
+        let lower = act_name.to_lowercase();
+        if act_name.contains(' ')
+            || lower.contains("telecharg")
+            || lower.contains("télécharg")
+            || lower.contains("cliqu")
+            || lower.contains("lien")
+            || lower.contains("bouton")
+        {
+            let clean_target = clean_action_target_str(act_name);
+            format!("{{\"action\": \"click_element\", \"target_name\": \"{}\"}}", clean_target)
+        } else {
         format!("{{\"action\": \"{}\"}}", act_name)
+        }
     }
 }
 
@@ -5177,8 +5297,25 @@ fn prune_window_tree_prioritizing_active(content: &str, is_small: bool, max_byte
 
         push_window_system_controls(&mut result, &win.lines);
 
+        let is_priority_element = |l: &str| -> bool {
+            let low = l.to_lowercase();
+            low.contains("[bouton]")
+                || low.contains("[button]")
+                || low.contains("[saisie]")
+                || low.contains("[input]")
+                || low.contains("[texte]")
+                || low.contains("[textarea]")
+                || low.contains("télécharg")
+                || low.contains("telecharg")
+                || low.contains("download")
+                || low.contains("install")
+                || low.contains("valider")
+                || low.contains("connexion")
+                || low.contains("panier")
+        };
+
         let mut interactive_count = 0;
-        let limit = if is_small { 30 } else { max_interactive };
+        let limit = if is_small { 80 } else { 120 };
         for line in &win.lines {
             let trimmed = line.trim();
             let is_interactive = trimmed.starts_with("- #")
@@ -5187,11 +5324,13 @@ fn prune_window_tree_prioritizing_active(content: &str, is_small: bool, max_byte
                 || (trimmed.starts_with('-') && (trimmed.contains("[bouton]") || trimmed.contains("[lien]") || trimmed.contains("[button]") || trimmed.contains("[link]") || trimmed.contains("[visuel") || trimmed.contains("[champ") || trimmed.contains("[onglet]")));
 
             if is_interactive {
-                interactive_count += 1;
-                if interactive_count <= limit {
+                let is_prio = is_priority_element(trimmed);
+                if is_prio || interactive_count < limit {
+                    interactive_count += 1;
                     result.push(line.clone());
-                } else if interactive_count == limit + 1 {
-                    result.push("  ... (autres contrôles secondaires omis)".to_string());
+                } else if interactive_count == limit {
+                    interactive_count += 1;
+                    result.push("  ... (autres liens secondaires omis)".to_string());
                 }
             } else {
                 result.push(line.clone());
@@ -5479,8 +5618,15 @@ pub fn extract_clean_user_message(content: &str) -> &str {
             let after = after.trim_start_matches(|c| c == '\r' || c == '\n');
             let end = after.find("\n[").or_else(|| after.find("\r\n[")).unwrap_or(after.len());
             let res = after[..end].trim();
-            if !res.is_empty() {
-                return res;
+            let res_clean = if let Some(p) = res.find("\nFormule ta réponse") {
+                res[..p].trim()
+            } else if let Some(p) = res.find("\r\nFormule ta réponse") {
+                res[..p].trim()
+            } else {
+                res
+            };
+            if !res_clean.is_empty() {
+                return res_clean;
             }
         }
     }
@@ -6940,7 +7086,10 @@ impl LocalLlamaEngine {
     ) -> Vec<CommandTag> {
         let clean = user_query.trim();
         if clean.is_empty() {
-            return vec![CommandTag::ClarificationRequired];
+            return vec![
+                CommandTag::ChattyAndEthicalCompanion,
+                CommandTag::ClarificationRequired,
+            ];
         }
 
         let mut fast_tags = fast_classify_intent(clean, screen_hint);
@@ -6967,6 +7116,8 @@ impl LocalLlamaEngine {
             - \"debug mon application\" -> APP_MANAGEMENT\n\
             - \"> cargo test\" -> CODE_AND_DEVELOPMENT\n\
             - \"nettoie mon pc\" -> APP_MANAGEMENT\n\
+            - \"télécharge la version windows\" -> CLICK_OR_NAVIGATE, NAVIGATE_IN_WEBPAGE\n\
+            - \"télécharge le fichier\" -> CLICK_OR_NAVIGATE\n\
             - \"mets l'image en noir et blanc\" -> IMAGE_ADJUSTMENT\n\
             - \"mets l'image en noir et blanc\" -> IMAGE_BLACK_AND_WHITE\n\
             - \"convertis en noir et blanc\" -> IMAGE_BLACK_AND_WHITE\n\
@@ -7002,6 +7153,11 @@ impl LocalLlamaEngine {
                     fast_tags.push(t);
                 }
             }
+        }
+
+        if fast_tags.is_empty() {
+            fast_tags.push(CommandTag::ChattyAndEthicalCompanion);
+            fast_tags.push(CommandTag::ClarificationRequired);
         }
 
         fast_tags
@@ -7120,7 +7276,7 @@ Règles d'analyse d'écran et de décision de navigation :
   * Clic sur un bouton ou validation de formulaire : {{"action": "click_button", "button_name": "Nom du bouton", "window": "NomFenetre"}} (ex: "Valider", "Envoyer", "Suivant", "OK", "Fermer")
   * Positionnement du focus sans activation : {{"action": "focus_element", "target_name": "Nom du contrôle", "window": "Titre optionnel"}}
   * Retour à la page précédente (go back / page précédente / retour) : {{"action": "navigate_back"}}
-  * Avancer à la page suivante (go forward / page suivante) : {{"action": "navigate_forward"}}
+  * Avancer dans l'historique du navigateur (uniquement si explicitement demandé 'page suivante dans l'historique') : {{"action": "navigate_forward"}}
   * Validation clavier ou confirmation immédiate : {{"action": "accessibility_shortcut", "shortcut": "enter"}}
   * Annulation ou fermeture d'un menu : {{"action": "accessibility_shortcut", "shortcut": "escape"}}
   * Défilement pour atteindre une section cachée : {{"action": "scroll", "direction": "down"|"up"|"top"|"bottom", "amount": 1}}
@@ -7130,6 +7286,12 @@ Règles d'analyse d'écran et de décision de navigation :
   * Clic sur un badge numéroté : {{"action": "click_numbered_target", "index": N}}
 
 Consignes strictes d'exécution :
+- TÉLÉCHARGEMENT ET BOUTONS D'ACTION (Télécharger, Download, etc.) :
+  * Si la demande concerne un téléchargement (ex: "télécharge le jeu", "télécharge la version windows", "télécharge le fichier", "télécharger", "download"), repère immédiatement le bouton ou lien de téléchargement affiché dans la liste des contrôles (ex: "Télécharger la version Windows", "Télécharger", "Download") et clique dessus avec {{"action": "click_element", "target_name": "..."}} ou {{"action": "click_button", "button_name": "..."}} ou avec son numéro de badge {{"action": "click_numbered_target", "index": N}}.
+  * Ne choisis JAMAIS navigate_forward ni navigate_back pour une demande de téléchargement !
+- ABSENCE D'ACTION QUAND L'ÉLÉMENT N'EST PAS RECONNU :
+  * Si le contrôle, lien ou bouton demandé n'apparaît pas parmi les éléments interactifs et textes détectés, n'invente JAMAIS d'action fictive ni de clic au hasard (ne choisis jamais navigate_forward ni navigate_back par défaut).
+  * Explique clairement dans "narration" que l'élément est introuvable ou non visible, et renvoie obligatoirement "actions": [] et "nextPass": false.
 - OBLIGATION DU PARAMÈTRE WINDOW ET DU FOCUS : Renseigne TOUJOURS le paramètre 'window' avec le nom de l'application (ex: "window": "CCleaner") et place impérativement {{"action": "focus_window", "title": "NomDeLAppli"}} en première action avant le clic pour garantir que la fenêtre cible est active au premier plan.
 - ALIGNEMENT STRICT NARRATION ET ACTIONS : Si ta narration annonce un clic (ex: 'Je clique sur Analyser dans CCleaner'), le tableau 'actions' DOIT OBLIGATOIREMENT contenir l'action de clic correspondante ('click_button' ou 'click_element') ! Il est strictement interdit d'émettre uniquement 'focus_window' sans l'action de clic promise.
 - COMBINAISON OBLIGATOIRE FENÊTRE ET CLIC : Si la demande porte sur un bouton dans une fenêtre spécifique (ex: 'dans CCleaner clique sur Analyser', 'clique sur Analyser dans CCleaner') :
@@ -7168,6 +7330,26 @@ Exemple avec fenêtre et clic combinés :
   ],
   "nextPass": false,
   "quick_suggestions": []
+}}
+
+Exemple de téléchargement :
+Demande : "Télécharge le jeu"
+{{
+  "narration": "Je clique sur Télécharger la version Windows pour lancer le téléchargement.",
+  "actions": [
+    {{"action": "click_element", "target_name": "Télécharger la version Windows"}}
+  ],
+  "nextPass": false,
+  "quick_suggestions": []
+}}
+
+Exemple d'élément non reconnu ou absent :
+Demande : "Clique sur Imprimer le document"
+{{
+  "narration": "Le bouton Imprimer le document est introuvable parmi les contrôles affichés à l'écran.",
+  "actions": [],
+  "nextPass": false,
+  "quick_suggestions": ["Faire défiler la page"]
 }}
 
 {apps_ctx}
@@ -7261,10 +7443,8 @@ pub fn resolve_query_tags(query: &str, screen_hint: Option<&str>, active_tags: O
                 let tags = engine.classify_intent(clean, screen_hint, active_tags);
                 if tags.is_empty() {
                     vec![
-                        CommandTag::AppManagement,
-                        CommandTag::ClickOrNavigate,
-                        CommandTag::TextInputOrDictation,
-                        CommandTag::FocusWindow,
+                        CommandTag::ChattyAndEthicalCompanion,
+                        CommandTag::ClarificationRequired,
                     ]
                 } else {
                     tags
@@ -7346,7 +7526,7 @@ pub fn resolve_query_tags(query: &str, screen_hint: Option<&str>, active_tags: O
             } else if clean.ends_with('?') {
                 vec![CommandTag::KnowledgeAndQuestions]
             } else {
-                vec![CommandTag::ClarificationRequired]
+                vec![CommandTag::ChattyAndEthicalCompanion, CommandTag::ClarificationRequired]
             }
         }
 }
@@ -7486,7 +7666,7 @@ pub fn run_local_llama_completion(
 
     // Réutilisation prioritaire des tags déjà résolus dans le prompt système pour éviter toute seconde classification redondante
     let existing_tags = parse_tags_from_system_prompt(system_prompt);
-    let tags = if !existing_tags.is_empty() {
+    let mut tags = if !existing_tags.is_empty() {
         println!("[Local LLM] Tags déjà résolus dans le prompt système : {:?}", existing_tags);
         existing_tags
     } else if has_attached_content {
@@ -7505,16 +7685,21 @@ pub fn run_local_llama_completion(
             let classified = engine.classify_intent(clean_goal, Some(last_user_msg), None);
             if classified.is_empty() {
                 vec![
-                    CommandTag::AppManagement,
-                    CommandTag::ClickOrNavigate,
-                    CommandTag::TextInputOrDictation,
-                    CommandTag::FocusWindow,
+                    CommandTag::ChattyAndEthicalCompanion,
+                    CommandTag::ClarificationRequired,
                 ]
             } else {
                 classified
             }
         }
     };
+
+    if tags.is_empty() {
+        tags = vec![
+            CommandTag::ChattyAndEthicalCompanion,
+            CommandTag::ClarificationRequired,
+        ];
+    }
 
     // Délégation automatique vers le planificateur de navigation d'écran si l'intention est purement de clic/navigation
     let is_specialized_task = system_prompt.contains("Tu es un synthétiseur")
@@ -7793,7 +7978,10 @@ pub fn run_local_llama_completion(
                         && !goal_lower.contains("ferme")
                         && !goal_lower.contains("redui")
                         && !goal_lower.contains("ouvre")
-                        && !goal_lower.contains("lance");
+                        && !goal_lower.contains("lance")
+                        && !goal_lower.contains("telecharg")
+                        && !goal_lower.contains("télécharg")
+                        && !goal_lower.contains("install");
                     if is_pure_analysis {
                         actions_arr.clear();
                     }

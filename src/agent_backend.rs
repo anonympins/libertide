@@ -33,7 +33,29 @@ pub fn format_compact_window_elements(win_title: &str, targets: &[NumberedElemen
         out.push_str("(Aucun contrôle interactif identifié)\n");
     } else {
         out.push_str("Contrôles interactifs détectés :\n");
-        for t in targets.iter().take(110) {
+        let mut sorted_targets: Vec<&NumberedElementTarget> = targets.iter().collect();
+        sorted_targets.sort_by_key(|t| {
+            let n_low = t.name.to_lowercase();
+            let is_cta = n_low.contains("telecharg")
+                || n_low.contains("télécharg")
+                || n_low.contains("download")
+                || n_low.contains("install");
+            let rank = if is_cta {
+                0
+            } else if t.role == "bouton" || t.role == "button" {
+                1
+            } else if t.role.contains("saisie") || t.role.contains("texte") || t.role == "input" {
+                2
+            } else if t.role == "onglet" || t.role == "tab" {
+                3
+            } else if t.role == "lien" || t.role == "link" {
+                4
+            } else {
+                5
+            };
+            (rank, t.index)
+        });
+        for t in sorted_targets.into_iter().take(110) {
             let role = match t.role.as_str() {
                 "bouton" | "button" => "bouton",
                 "champ de saisie" | "input" => "saisie",
@@ -2094,7 +2116,7 @@ pub fn spawn_agent_backend(
                                 let (_, prompt_lang) = get_system_locale_language();
                                 prompt_sections.push(format!(
                                     "[Demande utilisateur]\n{prompt}\n\
-                                    Formule ta réponse en langue {prompt_lang})" ));
+                                    Formule ta réponse en langue {prompt_lang}." ));
                                 let final_prompt = prompt_sections.join("\n\n");
 
                                 call_llm_prompt(

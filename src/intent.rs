@@ -494,6 +494,17 @@ pub fn classify_fast_intent_tags(query: &str, screen_hint: Option<&str>) -> Vec<
         return vec![CommandTag::WebNavigateOrSearch];
     }
 
+    // 3b. Intention explicite de téléchargement ou de clic sur lien/bouton
+    let has_click_or_download = norm.contains("telecharg")
+        || norm.contains("télécharg")
+        || norm.contains("cliqu")
+        || norm.contains("install")
+        || norm.contains("appuie")
+        || norm.contains("presse");
+    if has_click_or_download && (norm.contains("version") || norm.contains("fichier") || norm.contains("lien") || norm.contains("bouton") || norm.contains("windows") || norm.contains("linux") || norm.contains("mac")) {
+        return vec![CommandTag::ClickOrNavigate, CommandTag::NavigateInWebpage];
+    }
+
     // 4. Bruit parasite
     if match_intent_category(&norm, "noise") && norm.split_whitespace().count() <= 1 {
         return vec![CommandTag::UnintelligibleOrNoise];

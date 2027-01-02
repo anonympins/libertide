@@ -805,6 +805,11 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
                             if t_clean == e_clean || t_clean.contains(&e_clean) {
                                 return true;
                             }
+                            let is_both_download = (e_clean.contains("telecharg") || e_clean.contains("télécharg") || e_clean.contains("download"))
+                                && (t_clean.contains("telecharg") || t_clean.contains("télécharg") || t_clean.contains("download"));
+                            if is_both_download {
+                                return true;
+                            }
                             t_clean.len() >= 4 && (e_clean.starts_with(&t_clean) || t_clean.len() * 10 >= e_clean.len() * 7) && e_clean.contains(&t_clean)
                         });
                         if let Some(target) = ocr_match {
@@ -1044,6 +1049,11 @@ pub fn execute_system_actions(actions: &[AgentAction], request_id: u64) -> Strin
                                 return false;
                             }
                             if t_clean == b_clean || t_clean.contains(&b_clean) {
+                                return true;
+                            }
+                            let is_both_download = (b_clean.contains("telecharg") || b_clean.contains("télécharg") || b_clean.contains("download"))
+                                && (t_clean.contains("telecharg") || t_clean.contains("télécharg") || t_clean.contains("download"));
+                            if is_both_download {
                                 return true;
                             }
                             t_clean.len() >= 4 && (b_clean.starts_with(&t_clean) || t_clean.len() * 10 >= b_clean.len() * 7) && b_clean.contains(&t_clean)

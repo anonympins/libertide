@@ -5,35 +5,35 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 
 ## [1.0.1] - 2026-12-20
 
-### 🎯 Tag ClickOrNavigate et délégation de navigation d'écran (`local_llm.rs`)
-- **Introduction du tag `CommandTag::ClickOrNavigate`** :
-  - Prise en charge dédiée pour prioriser les clics et actions sur les contrôles d'interface sur les simples ouvertures d'applications ou nettoyages.
-  - Délégation automatique vers le planificateur de navigation d'écran (`plan_screen_navigation`) dès que l'intention comporte une action d'interaction sur l'écran.
+### 🎯 ClickOrNavigate tag and screen navigation delegation (`local_llm.rs`)
+- **Introduction of the `CommandTag::ClickOrNavigate` tag**:
+  - Dedicated support to prioritize clicks and interface control actions over basic application launches or cleanup routines.
+  - Automatic delegation to the screen navigation planner (`plan_screen_navigation`) whenever the user intent involves interacting with on-screen elements.
 
 
-### ⚡ Mode compatibilité 100% CPU et préchauffage en mémoire (`local_llm.rs`, `main.rs`, `rust-windows.yml`, `Cargo.toml`)
-- **Exécution 100% CPU sans appel GPU/Vulkan** :
-  - Introduction de la feature `compat` et détection proactive `is_compat_mode` neutralisant l'allocation de couches VRAM (`0` couche GPU demandée) et court-circuitant les pilotes graphiques (`DISABLE_GPU=1`, `CUDA_VISIBLE_DEVICES="-1"`, `GGML_VULKAN_DEVICE="-1"`).
-  - Résolution des violations d'accès natives (`0xc0000005`, erreurs d'événement Windows 1000 et 1005) sur les composants GPU anciens ou non supportés.
-  - Installation d'un gestionnaire d'exception non gérée (`install_gpu_crash_watchdog`) consignant automatiquement `COMPAT=true` dans le profil pour basculer en mode CPU au redémarrage en cas d'anomalie de pilote.
-- **Préchauffage anticipé du modèle CPU (`warmup_cpu`)** :
-  - Exécution en tâche de fond d'une passe de préchauffage dès le démarrage pour charger physiquement les tenseurs du modèle GGUF en RAM et instancier les graphes de calcul GGML, éliminant les défauts de page (*page faults*) et la latence sur la première consigne utilisateur.
-  - Ajustement dynamique du parallélisme CPU sur les processeurs multi-cœurs.
+### ⚡ 100% CPU compatibility mode and in-memory pre-warming (`local_llm.rs`, `main.rs`, `rust-windows.yml`, `Cargo.toml`)
+- **100% CPU execution without GPU/Vulkan calls**:
+  - Introduction of the `compat` feature and proactive `is_compat_mode` detection, neutralizing VRAM layer allocations (`0` GPU layers requested) and bypassing graphics drivers (`DISABLE_GPU=1`, `CUDA_VISIBLE_DEVICES="-1"`, `GGML_VULKAN_DEVICE="-1"`).
+  - Resolution of native access violations (`0xc0000005`, Windows event errors 1000 and 1005) on legacy or unsupported GPU hardware.
+  - Setup of an unhandled exception handler (`install_gpu_crash_watchdog`) automatically recording `COMPAT=true` in the profile to fall back to CPU mode on reboot upon driver failure.
+- **Early pre-warming of the CPU model (`warmup_cpu`)**:
+  - Background execution of a pre-warming pass on boot to physically page GGUF model tensors into RAM and instantiate GGML computation graphs, eliminating page faults and latency during the first user request.
+  - Dynamic CPU parallelism tuning on multi-core processors.
 
-### 🖱️ Ajustement dynamique de la taille du pointeur (`commands.rs`, `local_llm.rs`)
-- **Contrôle d'accessibilité de la souris** :
-  - Ajout de l'action `set_cursor_size` (`up`, `down`, `min`, `max`, `reset`) pour agrandir ou réduire instantanément le curseur système sous Windows sans passer par des scripts tiers.
-  - Raccourci d'accessibilité `cursor_settings` pour ouvrir directement le panneau de configuration des pointeurs.
+### 🖱️ Dynamic pointer size adjustment (`commands.rs`, `local_llm.rs`)
+- **Mouse accessibility control**:
+  - Added `set_cursor_size` action (`up`, `down`, `min`, `max`, `reset`) to instantly enlarge or shrink the Windows system cursor without relying on third-party scripts.
+  - Added `cursor_settings` accessibility shortcut to directly open the system mouse pointer settings panel.
 
-### 🎨 Ergonomie visuelle par défaut et thème émeraude (`main.rs`, `theme.rs`)
-- **Amélioration du confort visuel initial** :
-  - Facteur de zoom et échelle de police par défaut ajustés à 135% (`1.35`) pour garantir une lisibilité optimale dès le premier lancement.
-  - Harmonisation des contrastes par défaut sur le thème vert émeraude.
+### 🎨 Default visual ergonomics and emerald theme (`main.rs`, `theme.rs`)
+- **Initial visual comfort enhancement**:
+  - Default zoom factor and font scale adjusted to 135% (`1.35`) to ensure optimal readability right out of the box.
+  - Harmonized default contrast levels tailored around the emerald green theme.
 
-### 💻 Résolution sémantique des applications installées (`app_resolver.rs`, `local_llm.rs`)
-- **Découverte automatique et injection de contexte** :
-  - Intégration du module `app_resolver` répertoriant les logiciels présents sur le système (registre Windows, raccourcis du menu Démarrer, applications UWP et PATH) avec leurs mots-clés et descriptions fonctionnelles.
-  - Injection de la liste des applications détectées directement dans le prompt système du LLM, permettant à l'agent de déduire et lancer le bon exécutable selon le besoin exprimé (musique, retouche d'image, calcul, capture d'écran, prise de notes, etc.) sans dépendre de chemins codés en dur.
+### 💻 Semantic resolution of installed applications (`app_resolver.rs`, `local_llm.rs`)
+- **Automated discovery and context injection**:
+  - Integration of the `app_resolver` module, enumerating installed software (Windows registry, Start Menu shortcuts, UWP apps, and system PATH) alongside their functional keywords and descriptions.
+  - Direct injection of the discovered application list into the LLM system prompt, allowing the agent to infer and launch the appropriate executable according to user needs (music, image editing, calculator, screenshot, note-taking, etc.) without relying on hardcoded paths.
 
 ## [1.0.0] - 2026-12-19
 

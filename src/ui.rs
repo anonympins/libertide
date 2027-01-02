@@ -845,6 +845,24 @@ pub fn list_interactive_elements(hwnd: HWND) -> Vec<UiaElementInfo> {
                             || (k.contains("test") && (v.contains("btn") || v.contains("button")))
                     });
 
+                    let aria_props_lower = aria_properties.to_lowercase();
+                    let is_btn_styling = class_name.contains("button")
+                        || class_name.contains("btn")
+                        || aria_props_lower.contains("class=btn")
+                        || aria_props_lower.contains("class=\"btn")
+                        || aria_props_lower.contains("class='btn")
+                        || aria_props_lower.contains("btn-")
+                        || aria_props_lower.contains("btn_")
+                        || aria_props_lower.contains("button");
+
+                    let is_action_or_download_cta = {
+                        let n_low = name.to_lowercase();
+                        n_low.contains("télécharg")
+                            || n_low.contains("telecharg")
+                            || n_low.contains("download")
+                            || n_low.contains("installer")
+                    };
+
                     let is_close_or_cross = name == "×"
                         || name == "✕"
                         || name == "⨯"
@@ -868,6 +886,8 @@ pub fn list_interactive_elements(hwnd: HWND) -> Vec<UiaElementInfo> {
                         || loc_type.contains("button")
                         || is_role_button
                         || has_button_data
+                        || is_btn_styling
+                        || is_action_or_download_cta
                         || is_close_or_cross
                         || is_media
                         || is_slider
@@ -899,11 +919,13 @@ pub fn list_interactive_elements(hwnd: HWND) -> Vec<UiaElementInfo> {
                         || class_name.contains("role-link")
                         || (class_name.contains("link") && !is_edit_type);
 
-                    let is_link = ctype == UIA_HyperlinkControlTypeId
+                    let is_link = (ctype == UIA_HyperlinkControlTypeId
                         || loc_type.contains("lien")
                         || loc_type.contains("link")
                         || loc_type.contains("hyperlink")
-                        || is_role_link;
+                        || is_role_link)
+                        && !is_btn_styling
+                        && !is_action_or_download_cta;
 
                     let is_tab = is_tab_candidate;
 
@@ -2958,6 +2980,29 @@ fn ecommerce_match_bonus(prop: &str, target_text: &str) -> f32 {
 }
 
 #[cfg(windows)]
+fn is_download_action_term(term: &str) -> bool {
+    let t = term.to_lowercase();
+    t.contains("telecharg") || t.contains("télécharg") || t.contains("download") || t.contains("install")
+}
+
+#[cfg(windows)]
+fn download_match_bonus(prop: &str, target_text: &str) -> f32 {
+    let p = prop.to_lowercase();
+    let t = target_text.to_lowercase();
+    if is_download_action_term(&p) {
+        const DOWNLOAD_KEYWORDS: &[&str] = &[
+            "telecharg", "télécharg", "download", "install", "installer", "obtenir", "get", "release",
+        ];
+        let p_has = DOWNLOAD_KEYWORDS.iter().any(|k| p.contains(k));
+        let t_has = DOWNLOAD_KEYWORDS.iter().any(|k| t.contains(k));
+        if p_has && t_has {
+            return 80.0;
+        }
+    }
+    0.0
+}
+
+#[cfg(windows)]
 fn score_single_proposition(elem: &UiaElementInfo, prop: &str) -> Option<f32> {
     let prop_clean = prop.trim();
     let prop_lower = prop_clean.to_lowercase();
@@ -3139,6 +3184,8 @@ fn score_single_proposition(elem: &UiaElementInfo, prop: &str) -> Option<f32> {
 
     let ecom_bonus = ecommerce_match_bonus(prop_clean, &elem.name)
         .max(ecommerce_match_bonus(prop_clean, &elem.aria_label));
+    let download_bonus = download_match_bonus(prop_clean, &elem.name)
+        .max(download_match_bonus(prop_clean, &elem.aria_label));
     let mut best_score: Option<f32> = None;
 
     let mut regex_score = 0.0f32;
@@ -3159,7 +3206,7 @@ fn score_single_proposition(elem: &UiaElementInfo, prop: &str) -> Option<f32> {
     }
 
     if regex_score > 0.0 {
-        regex_score += ecom_bonus;
+        regex_score += ecom_bonus + download_bonus;
         if !elem.name.is_empty() && prop_clean.len() >= 3 {
             let ratio = (elem.name.len() as f32) / (prop_clean.len() as f32);
             if ratio > 3.0 {
@@ -3283,6 +3330,7 @@ fn score_single_proposition(elem: &UiaElementInfo, prop: &str) -> Option<f32> {
 
     if total_score >= 15.0 {
         total_score += ecom_bonus;
+        total_score += download_bonus;
     }
 
     Some(best_score.map_or(total_score, |s| s.max(total_score)))
@@ -3362,6 +3410,7 @@ pub fn score_enriched_button(text: &str) -> f32 {
         "activer", "autoriser", "fermer", "plus tard", "refuser", "bloquer", "croix", "close", "dismiss",
         "non merci", "ne plus afficher", "ignorer", "pas maintenant",
         "play", "lecture", "jouer", "pause", "vidéo", "video", "audio", "écouter", "regarder",
+        "télécharger", "telecharger", "download", "installer", "install", "obtenir", "get",
     ];
 
     for &kw in HIGH_VALUE_BUTTONS {
