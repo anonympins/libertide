@@ -1447,7 +1447,6 @@ pub async fn call_llm_prompt(
                 - Bannières de notification web / push -> clique sur la croix ✕ pour libérer la vue.\n\
                 - Audio, son & paramètres OS -> INTERDICTION de faire 'run_command' (utilise 'set_volume' ou 'mute_audio').\n\
                 Réponds STRICTEMENT en JSON.",
-                safe_user_instruction,
                 next_pass = pass + 1
             );
 
@@ -1542,6 +1541,10 @@ pub fn spawn_agent_backend(
                         }
                         let _ = bg_tts_tx.send(TtsCommand::Stop);
                         IS_EMERGENCY_STOPPED.store(false, Ordering::SeqCst);
+                        let mut current_llm_config = resolve_llm_config();
+                        if current_llm_config.provider == LlmProvider::Local {
+                            current_llm_config.model = local_llm::get_active_preset().name.to_string();
+                        }
                         let initial_passes = local_llm::resolve_max_passes(&current_llm_config);
                         TARGET_REASONING_PASSES.store(initial_passes, Ordering::SeqCst);
 
@@ -1549,10 +1552,6 @@ pub fn spawn_agent_backend(
                         let last_call_time = last_call_time.clone();
                         let event_tx = event_tx.clone();
                         let task_tts_tx = bg_tts_tx.clone();
-                        let mut current_llm_config = resolve_llm_config();
-                        if current_llm_config.provider == LlmProvider::Local {
-                            current_llm_config.model = local_llm::get_active_preset().name.to_string();
-                        }
 
                         current_task = Some(tokio::spawn(async move {
                             if is_request_cancelled(request_id) {
