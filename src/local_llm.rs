@@ -3669,6 +3669,7 @@ Règles de compagnon convivial, lucide et éthique (tag CHATTY_AND_ETHICAL_COMPA
                 let entities_ctx = crate::home_automation::get_installed_entities_prompt_context();
                 prompt.push_str(r#"
 Règles de domotique locale hospitalière, KNX, BACnet et Matter (tag HOME_AUTOMATION) :
+- GARDE-FOU MODE KIOSQUE RESTREINT : Si le mode kiosque résident est actif et verrouillé, l'accès aux commandes domotiques ordinaires (éclairage, volets, climatisation, lit) est strictement bloqué par sécurité, à l'exception impérative de l'appel d'urgence médicale (home_scene: "emergency"). Invite l'utilisateur ou le soignant à déverrouiller avec le code PIN via unlock_kiosk.
 - Permet de contrôler directement l'environnement physique et médical sans passer par un cloud externe (lumières, volets, lit médicalisé, climatisation hospitalière, appels soignants, bus KNX, automates BACnet/IP et actionneurs Matter locaux).
 - RÈGLE D'ASSOCIATION DU MATÉRIEL : Consulte la liste sous [Équipements de chambre hospitalière natifs (BACnet, Matter, KNX)] ci-dessous. Dès que l'utilisateur désigne un équipement (climatisation, volet, appel soignant, lit, lumière), réutilise impérativement son entrée exacte (protocole, domaine, entity_id et structure data) sans inventer de numéros d'instances.
 - Action "home_control" avec :
@@ -3882,7 +3883,7 @@ Règles de mode kiosque soignant et profils de santé (tag KIOSK_AND_HEALTHCARE_
   * Pour déverrouiller l'interface de réglages sensibles : action "unlock_kiosk" avec "pin": "code_pin_optionnel".
   * Pour reverrouiller le mode résident restreint : action "lock_kiosk".
   * Pour configurer ou modifier le code PIN soignant : UNIQUEMENT si le mode kiosque est déverrouillé, action "set_kiosk_pin" avec "pin": "nouveau_pin".
-  * SÉCURITÉ : Si le mode kiosque est verrouillé, INTERDICTION STRICTE de modifier le code PIN ou de désactiver le mode kiosque. Invite obligatoirement à fournir le code PIN actuel via "unlock_kiosk".
+  * SÉCURITÉ : Si le mode kiosque est verrouillé, INTERDICTION STRICTE de modifier le code PIN, de désactiver le mode kiosque ou d'accéder aux réglages et actions domotiques (hors urgence vitale). Invite obligatoirement à fournir le code PIN actuel via "unlock_kiosk".
 - Bascule et chargement de profils résidents (.vault) :
   * Pour charger un profil depuis une clé USB ou carte NFC détectée : action "switch_profile" avec "path": "chemin/vers/profil.vault" ou "profile_name": "nom_resident".
 - Bilan d'autonomie et d'ergothérapie :
