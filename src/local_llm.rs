@@ -3103,10 +3103,10 @@ Réponse strictement en un seul objet JSON (sans balises Markdown) :
 Avec comme règles JSON :
 - "actions" est une liste d'objets comportant obligatoirement la clé "action".
 - OBLIGATION D'ACTION : Si la consigne réclame une action concrète, le tableau "actions" NE DOIT JAMAIS être vide.
-- `nextPass: false` (Règle par défaut et action complète) : Dès lors qu'une action est auto-suffisante ou termine la demande (ex: régler le volume, ouvrir ou fermer une application, changer de fenêtre, planifier un rappel, verrouiller, cliquer sur une cible isolée, ou pour toute question ou salutation), "nextPass" DOIT valoir false. Ne relance jamais de passe si l'action demandée est directement accomplie.
-- `nextPass: true` (Restreint aux étapes intermédiaires indispensables) : "nextPass" NE DOIT valoir true QUE si une transition active vers un état non encore visible est requise (ex: ouverture d'une recherche web ou d'une URL dont les résultats doivent être inspectés à l'étape suivante, ou sous-actions multi-étapes incomplète).
+- `nextPass` : peut être soit un booléen (`false` pour conclure, `true` pour continuer), soit une chaîne de caractères contenant la consigne ou l'instruction textuelle précise de la passe suivante (ex: "Vérifier le chargement des résultats et cliquer sur le premier lien pertinent").
+- `nextPass: true` ou consigne textuelle (Restreint aux étapes intermédiaires indispensables) : "nextPass" NE DOIT être actif (true ou consigne textuelle) QUE si une transition active vers un état non encore visible est requise (ex: ouverture d'une recherche web ou d'une URL dont les résultats doivent être inspectés à l'étape suivante, ou sous-actions multi-étapes incomplète).
 - Anti-boucle et non-répétition : Si une action identique (même action ou même message) a déjà été effectuée lors de la passe précédente, tu ne dois pas boucler ni la réémettre. Conclus immédiatement avec "nextPass": false et "actions": [].
-- INTERDICTION ABSOLUE D'AVOIR nextPass: true AVEC DES ACTIONS VIDES : Si "actions" est vide ([]), l'objectif d'analyse ou de réponse est atteint : "nextPass" DOIT OBLIGATOIREMENT être false. Renvoyer "nextPass": true avec des actions vides provoque une boucle interdite.
+- INTERDICTION ABSOLUE D'AVOIR nextPass ACTIF (true OU CHAÎNE DE CARACTÈRES) AVEC DES ACTIONS VIDES : Si "actions" est vide ([]), l'objectif d'analyse ou de réponse est atteint : "nextPass" DOIT OBLIGATOIREMENT être false. Renvoyer un nextPass actif avec des actions vides provoque une boucle interdite.
 
 Règles d'action et de ciblage :
 - Action prioritaire par défaut (open_app) : Pour toute action, tâche, diagnostic ou besoin logiciel, l'ouverture d'un logiciel via "open_app" prévaut systématiquement sur la recherche web. Consulte en priorité [Applications installées et détectées sur ce système] pour associer la demande à l'outil adéquat. Ne lance de recherche web que si l'utilisateur le demande explicitement ("cherche sur le web", "sur google") ou si aucun utilitaire local ne convient.
@@ -4761,8 +4761,55 @@ fn extract_next_passes_fallback(s: &str) -> i64 {
     }
     0
 }
+fn extract_next_pass_fallback(s: &str) -> (bool, i64, Option<String>) {
+    for key in &["\"nextpass\"", "\"next_pass\"", "'nextpass'", "'next_pass'", "nextpass", "next_pass"] {
+        let lower_s = s.to_lowercase();
+        let mut search_from = 0;
+        while let Some(pos) = lower_s[search_from..].find(key) {
+            let actual_pos = search_from + pos + key.len();
+            search_from = actual_pos;
+            let after_key = &s[actual_pos..];
+            if let Some(colon_pos) = after_key.find(':') {
+                let after_colon = after_key[colon_pos + 1..].trim_start();
+                if after_colon.starts_with('"') || after_colon.starts_with('\'') {
+                    let quote = after_colon.chars().next().unwrap();
+                    let content_start = quote.len_utf8();
+                    let mut escaped = false;
+                    let mut end_quote = None;
+                    for (i, c) in after_colon[content_start..].char_indices() {
+                        if escaped {
+                            escaped = false;
+                            continue;
+                        }
+                        if c == '\\' {
+                            escaped = true;
+                            continue;
+                        }
+                        if c == quote {
+                            end_quote = Some(content_start + i);
+                            break;
+                        }
+                    }
+                    if let Some(eq) = end_quote {
+                        let prompt_str = after_colon[content_start..eq].trim();
+                        if !prompt_str.is_empty() && !prompt_str.eq_ignore_ascii_case("false") && !prompt_str.eq_ignore_ascii_case("null") {
+                            if prompt_str.eq_ignore_ascii_case("true") {
+                                return (true, 1, None);
+                            }
+                            return (true, 1, Some(prompt_str.to_string()));
+                        } else if prompt_str.eq_ignore_ascii_case("false") {
+                            return (false, 0, None);
+                        }
+                    }
+                } else if after_colon.to_lowercase().starts_with("true") {
+                    return (true, 1, None);
+                } else if after_colon.to_lowercase().starts_with("false") {
+                    return (false, 0, None);
+                }
+            }
+        }
+    }
 
-fn extract_next_pass_fallback(s: &str) -> (bool, i64) {
     let lower = s.to_lowercase();
     let has_true = lower.contains("\"nextpass\": true")
         || lower.contains("\"nextpass\":true")
@@ -4776,7 +4823,7 @@ fn extract_next_pass_fallback(s: &str) -> (bool, i64) {
         || lower.contains("next_pass: true")
         || extract_next_passes_fallback(s) > 0;
     let passes = if has_true { 1 } else { 0 };
-    (has_true, passes)
+    (has_true, passes, None)
 }
 
 fn sync_next_pass_fields(val: &mut serde_json::Value) {
@@ -4790,8 +4837,21 @@ fn sync_next_pass_fields(val: &mut serde_json::Value) {
             .and_then(|a| a.as_array())
             .map_or(false, |arr| !arr.is_empty());
 
+        let prompt_str = if !has_actions {
+            None
+        } else {
+            obj.get("nextPass")
+                .and_then(|v| v.as_str())
+                .or_else(|| obj.get("next_pass").and_then(|v| v.as_str()))
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && !s.eq_ignore_ascii_case("false") && !s.eq_ignore_ascii_case("null"))
+                .map(str::to_string)
+        };
+
         let is_next_pass = if !has_actions {
             false
+        } else if let Some(ref p) = prompt_str {
+            !p.eq_ignore_ascii_case("false")
         } else {
             obj.get("nextPass")
                 .and_then(|v| v.as_bool())
@@ -4802,8 +4862,13 @@ fn sync_next_pass_fields(val: &mut serde_json::Value) {
 
         let passes_count = if is_next_pass { 1 } else { 0 };
 
-        obj.insert("nextPass".to_string(), serde_json::Value::Bool(is_next_pass));
-        obj.insert("next_pass".to_string(), serde_json::Value::Bool(is_next_pass));
+        if let Some(prompt) = prompt_str.filter(|p| !p.eq_ignore_ascii_case("true")) {
+            obj.insert("nextPass".to_string(), serde_json::Value::String(prompt.clone()));
+            obj.insert("next_pass".to_string(), serde_json::Value::String(prompt));
+        } else {
+            obj.insert("nextPass".to_string(), serde_json::Value::Bool(is_next_pass));
+            obj.insert("next_pass".to_string(), serde_json::Value::Bool(is_next_pass));
+        }
         obj.insert("next_passes".to_string(), serde_json::json!(passes_count));
 
         let narration_lower = obj
@@ -5032,11 +5097,16 @@ pub fn sanitize_json_output(raw: &str) -> String {
     }
 
     let actions = extract_actions_fallback(&step4);
-    let (is_next_pass, next_passes) = extract_next_pass_fallback(&step4);
+    let (is_next_pass, next_passes, next_pass_prompt) = extract_next_pass_fallback(&step4);
+    let next_pass_val = if let Some(prompt_str) = next_pass_prompt {
+        serde_json::Value::String(prompt_str)
+    } else {
+        serde_json::Value::Bool(is_next_pass)
+    };
     serde_json::json!({
         "narration": slice.replace('"', "'").replace('\n', " "),
-        "nextPass": is_next_pass,
-        "next_pass": is_next_pass,
+         "nextPass": next_pass_val,
+         "next_pass": next_pass_val,
         "next_passes": next_passes,
         "actions": actions,
         "quick_suggestions": []
@@ -7338,7 +7408,7 @@ Consignes strictes d'exécution :
 - DÉGAGEMENT ET MINIMISATION DE LIBERTIDE : L'overlay Libertide se minimise automatiquement lors du clic sur un contrôle applicatif pour dégager l'écran, puis se restaure avec animation à l'issue de l'exécution.
 - FIDÉLITÉ AUX CONTRÔLES RÉELS : Utilise strictement les libellés réels visibles à l'écran, sans inventer de noms de boutons ni ajouter de préfixes comme [bouton] ou #N.
 - NARRATION CONCISE : Explique en une phrase claire l'action entreprise dans "narration" sans réciter l'arbre technique de l'écran.
-- FIN D'ACTION : Si l'action de clic conclut la consigne, mets "nextPass": false. Si un simple focus est effectué sans clic, mets impérativement "nextPass": true pour cliquer à la passe suivante.
+- FIN D'ACTION : Si l'action de clic conclut la consigne, mets "nextPass": false. Si un simple focus est effectué sans clic, mets impérativement "nextPass": true ou la consigne textuelle de l'étape suivante pour cliquer à la passe suivante.
 
 Format de réponse strictement JSON :
 {{

@@ -1421,7 +1421,7 @@ pub async fn call_llm_prompt(
                 - POSTURE CONVIVIALE ET ORIGINALE : Sois bavard, original, joyeux, lucide et éthique ! N'hésite pas à parler de toi pour papoter sans te focaliser sur les détails techniques. BANNIS les clichés de veille passive (« Je vois que tu travailles sur... », « Rien d'urgent »).\n\
                 - TANT QUE L'OBJECTIF N'EST PAS SATISFAIT : continue les passes, choisis l'action suivante en JSON.\n\
                 - DÉTECTION DE BOUCLE : si l'action précédente a échoué ou que l'écran stagne, pivote (autre lien/bouton, scroll, navigate_back).\n\
-                - Dès que l'objectif initial est ATTEINT (application ouverte, information trouvée, action exécutée, média en cours), ARRÊTE IMMÉDIATEMENT : renvoie \"actions\": [], \"next_passes\": 0 et décris en détail la situation et le résultat dans \"narration\" rédigée en {system_lang}.\n\
+                - Dès que l'objectif initial est ATTEINT (application ouverte, information trouvée, action exécutée, média en cours), ARRÊTE IMMÉDIATEMENT : renvoie \"actions\": [], \"nextPass\": false et décris en détail la situation et le résultat dans \"narration\" rédigée en {system_lang}.\n\
                 - UN SEUL CLIC PAR PASSE : 1 seule action concrète à la fois. Clique directement sur le résultat du sujet visé avec \"click_element\" ou \"click_button\".\n\
                 - Bannière cookies -> clique automatiquement 'Tout accepter' / 'Accepter'.\n\
                 - Bannières de notification web / push -> clique sur la croix ✕ pour libérer la vue.\n\
@@ -1436,7 +1436,7 @@ pub async fn call_llm_prompt(
                 || (screen_summary_lower.contains("google") && screen_summary_lower.contains("résultats"))
                 || screen_summary_lower.contains("google.com/travel/flights");
             if is_on_search_page {
-                step_prompt.push_str("\n\n- [ATTENTION ANTI-BOUCLE IMPÉRATIVE] : La recherche est DÉJÀ affichée et visible à l'écran ! INTERDICTION FORMELLE d'émettre \"navigate_to_url\" ou d'ouvrir un nouvel onglet de recherche. Analyse les résultats déjà présents à l'écran dans [État de l'écran suite aux actions], délivre la réponse dans \"narration\" et termine avec \"actions\": [], \"next_passes\": 0, OU clique sur un résultat/lien précis avec \"click_element\".");
+                step_prompt.push_str("\n\n- [ATTENTION ANTI-BOUCLE IMPÉRATIVE] : La recherche est DÉJÀ affichée et visible à l'écran ! INTERDICTION FORMELLE d'émettre \"navigate_to_url\" ou d'ouvrir un nouvel onglet de recherche. Analyse les résultats déjà présents à l'écran dans [État de l'écran suite aux actions], délivre la réponse dans \"narration\" et termine avec \"actions\": [], \"nextPass\": false, OU clique sur un résultat/lien précis avec \"click_element\".");
             }
 
             if is_media_request {
