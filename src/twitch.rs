@@ -53,6 +53,11 @@ pub fn spawn_twitch_worker(event_tx: Sender<AgentEvent>, channel_rx: Receiver<St
                 }
             }
 
+            if !crate::overlay::is_internet_connected() {
+                std::thread::sleep(Duration::from_secs(4));
+                continue;
+            }
+
             if let Ok(stream) = TcpStream::connect("irc.chat.twitch.tv:6667") {
                 let _ = stream.set_read_timeout(Some(Duration::from_millis(500)));
                 let mut writer = match stream.try_clone() {
@@ -134,7 +139,7 @@ pub async fn check_channels_live_status(channels: &[String]) -> Vec<(String, boo
 /// Vérifie en détail le statut live, le nombre de spectateurs et le titre pour une liste de logins
 pub async fn check_channels_live_details(channels: &[String]) -> HashMap<String, (bool, Option<u32>, Option<String>)> {
     let mut map = HashMap::new();
-    if channels.is_empty() {
+    if channels.is_empty() || !crate::overlay::is_internet_connected() {
         return map;
     }
     let client = make_twitch_http_client();
@@ -205,6 +210,9 @@ pub async fn check_channels_live_details(channels: &[String]) -> HashMap<String,
 }
 
 pub async fn search_twitch_channels(query: &str) -> Vec<TwitchChannelItem> {
+    if !crate::overlay::is_internet_connected() {
+        return Vec::new();
+    }
     let clean = query.trim().trim_start_matches('#');
     let client = make_twitch_http_client();
 
